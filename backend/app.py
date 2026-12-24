@@ -1,0 +1,392 @@
+# -*- coding: utf-8 -*-
+"""R02 · RetailInsight-Agent FastAPI 应用装配与认证/上游拉数/快照路由。"""
+from __future__ import annotations
+
+import json
+import mimetypes
+from typing import Any, Callable
+from urllib.parse import quote
+
+from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Query, UploadFile, status
+from fastapi.responses import StreamingResponse
+import httpx
+from sqlalchemy import text
+from sqlalchemy.engine import Engine
+
+from backend.auth import (
+    AuthError,
+    AuthService,
+    AuthenticatedUser,
+    PERM_AUDIT_READ,
+    PERM_SNAPSHOT_READ,
+    PERM_SNAPSHOT_WRITE,
+    PERM_UPSTREAM_MANAGE,
+    assert_permission,
+    authenticate_bearer,
+)
+from backend.schemas import (
+    LoginRequest,
+    SyncSnapshotResponse,
+    TokenResponse,
+    UpstreamConnectionProbeRequest,
+    UpstreamConnectionUpsertRequest,
+    UserProfileResponse,
+    WebOperonSyncRequest,
+)
+from backend.version import APP_VERSION
+from core.db_engine import create_db_engine
+from core.db_models import init_database
+from core.excel_reader import ExcelSecurityError
+from core.report_catalog import EXPECTED_REPORT_COUNT, REPORT_CATALOG
+from core.settings import AppSettings
+from core.snapshot_service import (
+    SnapshotConflictError,
+    SnapshotError,
+    SnapshotNotFoundError,
+    SnapshotService,
+)
+from core.weboperon_client import (
+    IntegrityMismatchError,
+    WebOperonAuthError,
+    WebOperonClientError,
+)
+
+
+def _attachment_disposition(filename: str) -> str:
+    clean = filename.replace("\r", "_").replace("\n", "_").replace('"', "_")
+    ascii_fb = "".join(ch if 32 <= ord(ch) < 127 and ch not in '\\/"' else "_" for ch in clean) or "download"
+    encoded = quote(clean, safe="")
+    return f'attachment; filename="{ascii_fb}"; filename*=UTF-8\'\'{encoded}'
+
+
+def create_backend_app(
+    *,
+    settings: AppSettings | None = None,
+    engine: Engine | None = None,
+    snapshot_service: SnapshotService | None = None,
+    master_key: str | None = None,
+    jwt_secret: str | None = None,
+    transport_factory: Callable[[str], httpx.BaseTransport | None] | None = None,
+) -> FastAPI:
+    cfg = settings or AppSettings.from_env()
+    db_engine = engine or create_db_engine(settings=cfg)
+    init_database(db_engine)
+
+    auth_service = AuthService(engine=db_engine, settings=cfg, jwt_secret=jwt_secret)
+    snap_service = snapshot_service or SnapshotService(
+        engine=db_engine,
+        settings=cfg,
+        master_key=master_key,
+        transport_factory=transport_factory,
+    )
+
+    app = FastAPI(title="RetailInsight-Agent", version=APP_VERSION)
+    app.state.settings = cfg
+    app.state.engine = db_engine
+    app.state.auth_service = auth_service
+    app.state.snapshot_service = snap_service
+
+    # ------------------------------------------------------------------
+    # 健康检查
+    # ------------------------------------------------------------------
+    @app.get("/health")
+    def health_check() -> dict[str, Any]:
+        try:
+            with db_engine.connect() as conn:
+                conn.execute(text("SELECT 1"))
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"Database probe failed: {exc}",
+            ) from None
+        return {
+            "status": "ok",
+            "database": "ok",
+            "db_dialect": db_engine.dialect.name,
+            "version": APP_VERSION,
+        }
+
+    # ------------------------------------------------------------------
+    # 认证与当前用户信息
+    # ------------------------------------------------------------------
+    @app.post("/api/v1/auth/login", response_model=TokenResponse)
+    def login(payload: LoginRequest) -> TokenResponse:
+        try:
+            user = auth_service.authenticate(payload.username, payload.password)
+        except AuthError as exc:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from None
+        token, exp_iso = auth_service.issue_token(user)
+        return TokenResponse(
+            access_token=token,
+            expires_at_iso=exp_iso,
+            user=UserProfileResponse(
+                user_id=user.user_id,
+                username=user.username,
+                display_name=user.display_name,
+                role=user.role,
+                scope_supervisors=list(user.scope_supervisors),
+            ),
+        )
+
+    @app.get("/api/v1/auth/me", response_model=UserProfileResponse)
+    def get_me(user: AuthenticatedUser = Depends(authenticate_bearer)) -> UserProfileResponse:
+        return UserProfileResponse(
+            user_id=user.user_id,
+            username=user.username,
+            display_name=user.display_name,
+            role=user.role,
+            scope_supervisors=list(user.scope_supervisors),
+        )
+
+    # ------------------------------------------------------------------
+    # 24 表标准目录
+    # ------------------------------------------------------------------
+    @app.get("/api/v1/catalog/reports")
+    def get_report_catalog(user: AuthenticatedUser = Depends(authenticate_bearer)) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        return {
+            "total": EXPECTED_REPORT_COUNT,
+            "reports": [
+                {
+                    "report_key": item.report_key,
+                    "name": item.name,
+                    "system": item.system,
+                    "period": item.period,
+                    "area_policy": item.area_policy,
+                    "file_ext": item.file_ext,
+                    "contains_pii": item.contains_pii,
+                    "description": item.description,
+                }
+                for item in REPORT_CATALOG
+            ],
+        }
+
+    # ------------------------------------------------------------------
+    # 上游 WebOperon 连接管理（写仅 ADMIN，读/探测 ADMIN+ANALYST）
+    # ------------------------------------------------------------------
+    @app.get("/api/v1/upstream/connections")
+    def list_upstream_connections(user: AuthenticatedUser = Depends(authenticate_bearer)) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_WRITE)
+        return {"connections": snap_service.list_upstream_connections()}
+
+    @app.put("/api/v1/upstream/connections")
+    def upsert_upstream_connection(
+        payload: UpstreamConnectionUpsertRequest,
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_UPSTREAM_MANAGE)
+        try:
+            conn = snap_service.upsert_upstream_connection(
+                name=payload.name,
+                base_url=payload.base_url,
+                tenant_id=payload.tenant_id,
+                username=payload.username,
+                password=payload.password,
+                default_area_code=payload.default_area_code,
+                is_default=payload.is_default,
+                is_enabled=payload.is_enabled,
+                actor_username=user.username,
+                actor_role=user.role,
+            )
+            return {"connection": conn}
+        except SnapshotError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
+
+    @app.post("/api/v1/upstream/connections/probe")
+    def probe_upstream_connection(
+        payload: UpstreamConnectionProbeRequest = Body(default_factory=UpstreamConnectionProbeRequest),
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_WRITE)
+        try:
+            return snap_service.probe_upstream_connection(connection_name=payload.connection_name)
+        except SnapshotNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+        except WebOperonAuthError as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from None
+        except WebOperonClientError as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from None
+
+    # ------------------------------------------------------------------
+    # 跨机拉数 & 手动 ZIP / 单表上传 & 版本快照生命周期
+    # ------------------------------------------------------------------
+    @app.post("/api/v1/snapshots/sync", response_model=SyncSnapshotResponse, status_code=status.HTTP_201_CREATED)
+    def sync_from_weboperon(
+        payload: WebOperonSyncRequest = Body(default_factory=WebOperonSyncRequest),
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> SyncSnapshotResponse:
+        assert_permission(user, PERM_SNAPSHOT_WRITE)
+        try:
+            outcome = snap_service.sync_from_weboperon(
+                connection_name=payload.connection_name,
+                job_id=payload.job_id,
+                target_month=payload.target_month,
+                area_code=payload.area_code,
+                title=payload.title,
+                activate=payload.activate,
+                force_resync=payload.force_resync,
+                actor_username=user.username,
+                actor_role=user.role,
+            )
+            return SyncSnapshotResponse(
+                idempotent_reused=outcome.idempotent_reused,
+                fallback_keys=list(outcome.fallback_keys),
+                version=outcome.version,
+            )
+        except SnapshotNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+        except IntegrityMismatchError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        except WebOperonClientError as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from None
+
+    @app.post("/api/v1/snapshots/upload-zip", status_code=status.HTTP_201_CREATED)
+    async def upload_snapshot_zip(
+        file: UploadFile = File(...),
+        target_month: str = Form(default=""),
+        area_code: str = Form(default=""),
+        title: str = Form(default=""),
+        activate: bool = Form(default=True),
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_WRITE)
+        raw = await file.read()
+        try:
+            ver = snap_service.ingest_uploaded_zip(
+                zip_bytes=raw,
+                filename=file.filename or "upload.zip",
+                target_month=target_month,
+                area_code=area_code,
+                title=title or None,
+                activate=activate,
+                actor_username=user.username,
+                actor_role=user.role,
+            )
+            return {"version": ver}
+        except (ExcelSecurityError, IntegrityMismatchError, SnapshotError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    @app.post("/api/v1/snapshots/upload-files", status_code=status.HTTP_201_CREATED)
+    async def upload_snapshot_files(
+        files: list[UploadFile] = File(...),
+        report_keys_json: str = Form(default=""),
+        target_month: str = Form(default=""),
+        area_code: str = Form(default=""),
+        title: str = Form(default=""),
+        activate: bool = Form(default=True),
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_WRITE)
+        key_overrides: dict[str, str] = {}
+        if report_keys_json.strip():
+            try:
+                parsed_map = json.loads(report_keys_json)
+                if not isinstance(parsed_map, dict):
+                    raise ValueError("report_keys_json must be a JSON object")
+                key_overrides = {str(k): str(v) for k, v in parsed_map.items()}
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=422, detail=f"Invalid report_keys_json: {exc}"
+                ) from None
+
+        items: list[tuple[str, bytes, str | None]] = []
+        for uf in files:
+            fname = uf.filename or "report.xlsx"
+            content = await uf.read()
+            items.append((fname, content, key_overrides.get(fname)))
+        try:
+            ver = snap_service.ingest_uploaded_files(
+                files=items,
+                target_month=target_month,
+                area_code=area_code,
+                title=title or None,
+                activate=activate,
+                actor_username=user.username,
+                actor_role=user.role,
+            )
+            return {"version": ver}
+        except (ExcelSecurityError, SnapshotError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    @app.get("/api/v1/snapshots")
+    def list_snapshots(
+        limit: int = Query(default=50, ge=1, le=200),
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        return {"versions": snap_service.list_versions(limit=limit)}
+
+    @app.get("/api/v1/snapshots/{version_id}")
+    def get_snapshot(
+        version_id: str,
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        try:
+            return {"version": snap_service.get_version(version_id)}
+        except SnapshotNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+
+    @app.post("/api/v1/snapshots/{version_id}/activate")
+    def activate_snapshot(
+        version_id: str,
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_WRITE)
+        try:
+            ver = snap_service.activate_version(version_id, actor_username=user.username, actor_role=user.role)
+            return {"version": ver}
+        except SnapshotNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+        except SnapshotConflictError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
+
+    @app.delete("/api/v1/snapshots/{version_id}")
+    def delete_snapshot(
+        version_id: str,
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_WRITE)
+        try:
+            return snap_service.delete_version(version_id, actor_username=user.username, actor_role=user.role)
+        except SnapshotNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+        except SnapshotConflictError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
+
+    @app.get("/api/v1/snapshots/{version_id}/files/{report_key}")
+    def download_snapshot_file(
+        version_id: str,
+        report_key: str,
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> Any:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        try:
+            filename, abs_path = snap_service.resolve_snapshot_file(version_id, report_key)
+        except SnapshotNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+        media_type, _ = mimetypes.guess_type(filename)
+
+        def _iter_bytes():
+            with abs_path.open("rb") as fh:
+                while True:
+                    chunk = fh.read(65536)
+                    if not chunk:
+                        break
+                    yield chunk
+
+        return StreamingResponse(
+            _iter_bytes(),
+            media_type=media_type or "application/octet-stream",
+            headers={"Content-Disposition": _attachment_disposition(filename)},
+        )
+
+    @app.get("/api/v1/audit/logs")
+    def list_audit_logs(
+        limit: int = Query(default=50, ge=1, le=200),
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_AUDIT_READ)
+        return {"logs": snap_service.list_audit_logs(limit=limit)}
+
+    return app

@@ -1,0 +1,849 @@
+# -*- coding: utf-8 -*-
+"""R02 · 不可变数据版本快照服务（WebOperon 同步 + 手动 ZIP/单表上传 + 版本切换 + 审计）。"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import io
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import stat
+import sys
+from typing import Any, Callable, Mapping, Sequence
+import zipfile
+
+import httpx
+from sqlalchemy import delete, select, update
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
+
+from core.crypto import (
+    decrypt_secret,
+    encrypt_secret,
+    mask_secret_preview,
+    resolve_master_key_bytes,
+)
+from core.db_models import (
+    AuditLogORM,
+    DatasetFileORM,
+    DatasetVersionORM,
+    UpstreamConnectionORM,
+)
+from core.excel_reader import ExcelSecurityError, compute_file_sha256
+from core.parsers import parse_report_file, verify_batch_reconciliation
+from core.report_catalog import EXPECTED_REPORT_COUNT, REPORT_CATALOG_MAP
+from core.settings import AppSettings
+from core.weboperon_client import IntegrityMismatchError, WebOperonClient
+
+
+class SnapshotError(RuntimeError):
+    """快照服务通用异常。"""
+
+
+class SnapshotNotFoundError(SnapshotError):
+    """版本或连接不存在。"""
+
+
+class SnapshotConflictError(SnapshotError):
+    """版本状态冲突（如尝试删除当前激活版本）。"""
+
+
+@dataclass(frozen=True)
+class SyncOutcome:
+    version: dict[str, Any]
+    idempotent_reused: bool
+    fallback_keys: tuple[str, ...] = ()
+
+
+# 文件名关键词 -> report_key 确定性推断规则（用于手动上传未带 manifest.json 时自动匹配）
+_FILENAME_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("2101", "区域"), "bi_2101_area_current"),
+    (("2101", "店铺"), "bi_2101_store_current"),
+    (("2106", "同期"), "bi_2106_prior"),
+    (("2106",), "bi_2106_current"),
+    (("4204",), "bi_4204_current"),
+    (("4203",), "bi_4203_current"),
+    (("4302", "同期"), "bi_4302_prior"),
+    (("4302",), "bi_4302_current"),
+    (("4112", "同期"), "bi_4112_prior"),
+    (("4112",), "bi_4112_current"),
+    (("4113", "同期"), "bi_4113_prior"),
+    (("4113",), "bi_4113_current"),
+    (("4105", "同期"), "bi_4105_prior"),
+    (("4105",), "bi_4105_current"),
+    (("4104",), "bi_4104_current"),
+    (("4115",), "bi_4115_current"),
+    (("4404",), "bi_4404_current"),
+    (("4406",), "bi_4406_current"),
+    (("4407",), "bi_4407_current"),
+    (("4411",), "bi_4411_current"),
+    (("POS", "充值"), "pos_recharge_current"),
+    (("充值消费记录",), "pos_recharge_current"),
+    (("朋友圈",), "ec_moment_current"),
+    (("群发",), "ec_chat_current"),
+    (("邀约任务",), "ec_task_store_current"),
+)
+
+
+def infer_report_key_from_filename(filename: str) -> str | None:
+    clean = (filename or "").strip()
+    if not clean:
+        return None
+    low = clean.lower()
+    for tokens, key in _FILENAME_RULES:
+        if all(tok.lower() in low for tok in tokens):
+            return key
+    return None
+
+
+def _safe_basename(filename: str) -> str:
+    clean = (filename or "").replace("\\", "/").split("/")[-1].strip()
+    if not clean or clean in (".", "..") or "\x00" in clean:
+        raise SnapshotError(f"Illegal filename: {filename!r}")
+    return clean
+
+
+def _set_readonly(path: Path) -> None:
+    """将已落盘原件标记为只读（跨平台兼容 Windows / Linux）。"""
+    try:
+        mode = path.stat().st_mode
+        path.chmod(mode & ~stat.S_IWUSR & ~stat.S_IWGRP & ~stat.S_IWOTH)
+    except OSError:
+        pass
+
+
+def _rmtree_readonly(path: Path) -> None:
+    def _on_error(func: Any, fpath: str, _exc: Any) -> None:
+        try:
+            os.chmod(fpath, stat.S_IWRITE | stat.S_IREAD)
+            func(fpath)
+        except OSError:
+            pass
+
+    if path.exists():
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(path, onexc=_on_error)
+        else:
+            shutil.rmtree(path, onerror=_on_error)
+
+
+def _new_version_id(prefix: str = "ver") -> str:
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+    return f"{prefix}_{stamp}_{secrets.token_hex(3)}"
+
+
+def _manifest_sha_signature(manifest: Mapping[str, Any]) -> dict[str, str]:
+    reports = manifest.get("reports") or manifest.get("files") or []
+    sig: dict[str, str] = {}
+    for item in reports:
+        if item.get("status") == "success" and item.get("report_key") and item.get("sha256"):
+            sig[str(item["report_key"])] = str(item["sha256"]).lower()
+    return sig
+
+
+def _extract_period_bounds(parsed: Mapping[str, Any]) -> tuple[str, str]:
+    dates: list[str] = []
+    if "bi_2106_current" in parsed:
+        for rec in parsed["bi_2106_current"].records:
+            d = str(rec.get("sale_date") or "")
+            if len(d) == 10:
+                dates.append(d)
+    if dates:
+        return min(dates), max(dates)
+    return "", ""
+
+
+class SnapshotService:
+    """版本快照与上游连接核心服务（原件只读不可变，全量操作落审计）。"""
+
+    def __init__(
+        self,
+        *,
+        engine: Engine,
+        settings: AppSettings,
+        master_key: str | None = None,
+        transport_factory: Callable[[str], httpx.BaseTransport | None] | None = None,
+    ) -> None:
+        self.engine = engine
+        self.settings = settings
+        self._key_bytes = resolve_master_key_bytes(settings.vault_master_key_env, explicit_key=master_key)
+        self.snapshots_root = Path(settings.snapshots_dir).resolve()
+        self.snapshots_root.mkdir(parents=True, exist_ok=True)
+        self._transport_factory = transport_factory
+
+    def _audit(
+        self,
+        session: Session,
+        *,
+        actor_username: str,
+        actor_role: str,
+        action: str,
+        target_type: str = "",
+        target_id: str = "",
+        detail: Mapping[str, Any] | None = None,
+    ) -> None:
+        session.add(
+            AuditLogORM(
+                actor_username=actor_username,
+                actor_role=actor_role,
+                action=action,
+                target_type=target_type,
+                target_id=target_id,
+                detail_json=json.dumps(detail or {}, ensure_ascii=False),
+            )
+        )
+
+    # ------------------------------------------------------------------
+    # 上游 WebOperon 连接管理（密码 AES-256-GCM 静态加密，零明文回显）
+    # ------------------------------------------------------------------
+    def upsert_upstream_connection(
+        self,
+        *,
+        name: str,
+        base_url: str,
+        tenant_id: str,
+        username: str,
+        password: str | None,
+        default_area_code: str = "QY1201",
+        is_default: bool = True,
+        is_enabled: bool = True,
+        actor_username: str = "system",
+        actor_role: str = "ADMIN",
+    ) -> dict[str, Any]:
+        clean_name = name.strip()
+        clean_url = base_url.strip().rstrip("/")
+        if not clean_name or not clean_url.startswith(("http://", "https://")):
+            raise SnapshotError("Invalid connection name or base_url")
+        aad = f"retailinsight-upstream-v1|{clean_name}|{tenant_id}"
+
+        with Session(self.engine) as session:
+            existing = session.execute(
+                select(UpstreamConnectionORM).where(UpstreamConnectionORM.name == clean_name)
+            ).scalar_one_or_none()
+            if is_default:
+                session.execute(update(UpstreamConnectionORM).values(is_default=False))
+
+            if existing is None:
+                if not password:
+                    raise SnapshotError("Password is required when creating an upstream connection")
+                ct, nonce = encrypt_secret(password, key_bytes=self._key_bytes, aad=aad)
+                row = UpstreamConnectionORM(
+                    name=clean_name,
+                    base_url=clean_url,
+                    tenant_id=tenant_id.strip() or "tenant_a",
+                    username=username.strip(),
+                    password_ciphertext=ct,
+                    password_nonce=nonce,
+                    default_area_code=default_area_code.strip() or self.settings.default_area_code,
+                    is_default=is_default,
+                    is_enabled=is_enabled,
+                )
+                session.add(row)
+                session.flush()
+            else:
+                existing.base_url = clean_url
+                existing.tenant_id = tenant_id.strip() or existing.tenant_id
+                existing.username = username.strip() or existing.username
+                if password:
+                    ct, nonce = encrypt_secret(password, key_bytes=self._key_bytes, aad=aad)
+                    existing.password_ciphertext = ct
+                    existing.password_nonce = nonce
+                existing.default_area_code = default_area_code.strip() or existing.default_area_code
+                existing.is_default = is_default
+                existing.is_enabled = is_enabled
+                row = existing
+
+            self._audit(
+                session,
+                actor_username=actor_username,
+                actor_role=actor_role,
+                action="UPSTREAM_CONNECTION_UPSERT",
+                target_type="upstream_connection",
+                target_id=clean_name,
+                detail={"base_url": clean_url, "tenant_id": row.tenant_id, "username": row.username},
+            )
+            session.commit()
+            return self._conn_to_dict(row)
+
+    def list_upstream_connections(self) -> list[dict[str, Any]]:
+        with Session(self.engine) as session:
+            rows = session.execute(
+                select(UpstreamConnectionORM).order_by(UpstreamConnectionORM.is_default.desc(), UpstreamConnectionORM.id.asc())
+            ).scalars().all()
+            return [self._conn_to_dict(r) for r in rows]
+
+    def _conn_to_dict(self, row: UpstreamConnectionORM) -> dict[str, Any]:
+        return {
+            "id": row.id,
+            "name": row.name,
+            "base_url": row.base_url,
+            "tenant_id": row.tenant_id,
+            "username": row.username,
+            "password_masked": mask_secret_preview("set"),
+            "default_area_code": row.default_area_code,
+            "is_default": bool(row.is_default),
+            "is_enabled": bool(row.is_enabled),
+            "updated_at": row.updated_at.isoformat() if row.updated_at else "",
+        }
+
+    def _build_client_for_connection(self, connection_name: str | None = None) -> tuple[WebOperonClient, str]:
+        with Session(self.engine) as session:
+            if connection_name:
+                row = session.execute(
+                    select(UpstreamConnectionORM).where(UpstreamConnectionORM.name == connection_name)
+                ).scalar_one_or_none()
+            else:
+                row = session.execute(
+                    select(UpstreamConnectionORM)
+                    .where(UpstreamConnectionORM.is_enabled.is_(True))
+                    .order_by(UpstreamConnectionORM.is_default.desc(), UpstreamConnectionORM.id.asc())
+                ).scalars().first()
+            if row is None:
+                raise SnapshotNotFoundError("No enabled WebOperon upstream connection configured")
+            if not row.is_enabled:
+                raise SnapshotError(f"Upstream connection {row.name!r} is disabled")
+            aad = f"retailinsight-upstream-v1|{row.name}|{row.tenant_id}"
+            pwd = decrypt_secret(row.password_ciphertext, row.password_nonce, key_bytes=self._key_bytes, aad=aad)
+            transport = self._transport_factory(row.base_url) if self._transport_factory else None
+            client = WebOperonClient(
+                base_url=row.base_url,
+                tenant_id=row.tenant_id,
+                username=row.username,
+                password=pwd,
+                max_zip_uncompressed_bytes=self.settings.max_zip_uncompressed_mb * 1024 * 1024,
+                transport=transport,
+            )
+            return client, row.default_area_code
+
+    def probe_upstream_connection(self, *, connection_name: str | None = None) -> dict[str, Any]:
+        client, default_area = self._build_client_for_connection(connection_name)
+        with client:
+            client.login()
+            jobs = client.list_jobs(limit=5)
+        return {
+            "ok": True,
+            "base_url": client.base_url,
+            "tenant_id": client.tenant_id,
+            "default_area_code": default_area,
+            "recent_jobs_count": len(jobs),
+            "latest_job_id": jobs[0].get("job_id") if jobs else None,
+        }
+
+    # ------------------------------------------------------------------
+    # 跨机拉取 WebOperon 24 表批次并生成不可变快照
+    # ------------------------------------------------------------------
+    def sync_from_weboperon(
+        self,
+        *,
+        connection_name: str | None = None,
+        job_id: str | None = None,
+        target_month: str | None = None,
+        area_code: str | None = None,
+        title: str | None = None,
+        activate: bool = True,
+        force_resync: bool = False,
+        actor_username: str = "system",
+        actor_role: str = "ANALYST",
+    ) -> SyncOutcome:
+        client, default_area = self._build_client_for_connection(connection_name)
+        eff_area = (area_code or default_area or self.settings.default_area_code).strip()
+        with client:
+            if not job_id:
+                latest = client.get_latest_job(target_month=target_month, area_code=eff_area)
+                job_id = str(latest.get("job_id") or "").strip()
+            manifest = client.get_manifest(job_id)
+            incoming_sig = _manifest_sha_signature(manifest)
+
+            # 幂等去重：相同 upstream_job_id 且全部文件 SHA-256 一致且状态 ready 时复用
+            if not force_resync:
+                reused = self._find_idempotent_version(job_id, incoming_sig)
+                if reused is not None:
+                    if activate and not reused["is_active"]:
+                        reused = self.activate_version(
+                            reused["version_id"], actor_username=actor_username, actor_role=actor_role
+                        )
+                    return SyncOutcome(version=reused, idempotent_reused=True)
+
+            version_id = _new_version_id("sync")
+            raw_dir = self.snapshots_root / version_id / "raw"
+            try:
+                pulled = client.pull_batch_to_dir(raw_dir, job_id=job_id, target_month=target_month, area_code=eff_area)
+            except Exception:
+                _rmtree_readonly(self.snapshots_root / version_id)
+                raise
+
+        ver_title = (title or "").strip() or f"WebOperon同步 · {pulled.target_month or '未知月'} ({pulled.job_id})"
+        ver_dict = self._finalize_snapshot_from_files(
+            version_id=version_id,
+            title=ver_title,
+            source_type="weboperon",
+            upstream_job_id=pulled.job_id,
+            target_month=pulled.target_month or (target_month or ""),
+            area_code=pulled.area_code or eff_area,
+            raw_dir=raw_dir,
+            file_map=pulled.downloaded_files,
+            manifest=pulled.manifest,
+            activate=activate,
+            actor_username=actor_username,
+            actor_role=actor_role,
+            extra_audit={"fallback_keys": list(pulled.fallback_keys), "skipped_keys": list(pulled.skipped_keys)},
+        )
+        return SyncOutcome(version=ver_dict, idempotent_reused=False, fallback_keys=pulled.fallback_keys)
+
+    def _find_idempotent_version(self, upstream_job_id: str, incoming_sig: dict[str, str]) -> dict[str, Any] | None:
+        if not upstream_job_id or not incoming_sig:
+            return None
+        with Session(self.engine) as session:
+            candidates = session.execute(
+                select(DatasetVersionORM)
+                .where(
+                    DatasetVersionORM.upstream_job_id == upstream_job_id,
+                    DatasetVersionORM.status == "ready",
+                )
+                .order_by(DatasetVersionORM.created_at.desc())
+            ).scalars().all()
+            for ver in candidates:
+                files = session.execute(
+                    select(DatasetFileORM).where(DatasetFileORM.version_id == ver.version_id)
+                ).scalars().all()
+                existing_sig = {f.report_key: f.sha256.lower() for f in files if f.parse_status == "ok"}
+                if existing_sig == incoming_sig:
+                    return self._version_to_dict(ver, files)
+        return None
+
+    # ------------------------------------------------------------------
+    # 手动上传 ZIP / 单表或多表兜底入库
+    # ------------------------------------------------------------------
+    def ingest_uploaded_zip(
+        self,
+        *,
+        zip_bytes: bytes,
+        filename: str,
+        target_month: str = "",
+        area_code: str = "",
+        title: str | None = None,
+        activate: bool = True,
+        actor_username: str = "system",
+        actor_role: str = "ANALYST",
+    ) -> dict[str, Any]:
+        max_bytes = self.settings.max_zip_uncompressed_mb * 1024 * 1024
+        version_id = _new_version_id("zip")
+        raw_dir = self.snapshots_root / version_id / "raw"
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            extracted: dict[str, Path] = {}
+            manifest: dict[str, Any] = {}
+            total_uncompressed = 0
+            try:
+                with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+                    for info in zf.infolist():
+                        if info.is_dir():
+                            continue
+                        if ".." in info.filename or info.filename.startswith(("/", "\\")):
+                            raise ExcelSecurityError(f"Unsafe path in uploaded zip: {info.filename!r}")
+                        total_uncompressed += int(info.file_size or 0)
+                        if total_uncompressed > max_bytes:
+                            raise ExcelSecurityError("Uploaded ZIP exceeds uncompressed size limit")
+                        bname = _safe_basename(info.filename)
+                        data = zf.read(info.filename)
+                        out_path = raw_dir / bname
+                        out_path.write_bytes(data)
+                        if bname.lower() == "manifest.json":
+                            manifest = json.loads(data.decode("utf-8"))
+                        elif out_path.suffix.lower() in (".xlsx", ".xls", ".xlsm"):
+                            extracted[bname] = out_path
+            except zipfile.BadZipFile as exc:
+                raise SnapshotError(f"Corrupted ZIP file: {filename}") from exc
+
+            file_map: dict[str, Path] = {}
+            manifest_reports = manifest.get("reports") or manifest.get("files") or []
+            for item in manifest_reports:
+                key = str(item.get("report_key") or "").strip()
+                fname = _safe_basename(str(item.get("filename") or "")) if item.get("filename") else ""
+                if key in REPORT_CATALOG_MAP and fname in extracted:
+                    expected_sha = str(item.get("sha256") or "").strip().lower()
+                    actual_sha = compute_file_sha256(extracted[fname])
+                    if expected_sha and actual_sha != expected_sha:
+                        raise IntegrityMismatchError(
+                            f"Uploaded ZIP file SHA-256 mismatch for {key} ({fname}): expected={expected_sha}, actual={actual_sha}"
+                        )
+                    file_map[key] = extracted[fname]
+
+            # 对未列入 manifest 的 Excel 文件按文件名规则自动映射
+            used_paths = set(file_map.values())
+            for bname, path in extracted.items():
+                if path in used_paths:
+                    continue
+                inferred = infer_report_key_from_filename(bname)
+                if inferred and inferred not in file_map:
+                    file_map[inferred] = path
+
+            if not file_map:
+                raise SnapshotError("No recognizable standard retail Excel reports found in uploaded ZIP")
+
+            eff_month = target_month.strip() or str(manifest.get("target_month") or "")
+            eff_area = area_code.strip() or str(manifest.get("area_code") or self.settings.default_area_code)
+            ver_title = (title or "").strip() or f"手动ZIP上传 · {eff_month or _safe_basename(filename)}"
+            return self._finalize_snapshot_from_files(
+                version_id=version_id,
+                title=ver_title,
+                source_type="upload",
+                upstream_job_id=str(manifest.get("job_id") or "") or None,
+                target_month=eff_month,
+                area_code=eff_area,
+                raw_dir=raw_dir,
+                file_map=file_map,
+                manifest=manifest,
+                activate=activate,
+                actor_username=actor_username,
+                actor_role=actor_role,
+                extra_audit={"upload_filename": _safe_basename(filename), "file_count": len(file_map)},
+            )
+        except Exception:
+            _rmtree_readonly(self.snapshots_root / version_id)
+            raise
+
+    def ingest_uploaded_files(
+        self,
+        *,
+        files: Sequence[tuple[str, bytes, str | None]],  # (filename, content, optional_report_key)
+        target_month: str = "",
+        area_code: str = "",
+        title: str | None = None,
+        activate: bool = True,
+        actor_username: str = "system",
+        actor_role: str = "ANALYST",
+    ) -> dict[str, Any]:
+        if not files:
+            raise SnapshotError("At least one Excel file is required")
+        max_file_bytes = self.settings.max_excel_file_mb * 1024 * 1024
+        version_id = _new_version_id("upl")
+        raw_dir = self.snapshots_root / version_id / "raw"
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            file_map: dict[str, Path] = {}
+            for raw_name, content, explicit_key in files:
+                bname = _safe_basename(raw_name)
+                if len(content) > max_file_bytes:
+                    raise ExcelSecurityError(f"File exceeds {self.settings.max_excel_file_mb} MB limit: {bname}")
+                suffix = Path(bname).suffix.lower()
+                if suffix not in (".xlsx", ".xls", ".xlsm"):
+                    raise SnapshotError(f"Unsupported file extension for {bname}: must be .xlsx or .xls")
+                key = (explicit_key or "").strip() or infer_report_key_from_filename(bname)
+                if not key or key not in REPORT_CATALOG_MAP:
+                    raise SnapshotError(f"Cannot identify standard report_key for uploaded file: {bname}")
+                if key in file_map:
+                    raise SnapshotError(f"Duplicate report_key in upload batch: {key}")
+                out_path = raw_dir / bname
+                out_path.write_bytes(content)
+                file_map[key] = out_path
+
+            eff_area = area_code.strip() or self.settings.default_area_code
+            ver_title = (title or "").strip() or f"手动文件上传 · {target_month or version_id} ({len(file_map)}表)"
+            return self._finalize_snapshot_from_files(
+                version_id=version_id,
+                title=ver_title,
+                source_type="upload",
+                upstream_job_id=None,
+                target_month=target_month.strip(),
+                area_code=eff_area,
+                raw_dir=raw_dir,
+                file_map=file_map,
+                manifest={"source": "manual_upload", "file_count": len(file_map)},
+                activate=activate,
+                actor_username=actor_username,
+                actor_role=actor_role,
+                extra_audit={"file_keys": sorted(file_map.keys())},
+            )
+        except Exception:
+            _rmtree_readonly(self.snapshots_root / version_id)
+            raise
+
+    # ------------------------------------------------------------------
+    # 核心：只读锁死原件 + 确定性解析 + 四方勾稽 + 落库
+    # ------------------------------------------------------------------
+    def _finalize_snapshot_from_files(
+        self,
+        *,
+        version_id: str,
+        title: str,
+        source_type: str,
+        upstream_job_id: str | None,
+        target_month: str,
+        area_code: str,
+        raw_dir: Path,
+        file_map: Mapping[str, Path],
+        manifest: Mapping[str, Any],
+        activate: bool,
+        actor_username: str,
+        actor_role: str,
+        extra_audit: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        # 1. 原件立即置只读（原件不可变红线）
+        for p in file_map.values():
+            _set_readonly(p)
+
+        # 2. 逐表调用 R01 确定性解析内核
+        parsed_ok: dict[str, Any] = {}
+        file_orms: list[DatasetFileORM] = []
+        failed_count = 0
+
+        for report_key, file_path in sorted(file_map.items()):
+            sha = compute_file_sha256(file_path)
+            size_bytes = file_path.stat().st_size
+            try:
+                res = parse_report_file(
+                    report_key,
+                    file_path,
+                    pii_salt=self.settings.pii_hash_salt,
+                    target_region=self.settings.default_region_name,
+                    area_code=area_code,
+                )
+                parsed_ok[report_key] = res
+                file_orms.append(
+                    DatasetFileORM(
+                        version_id=version_id,
+                        report_key=report_key,
+                        filename=file_path.name,
+                        sha256=sha,
+                        size_bytes=size_bytes,
+                        row_count=res.row_count,
+                        parse_status="ok",
+                        warnings_json=json.dumps(list(res.warnings), ensure_ascii=False),
+                    )
+                )
+            except Exception as exc:
+                failed_count += 1
+                file_orms.append(
+                    DatasetFileORM(
+                        version_id=version_id,
+                        report_key=report_key,
+                        filename=file_path.name,
+                        sha256=sha,
+                        size_bytes=size_bytes,
+                        row_count=0,
+                        parse_status="failed",
+                        warnings_json=json.dumps([str(exc)], ensure_ascii=False),
+                    )
+                )
+
+        # 3. 执行四方精确勾稽与汇总行校验
+        recon = verify_batch_reconciliation(parsed_ok) if parsed_ok else {"all_passed": False}
+        recon["parsed_ok_count"] = len(parsed_ok)
+        recon["parsed_failed_count"] = failed_count
+        recon["expected_report_count"] = EXPECTED_REPORT_COUNT
+        recon["missing_report_keys"] = sorted(set(REPORT_CATALOG_MAP.keys()) - set(file_map.keys()))
+
+        period_start, period_end = _extract_period_bounds(parsed_ok)
+        ver_status = "ready" if len(parsed_ok) > 0 and failed_count == 0 else ("failed" if not parsed_ok else "ready")
+
+        with Session(self.engine) as session:
+            if activate and ver_status == "ready":
+                session.execute(update(DatasetVersionORM).values(is_active=False))
+            ver_orm = DatasetVersionORM(
+                version_id=version_id,
+                title=title[:128],
+                source_type=source_type,
+                upstream_job_id=upstream_job_id,
+                target_month=target_month[:7] if target_month else (period_start[:7] if period_start else ""),
+                period_start=period_start,
+                period_end=period_end,
+                area_code=area_code,
+                status=ver_status,
+                is_active=bool(activate and ver_status == "ready"),
+                snapshot_dir=str(raw_dir),
+                manifest_json=json.dumps(manifest, ensure_ascii=False),
+                reconciliation_json=json.dumps(recon, ensure_ascii=False),
+                created_by=actor_username,
+            )
+            session.add(ver_orm)
+            for f_orm in file_orms:
+                session.add(f_orm)
+            self._audit(
+                session,
+                actor_username=actor_username,
+                actor_role=actor_role,
+                action="SNAPSHOT_CREATED",
+                target_type="dataset_version",
+                target_id=version_id,
+                detail={
+                    "source_type": source_type,
+                    "upstream_job_id": upstream_job_id,
+                    "parsed_ok_count": len(parsed_ok),
+                    "parsed_failed_count": failed_count,
+                    "reconciliation_passed": bool(recon.get("all_passed")),
+                    **(dict(extra_audit) if extra_audit else {}),
+                },
+            )
+            session.commit()
+            session.refresh(ver_orm)
+            return self._version_to_dict(ver_orm, file_orms)
+
+    # ------------------------------------------------------------------
+    # 版本查询、激活切换、安全删除与原件只读路径解析
+    # ------------------------------------------------------------------
+    def list_versions(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        with Session(self.engine) as session:
+            vers = session.execute(
+                select(DatasetVersionORM).order_by(DatasetVersionORM.created_at.desc()).limit(max(1, min(limit, 200)))
+            ).scalars().all()
+            out: list[dict[str, Any]] = []
+            for v in vers:
+                files = session.execute(
+                    select(DatasetFileORM).where(DatasetFileORM.version_id == v.version_id)
+                ).scalars().all()
+                out.append(self._version_to_dict(v, files))
+            return out
+
+    def get_version(self, version_id: str) -> dict[str, Any]:
+        with Session(self.engine) as session:
+            ver = session.execute(
+                select(DatasetVersionORM).where(DatasetVersionORM.version_id == version_id)
+            ).scalar_one_or_none()
+            if ver is None:
+                raise SnapshotNotFoundError(f"Dataset version not found: {version_id}")
+            files = session.execute(
+                select(DatasetFileORM)
+                .where(DatasetFileORM.version_id == version_id)
+                .order_by(DatasetFileORM.report_key.asc())
+            ).scalars().all()
+            return self._version_to_dict(ver, files)
+
+    def activate_version(
+        self,
+        version_id: str,
+        *,
+        actor_username: str = "system",
+        actor_role: str = "ANALYST",
+    ) -> dict[str, Any]:
+        with Session(self.engine) as session:
+            ver = session.execute(
+                select(DatasetVersionORM).where(DatasetVersionORM.version_id == version_id)
+            ).scalar_one_or_none()
+            if ver is None:
+                raise SnapshotNotFoundError(f"Dataset version not found: {version_id}")
+            if ver.status != "ready":
+                raise SnapshotConflictError(f"Cannot activate version in status {ver.status!r}")
+            session.execute(update(DatasetVersionORM).values(is_active=False))
+            ver.is_active = True
+            self._audit(
+                session,
+                actor_username=actor_username,
+                actor_role=actor_role,
+                action="SNAPSHOT_ACTIVATED",
+                target_type="dataset_version",
+                target_id=version_id,
+            )
+            session.commit()
+            files = session.execute(
+                select(DatasetFileORM).where(DatasetFileORM.version_id == version_id)
+            ).scalars().all()
+            return self._version_to_dict(ver, files)
+
+    def delete_version(
+        self,
+        version_id: str,
+        *,
+        actor_username: str = "system",
+        actor_role: str = "ANALYST",
+    ) -> dict[str, Any]:
+        with Session(self.engine) as session:
+            ver = session.execute(
+                select(DatasetVersionORM).where(DatasetVersionORM.version_id == version_id)
+            ).scalar_one_or_none()
+            if ver is None:
+                raise SnapshotNotFoundError(f"Dataset version not found: {version_id}")
+            if ver.is_active:
+                raise SnapshotConflictError("Cannot delete the currently active dataset version")
+            ver_dir = (self.snapshots_root / version_id).resolve()
+            session.execute(delete(DatasetFileORM).where(DatasetFileORM.version_id == version_id))
+            session.delete(ver)
+            self._audit(
+                session,
+                actor_username=actor_username,
+                actor_role=actor_role,
+                action="SNAPSHOT_DELETED",
+                target_type="dataset_version",
+                target_id=version_id,
+            )
+            session.commit()
+
+        if self.snapshots_root in ver_dir.parents and ver_dir.exists():
+            _rmtree_readonly(ver_dir)
+        return {"deleted": True, "version_id": version_id}
+
+    def resolve_snapshot_file(self, version_id: str, report_key: str) -> tuple[str, Path]:
+        with Session(self.engine) as session:
+            ver = session.execute(
+                select(DatasetVersionORM).where(DatasetVersionORM.version_id == version_id)
+            ).scalar_one_or_none()
+            if ver is None:
+                raise SnapshotNotFoundError(f"Dataset version not found: {version_id}")
+            f_orm = session.execute(
+                select(DatasetFileORM).where(
+                    DatasetFileORM.version_id == version_id,
+                    DatasetFileORM.report_key == report_key,
+                )
+            ).scalar_one_or_none()
+            if f_orm is None:
+                raise SnapshotNotFoundError(f"Report {report_key!r} not found in version {version_id}")
+            raw_dir = Path(ver.snapshot_dir).resolve()
+            candidate = (raw_dir / _safe_basename(f_orm.filename)).resolve()
+            if raw_dir not in candidate.parents or not candidate.is_file():
+                raise SnapshotNotFoundError(f"Snapshot file missing on disk: {f_orm.filename}")
+            return f_orm.filename, candidate
+
+    def list_audit_logs(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        with Session(self.engine) as session:
+            rows = session.execute(
+                select(AuditLogORM).order_by(AuditLogORM.id.desc()).limit(max(1, min(limit, 200)))
+            ).scalars().all()
+            return [
+                {
+                    "id": r.id,
+                    "actor_username": r.actor_username,
+                    "actor_role": r.actor_role,
+                    "action": r.action,
+                    "target_type": r.target_type,
+                    "target_id": r.target_id,
+                    "detail": json.loads(r.detail_json or "{}"),
+                    "created_at": r.created_at.isoformat() if r.created_at else "",
+                }
+                for r in rows
+            ]
+
+    def _version_to_dict(self, ver: DatasetVersionORM, files: Sequence[DatasetFileORM]) -> dict[str, Any]:
+        recon = json.loads(ver.reconciliation_json or "{}")
+        return {
+            "version_id": ver.version_id,
+            "title": ver.title,
+            "source_type": ver.source_type,
+            "upstream_job_id": ver.upstream_job_id,
+            "target_month": ver.target_month,
+            "period_start": ver.period_start,
+            "period_end": ver.period_end,
+            "area_code": ver.area_code,
+            "status": ver.status,
+            "is_active": bool(ver.is_active),
+            "created_by": ver.created_by,
+            "created_at": ver.created_at.isoformat() if ver.created_at else "",
+            "file_count": len(files),
+            "parsed_ok_count": sum(1 for f in files if f.parse_status == "ok"),
+            "parsed_failed_count": sum(1 for f in files if f.parse_status == "failed"),
+            "reconciliation": recon,
+            "files": [
+                {
+                    "report_key": f.report_key,
+                    "filename": f.filename,
+                    "sha256": f.sha256,
+                    "size_bytes": f.size_bytes,
+                    "row_count": f.row_count,
+                    "parse_status": f.parse_status,
+                    "warnings": json.loads(f.warnings_json or "[]"),
+                }
+                for f in files
+            ],
+        }

@@ -101,3 +101,65 @@
   - `def parse_report_file(report_key: str, file_path: Path | str, *, pii_salt: str = ..., target_region: str = "东北区域", area_code: str = "QY1201") -> ParsedReportResult`
   - `def parse_manifest_batch(batch_dir: Path | str, *, pii_salt: str = ..., target_region: str = "东北区域", area_code: str = "QY1201") -> dict[str, ParsedReportResult]`
   - `def verify_batch_reconciliation(parsed: Mapping[str, ParsedReportResult]) -> dict[str, Any]`（执行 `2106 == 4203 == 2101 == 4406` 四方精确勾稽、`4406/4407` 去汇总勾稽、`4104` 去合计勾稽等确定性校验）
+
+## 9. `core/crypto.py`（R02）
+
+- 异常：`CryptoConfigError(ValueError)`
+- 公开函数：
+  - `generate_master_key() -> str`（生成 32 字节 URL-safe Base64 主密钥）
+  - `decode_master_key(raw_key: str) -> bytes`（支持 64 位 Hex 或 URL-safe Base64，非 32 字节 fail-closed）
+  - `resolve_master_key_bytes(env_var_name: str = "VAULT_MASTER_KEY", *, explicit_key: str | None = None) -> bytes`（`MODEL_ENV=prod` 缺失主密钥 fail-closed）
+  - `encrypt_secret(plaintext: str, *, key_bytes: bytes, aad: str) -> tuple[bytes, bytes]`（AES-256-GCM，每记录独立 12 字节随机 nonce）
+  - `decrypt_secret(ciphertext: bytes, nonce: bytes, *, key_bytes: bytes, aad: str) -> str`
+  - `mask_secret_preview(value: str | None) -> str`（返回 `"********"` 或 `""`，零明文回显）
+
+## 10. `core/weboperon_client.py`（R02）
+
+- 异常：`WebOperonClientError(RuntimeError)`、`WebOperonAuthError(WebOperonClientError)`、`IntegrityMismatchError(WebOperonClientError)`
+- `@dataclass(frozen=True) class PulledBatchResult`:
+  `job_id: str`, `target_month: str`, `area_code: str`, `manifest: dict[str, Any]`, `downloaded_files: dict[str, Path]`, `fallback_keys: tuple[str, ...]`, `skipped_keys: tuple[str, ...]`
+- `class WebOperonClient`:
+  - `login() -> str`（调用 `POST /api/v1/auth/login`，入参 `{tenant_id, username, password}`）
+  - `get_latest_job(*, target_month: str | None = None, area_code: str | None = None) -> dict[str, Any]`
+  - `list_jobs(*, limit: int = 20) -> list[dict[str, Any]]`
+  - `get_job(job_id: str) -> dict[str, Any]`
+  - `get_manifest(job_id: str) -> dict[str, Any]`
+  - `download_archive_zip(job_id: str) -> bytes`
+  - `download_report_file(job_id: str, report_key: str) -> bytes`
+  - `pull_batch_to_dir(dest_dir: Path, *, job_id: str | None = None, target_month: str | None = None, area_code: str | None = None) -> PulledBatchResult`（ZIP 路径穿越与 Zip Bomb 防护 + 逐文件 SHA-256 校验 + 缺件/校验异常自动降级 `/files/{report_key}` 补拉 + 仍不匹配 fail-closed）
+
+## 11. `core/snapshot_service.py`（R02）
+
+- 异常：`SnapshotError(RuntimeError)`、`SnapshotNotFoundError(SnapshotError)`、`SnapshotConflictError(SnapshotError)`
+- `@dataclass(frozen=True) class SyncOutcome`: `version: dict[str, Any]`, `idempotent_reused: bool`, `fallback_keys: tuple[str, ...]`
+- 工具函数：`infer_report_key_from_filename(filename: str) -> str | None`
+- `class SnapshotService`:
+  - `upsert_upstream_connection(...) -> dict[str, Any]`（密码 AES-256-GCM 静态加密，零明文返回）
+  - `list_upstream_connections() -> list[dict[str, Any]]`
+  - `probe_upstream_connection(*, connection_name: str | None = None) -> dict[str, Any]`
+  - `sync_from_weboperon(*, connection_name=None, job_id=None, target_month=None, area_code=None, title=None, activate=True, force_resync=False, actor_username="system", actor_role="ANALYST") -> SyncOutcome`（同 `upstream_job_id` + SHA-256 清单一致幂等复用；原件只读锁死；入库同步执行 R01 解析与四方勾稽）
+  - `ingest_uploaded_zip(*, zip_bytes, filename, target_month="", area_code="", title=None, activate=True, actor_username="system", actor_role="ANALYST") -> dict[str, Any]`
+  - `ingest_uploaded_files(*, files, target_month="", area_code="", title=None, activate=True, actor_username="system", actor_role="ANALYST") -> dict[str, Any]`
+  - `list_versions(*, limit: int = 50) -> list[dict[str, Any]]`
+  - `get_version(version_id: str) -> dict[str, Any]`
+  - `activate_version(version_id: str, *, actor_username="system", actor_role="ANALYST") -> dict[str, Any]`
+  - `delete_version(version_id: str, *, actor_username="system", actor_role="ANALYST") -> dict[str, Any]`（禁止删除当前激活版本，抛 `SnapshotConflictError`）
+  - `resolve_snapshot_file(version_id: str, report_key: str) -> tuple[str, Path]`
+  - `list_audit_logs(*, limit: int = 50) -> list[dict[str, Any]]`
+
+## 12. `backend/auth.py`、`backend/schemas.py`、`backend/app.py`（R02）
+
+- 权限矩阵（`backend/auth.py`）：
+  - 角色：`ADMIN`、`ANALYST`、`VIEWER`
+  - 权限常量：`PERM_UPSTREAM_MANAGE`、`PERM_SNAPSHOT_WRITE`、`PERM_SNAPSHOT_READ`、`PERM_AUDIT_READ`、`PERM_USER_MANAGE`
+  - `hash_password` / `verify_password`（`scrypt`）、`AuthService`（HS256 JWT 签发与校验）、`assert_permission`、`authenticate_bearer`
+- 应用工厂：`create_backend_app(*, settings=None, engine=None, snapshot_service=None, master_key=None, jwt_secret=None, transport_factory=None) -> FastAPI`
+- R02 REST 契约：
+  - `GET /health`（数据库 `SELECT 1` 探针 + `version = APP_VERSION`）
+  - `POST /api/v1/auth/login`、`GET /api/v1/auth/me`
+  - `GET /api/v1/catalog/reports`（返回 24 份标准报表目录）
+  - `GET /api/v1/upstream/connections`（`ADMIN`/`ANALYST`）、`PUT /api/v1/upstream/connections`（仅 `ADMIN`）、`POST /api/v1/upstream/connections/probe`（`ADMIN`/`ANALYST`）
+  - `POST /api/v1/snapshots/sync`、`POST /api/v1/snapshots/upload-zip`、`POST /api/v1/snapshots/upload-files`（`ADMIN`/`ANALYST`）
+  - `GET /api/v1/snapshots`、`GET /api/v1/snapshots/{version_id}`、`GET /api/v1/snapshots/{version_id}/files/{report_key}`（全角色）
+  - `POST /api/v1/snapshots/{version_id}/activate`、`DELETE /api/v1/snapshots/{version_id}`（`ADMIN`/`ANALYST`）
+  - `GET /api/v1/audit/logs`（`ADMIN`/`ANALYST`）

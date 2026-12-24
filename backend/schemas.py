@@ -1,0 +1,66 @@
+# -*- coding: utf-8 -*-
+"""R02 · FastAPI 请求与响应 Pydantic v2 模型（输入一律 extra='forbid'）。"""
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class UserProfileResponse(BaseModel):
+    user_id: int
+    username: str
+    display_name: str
+    role: str
+    scope_supervisors: list[str] = Field(default_factory=list)
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_at_iso: str
+    user: UserProfileResponse
+
+
+class UpstreamConnectionUpsertRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=64)
+    base_url: str = Field(min_length=8, max_length=256)
+    tenant_id: str = Field(default="tenant_a", min_length=1, max_length=64)
+    username: str = Field(min_length=1, max_length=64)
+    password: str | None = Field(default=None, max_length=256)
+    default_area_code: str = Field(default="QY1201", min_length=1, max_length=32)
+    is_default: bool = True
+    is_enabled: bool = True
+
+
+class UpstreamConnectionProbeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    connection_name: str | None = Field(default=None, max_length=64)
+
+
+class WebOperonSyncRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    connection_name: str | None = Field(default=None, max_length=64)
+    job_id: str | None = Field(default=None, max_length=96)
+    target_month: str | None = Field(default=None, max_length=7)
+    area_code: str | None = Field(default=None, max_length=32)
+    title: str | None = Field(default=None, max_length=128)
+    activate: bool = True
+    force_resync: bool = False
+
+
+class SyncSnapshotResponse(BaseModel):
+    idempotent_reused: bool
+    fallback_keys: list[str] = Field(default_factory=list)
+    version: dict[str, Any]
