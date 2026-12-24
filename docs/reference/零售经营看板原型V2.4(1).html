@@ -1,0 +1,1029 @@
+<!doctype html><html lang="zh-CN"><title>零售经营看板 · 交互原型</title><meta name="viewport" content="width=device-width,initial-scale=1"><meta charset="utf-8">
+<style>
+
+*{box-sizing:border-box}body{margin:0;font:16px Arial,"Microsoft YaHei",sans-serif;color:#152e43;background:#f2f5f8;font-variant-numeric:tabular-nums;-webkit-print-color-adjust:exact}
+section{width:1600px;height:1080px;overflow:hidden;break-after:page;background:#f2f5f8}
+header,.line,.between,nav,.filters,.btn,.label,h2,.logo,.item,.legend,.metric,.tools,.subhead,footer{display:flex;align-items:center}
+header{padding:0 34px;background:#10273d;color:white;height:76px;gap:66px}
+.logo{font-size:23px;letter-spacing:1.5px;font-weight:700;gap:14px}
+nav{height:100%;gap:18px}nav a{display:flex;align-items:center;height:100%;gap:10px;padding:0 22px;color:#c3d0db;font-size:17px;position:relative;text-decoration:none}
+nav a.on{color:white;background:linear-gradient(0deg,#1d4756,transparent);font-weight:bold}
+nav a.on:after{content:"";position:absolute;bottom:0;left:10px;right:10px;height:4px;background:#4de0c5;border-radius:6px}
+nav .on svg{color:#53dec2}.tools{margin-left:auto;gap:22px;font-size:15px;color:#d4e0e9}.demo{color:#ffe2a5;background:#443f36;border:1px solid #75654b;border-radius:6px;padding:5px 10px;font-size:14px}
+main{margin:0 32px}.between,footer{justify-content:space-between}.title{height:86px}
+h1{font-size:27px;letter-spacing:.6px;margin:0}.place{font-size:16px;margin-left:20px;border-left:1px solid #c8d2db;padding-left:20px;color:#587084}
+.filters{gap:11px}.btn{justify-content:space-between;gap:17px;background:white;border:1px solid #dbe3eb;border-radius:8px;padding:0 14px;min-width:127px;height:39px;font-size:15px;color:#334d64}
+.btn svg{color:#688094}.btn.date{gap:10px;min-width:231px}.btn.date b{font-weight:500;letter-spacing:.25px}
+.grid{display:grid;gap:16px}.kpis{grid-template-columns:1.13fr 1.16fr 1fr 1fr 1fr;height:137px}
+.box{background:#fff;border:1px solid #e1e8ee;border-radius:15px;box-shadow:0 2px 4px #172e4304;position:relative;overflow:hidden}
+.kpi{padding:15px 22px 0}.label{color:#546c80;font-size:16px;line-height:24px;justify-content:space-between}.label svg{color:#8ca2b3}
+.num{font-size:36px;font-weight:bold;letter-spacing:-1px;line-height:51px}.unit{font-size:16px;line-height:1;font-weight:400;letter-spacing:0;margin-left:8px}
+.hint{font-size:15px;color:#63788c;line-height:24px}.hint b{margin-left:8px;color:#243e53;font-size:17px}
+.kpi.hero{color:white;border:none;background:linear-gradient(107deg,#006961,#00887d 78%,#00978a);padding:16px 23px 0}
+.hero .label,.hero .hint{color:#d3f8f3}.hero .num{font-size:40px}.hero b{color:white}.hero .label svg{color:#b4ece2}
+.hero>*{position:relative}.hero>svg{position:absolute;bottom:0;right:0}
+.up{color:#008474!important}.down{color:#d56040!important}
+.charts{height:338px;margin-top:16px;grid-template-columns:1.56fr 1fr}
+.chart{padding:0 23px}.chart>.between,.tbl>.between{height:61px}
+h2{margin:0;font-size:19px;letter-spacing:.3px;gap:10px}
+h2:before{content:"";height:18px;width:4px;background:#00a38e;border-radius:3px}
+small{font-size:14px;color:#63798c;font-weight:400;letter-spacing:0}
+.legend{gap:18px;color:#52687c;font-size:14px}.item{gap:7px}
+.dot{width:10px;height:10px;display:inline-block;border-radius:3px}
+.rank{display:grid;grid-template-columns:90px 1fr 100px 78px;align-items:center;height:33px;text-align:right;gap:10px;font-size:16px}
+.rank>:first-child{text-align:left}.rank em{display:inline-block;font-size:13px;font-style:normal;color:#8599aa;width:30px}.rank strong{font-weight:600}
+.subhead{height:25px;font-size:13px;color:#6d8295}.track{height:10px;background:#edf2f6;border-radius:4px;overflow:hidden}.track i{display:block;height:100%;border-radius:4px}
+.tbl{margin-top:16px;padding:0 23px;height:371px}
+table{border-collapse:collapse;width:100%;font-size:16px;white-space:nowrap;text-align:right}
+th{font-weight:500;font-size:14px;height:38px;color:#50667b;background:#f2f6f9}
+td,th{padding:0 13px}td{height:37px;border-bottom:1px solid #ebeff3}td:first-child,th:first-child{text-align:left}
+td:first-child{font-weight:500}tr:last-child td{border-bottom:0}
+td:nth-child(2),th:nth-child(2){text-align:center}
+th:first-child{border-radius:6px 0 0 6px}th:last-child{border-radius:0 6px 6px 0}
+tr.focus{background:#fff7f2}
+.metric{justify-content:flex-end;gap:10px}.metric .track{width:88px;height:7px}.metric b{width:60px;font-size:15px}
+footer{height:40px;font-size:13px;color:#687d90}footer span:last-child{letter-spacing:1.3px;font-weight:bold}
+.key{background:#e6f6f2;color:#007c70;font-size:14px;padding:4px 11px;letter-spacing:0;border-radius:6px;font-weight:400}
+.kpi .track{height:5px;margin-top:2px}.details{display:flex;align-items:center;gap:9px;font-size:14px;color:#62798d}
+.sm table td,.sm table th{font-size:15px;height:43px;padding:0 9px}.sm table th{height:36px;font-size:14px}
+.sm td:nth-child(2),.sm th:nth-child(2){text-align:right}
+.sm td:first-child{font-weight:500}.footnote{margin-top:12px;color:#60778b;font-size:14px}
+button,select,input{font:inherit;color:inherit}button,select,a,summary{cursor:pointer}button{background:transparent;border:0;padding:0}button:focus-visible,a:focus-visible,select:focus-visible{outline:3px solid #42c7b8;outline-offset:2px}
+header{height:68px;padding:0 2.3%;gap:4vw}nav{gap:6px}nav a{font-size:16px;padding:0 19px}nav a:hover{background-color:#ffffff12}
+.tools{gap:16px}.tools button,.action,.reset,.go{display:inline-flex;align-items:center;gap:7px;white-space:nowrap}.tools button{padding:8px 12px;color:white;border:1px solid #ffffff46;border-radius:7px;font-size:14px}
+.tools button:hover{background:#ffffff16}
+main{margin:0 auto;max-width:1770px;padding:0 2.3%}.title{height:auto;min-height:81px;gap:12px;flex-wrap:wrap;padding:16px 0}
+h1{font-size:25px}.place{margin-left:13px;padding-left:13px;font-size:14px}
+.filters{flex-wrap:wrap;gap:9px}.filters label{position:relative}.filters label svg{position:absolute;right:11px;top:11px;color:#5b7288;pointer-events:none}
+.filters label:first-child svg{left:12px;top:10px}.filters select,.switch,.action,.search,.reset,.go{appearance:none;background:white;border:1px solid #d9e2eb;padding:0 32px 0 13px;border-radius:7px;height:38px;font-size:14px}
+.filters label:first-child select{padding:0 15px 0 37px;font-weight:600}
+.filters select{max-width:175px;min-width:117px}.filters select:hover,.action:hover,.reset:hover,.switch:hover,.search:focus{border-color:#32a895;color:#007d72}
+.filters select.sel{background:#e6f7f4;color:#00766d;border-color:#a5d9cf}.reset,.action{padding:0 12px}.action{height:34px}
+.kpis{height:auto}.kpi{min-height:130px;min-width:0;padding:14px 19px}.kpi.hero{padding:15px 20px}.num{line-height:46px;font-size:clamp(27px,2.25vw,36px);white-space:nowrap}.hero .num{font-size:clamp(29px,2.55vw,40px)}.hint{font-size:14px}.hint b{font-size:16px}.go{background:#008678;color:white;border-color:#008678;padding:0 14px}.go:hover{background:#00665b}
+.charts{height:auto}.chart{min-width:0;padding:0 20px 10px}.chart>.between{height:57px}.chart>svg{display:block;max-height:280px;margin:auto}.chart>.line{gap:16px!important;height:auto!important;min-height:222px}.chart>.line>svg{width:29%;flex-shrink:0;height:auto}.chart>.line>.sm{min-width:0}
+.switch{appearance:auto;color:#007d71;padding:0 7px;border:0;font-weight:600;background:#e9f6f3;height:30px}
+.rank{width:100%;height:31px;font-size:15px;grid-template-columns:85px 1fr 102px 74px}.rank:hover,.tbl tbody tr:hover{background:#eff9f7}.rank span:first-child{text-overflow:ellipsis;overflow:hidden;white-space:nowrap}.subhead{height:24px;font-size:13px}.rankwrap{max-height:246px;overflow:auto}
+.tbl{height:auto;padding:0 20px 10px}.tbl>.between{gap:13px;height:auto;min-height:63px;flex-wrap:wrap;padding:11px 0}.tbl .legend{gap:14px;margin-right:auto;font-size:13px}.scroll,.sm{overflow-x:auto}.tbl tbody tr{cursor:pointer}.tbl td,.tbl th{padding:0 10px;height:39px;font-size:15px}.tbl th{font-size:14px;cursor:pointer}.tbl th:hover{color:#007e71}.tbl td:first-child button{color:#007d72;font-weight:600}.tbl td:first-child button:hover{text-decoration:underline}
+.search{width:151px;height:34px;padding:0 10px}.details{flex-wrap:wrap}.details .go{height:34px}.metric .track{width:67px}.sm table td,.sm table th{padding:0 7px;font-size:14px}
+footer{height:auto;min-height:44px;gap:15px;line-height:1.65;padding:11px 0}footer button{color:#007d71;white-space:nowrap}
+dialog{border:0;border-radius:17px;padding:25px;max-width:min(94vw,665px);width:100%;max-height:90dvh;color:#18364a;box-shadow:0 15px 68px #10273d33}dialog::backdrop{background:#10273d66;backdrop-filter:blur(3px)}.close{font-size:26px;line-height:1;color:#617586;padding:5px}
+dialog p,dialog li{color:#536d82;font-size:15px;line-height:1.75}dialog h3{margin:18px 0 8px;font-size:16px}dialog .line{gap:10px;flex-wrap:wrap}.drop{padding:20px;background:#f2faf9;border:1px dashed #7ec7bf;border-radius:9px;margin:18px 0}dialog input{max-width:100%;font-size:14px}.notice{font-size:14px;margin:12px 0;color:#a64828;overflow-wrap:anywhere;white-space:pre-wrap}.mini{display:grid;grid-template-columns:1fr 1fr;gap:8px}.mini>div{background:#f4f7fa;border-radius:8px;padding:11px;color:#53697d;font-size:14px}.mini b{display:block;font-size:21px;color:#17354b;margin-top:5px}
+#tip,#toast{position:fixed;pointer-events:none;z-index:9;background:#122d43;color:white;padding:10px 15px;border-radius:8px;box-shadow:0 4px 15px #0e253128;white-space:pre-line;font-size:14px;line-height:1.65}#toast{bottom:28px;left:50%;transform:translateX(-50%)}[hidden]{display:none!important}
+#empty{padding:65px 20px;text-align:center}.plot{margin-top:10px}.plot svg{width:100%}.chart g[onclick]{cursor:pointer}.chart g[onclick]:hover{opacity:.7}.printonly{display:none}
+@media screen and (max-width:1400px){.chart{padding:0 15px 9px}.charts{gap:12px}.grid{gap:12px}.kpi,.kpi.hero{padding-left:15px;padding-right:15px}.sm table td,.sm table th,.tbl td,.tbl th{font-size:13px;padding:0 6px}.chart>.line{gap:6px!important}.chart>.line>svg{width:26%}.chart>.between{height:50px}.rank{height:28px;grid-template-columns:74px 1fr 92px 62px;gap:6px;font-size:14px}.subhead{height:23px;font-size:13px}.chart>svg{min-height:214px}.legend{gap:10px}.label{font-size:15px}.kpi{min-height:123px}.details{gap:6px}.tbl .legend{gap:8px}h2{font-size:17px}nav a{padding:0 13px}header{gap:3vw}.logo{font-size:21px}}
+@media screen and (max-width:1160px){.place,.tbl>.between>.legend{display:none}.kpi .label svg{display:none}.filters select{min-width:90px}.kpi .hint,.hint b,.unit{font-size:13px}.charts{grid-template-columns:1fr 1fr!important}.chart>.line{flex-direction:column;padding-bottom:7px}.sm{width:100%}.chart>.line>svg{width:128px}.chart>.between{flex-wrap:wrap}.title{gap:9px}.title h1{font-size:22px}.logo{gap:7px}nav a{padding:0 10px}.tools{gap:9px}.tbl{padding:0 12px 10px}}
+@media screen and (max-width:990px){header{height:auto;flex-wrap:wrap;gap:4px;padding:12px 3% 0}nav{order:3;width:100%;justify-content:space-around;height:48px}nav a{justify-content:center;flex:1}.kpis{grid-template-columns:repeat(3,1fr)}.title{padding:14px 0}.charts{grid-template-columns:1fr!important}.chart>.line{flex-direction:row;min-height:160px}.chart>.line>svg{width:25%}.chart>svg{min-height:0}.place{display:block}.kpi{min-height:112px}.num{line-height:39px}.logo svg{width:27px;height:27px}.title,.filters{width:100%}.title{justify-content:flex-start}.rank{height:33px}.subhead{height:27px}h1{font-size:21px}.tbl>.between>.legend{display:flex}.details{width:100%}.search{flex:1}.chart>.between{min-height:48px;height:auto;padding:8px 0;gap:8px}}
+@media screen and (max-width:640px){main{padding:0 12px}.tools button{font-size:13px;padding:5px 8px}.tools .demo{padding:4px 6px;font-size:12px}.logo{font-size:17px;letter-spacing:0}nav a{font-size:14px;padding:0;gap:5px}nav svg,.tools svg{display:none}nav{gap:0;height:43px}.kpis{grid-template-columns:1fr 1fr;gap:9px}.kpi:first-child{grid-column:1/-1}.kpi{padding:10px 13px;min-height:100px}.kpi.hero{min-height:99px;padding:10px 14px}.hero .num{font-size:33px}.hero .hint{position:absolute;right:15px;bottom:12px}.title h1{font-size:20px}.num{font-size:25px}.filters{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}.filters select,.filters label,.reset{width:100%;min-width:0}.filters select{padding:0 19px 0 6px;font-size:12px;height:34px;max-width:none}.filters label:first-child select{padding:0 3px;text-align:center}.filters svg{top:10px;right:4px;width:12px;height:12px}.filters label:first-child svg{display:none}.reset{height:34px;justify-content:center;font-size:13px}.reset svg{position:static}.chart{padding:0 12px 8px}.chart>.line{flex-direction:column}.chart>.line>svg{width:154px}.legend,small{font-size:12px}.grid.charts,.tbl{margin-top:10px}h2{font-size:16px}.details{flex-wrap:wrap}.details>.search{width:90px;min-width:75px}.action,.details .go{padding:0 8px;font-size:13px}.tbl .legend{font-size:11px;flex-wrap:wrap}.tbl tbody td:first-child,.tbl th:first-child{position:sticky;left:0;background:white;box-shadow:3px 0 5px #112d4310}.tbl th:first-child{background:#f2f6f9}.rank{grid-template-columns:70px 1fr 87px 58px;font-size:13px}.chart>svg{min-height:140px}.trend text{font-size:25px}.trend text:last-of-type{font-size:22px}.trend .peak{transform:scale(1.4);transform-box:fill-box;transform-origin:center}.trend text:last-of-type{font-size:22px}.barchart text{font-size:20px}.sm table td,.sm table th{padding:0 2px;font-size:12px}.sm .metric .track{width:28px}.sm .metric{gap:3px}.sm .metric b{font-size:12px;width:44px}footer{align-items:start;font-size:12px}dialog{padding:18px}.title{min-height:auto}.hint b{margin-left:5px}.chart .legend{gap:7px}}
+@media print{@page{size:A3 landscape;margin:10mm}body{background:white}main{padding:0}.tools button,.reset,.details,footer button,.filters,nav{display:none}.printonly{display:block;margin-left:auto}.title{min-height:65px}.chart>svg{max-height:245px}.charts{gap:12px}.tbl{margin-top:12px}.rank{height:29px}header{height:54px}.grid.kpis{grid-template-columns:repeat(5,1fr)}.kpi{min-height:120px}.chart{break-inside:avoid}.tbl,.scroll,.rankwrap,.sm{height:auto;overflow:visible;max-height:none}.tbl tr{break-inside:avoid}.tbl td,.tbl th{font-size:12px;height:31px}.tbl .legend{display:flex}.chart>.line{flex-direction:row}.box{box-shadow:none}.rankwrap{max-height:none;overflow:visible}#toast,#tip{display:none}}
+
+:root{--accent:#008678;--deep:#006961;--bright:#00998b;--tint:#e7f6f2;--nav:#10273d;--bg:#f2f5f8;--ink:#18364a;--muted:#597087;--panel:#fff;--line:#dde6ee;--soft:#f3f7fa;--glow:#65ead4}
+body{background:var(--bg);color:var(--ink)}
+header{background:var(--nav);gap:2.6vw}
+nav a{padding:0 clamp(9px,1.06vw,19px);white-space:nowrap}
+nav a.on:after{background:var(--glow)}nav a.on{background:linear-gradient(0deg,#ffffff15,transparent)}
+nav .on svg,.logo svg path:first-child{color:var(--glow)}.logo svg path:first-child{fill:var(--glow)}
+.tools{gap:9px}.tools .ic,.tools .who{border:0;padding:6px;gap:6px;color:#edf6ff;font-size:14px}
+.tools .ic svg,.tools .who svg{display:block}.tools .who{margin-left:3px;border-left:1px solid #ffffff30;padding-left:14px;border-radius:0;max-width:155px}
+.who span{max-width:77px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.avatar{display:inline-flex;justify-content:center;align-items:center;border-radius:50%;background:var(--glow);color:#14364b;font-size:14px;width:31px;height:31px;font-weight:bold;flex-shrink:0}
+.demo{white-space:nowrap}.tools .demo{max-width:122px;overflow:hidden;text-overflow:ellipsis}.demo.live{background:#f0ffff16;color:#ecffff;border-color:#ffffff45}
+.box,dialog,.action,.filters select,.search,.reset,.field input,.field select,.pick,.swatch,.panel,.tab,.setrow input:not([type=checkbox]),.setrow select,.forminput,.field textarea{background:var(--panel);color:var(--ink);border-color:var(--line)}
+.go{color:white;background:var(--deep);border-color:var(--deep)}.go:hover{background:var(--bright)}
+input{accent-color:var(--accent)}button[disabled]{cursor:default;opacity:.43}
+button.action:hover,.reset:hover,.search:focus,.filters select:hover,.switch:hover{color:var(--accent);border-color:var(--accent)}
+.kpi.hero,.banner{background:linear-gradient(113deg,var(--deep),var(--bright));color:white}
+.hero .label,.hero .hint,.hero .label svg{color:white}
+h2:before{background:var(--bright)}
+.key,.switch,.filters select.sel,.tab.active,.pill{background:var(--tint);color:var(--accent);border-color:var(--line)}
+.tbl td:first-child button,footer button,.link{color:var(--accent)}
+.label,.hint,.legend,.rank em,.place,.details,.footnote,small,dialog p,dialog li,.muted,footer,.subhead,.close{color:var(--muted)}
+.hint b,.mini b{color:var(--ink)}
+td{border-color:var(--line)}th,.mini>div{background:var(--soft);color:var(--muted)}
+.track{background:var(--line)}.tbl tbody tr:hover,.rank:hover,.pick:hover,.setrow:hover,.action:hover,.version:hover{background:var(--soft)}
+.drop{background:var(--tint);border-color:var(--accent)}
+.dialogbuttons,.cluster,.version,.setrow,.userrow,.pick,.tabs,.manager>.between,.sourcehead,.previewhead,.pairs,.choice,.footbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+h3,p{margin:0}.manager{padding-bottom:32px}.manager>.between{padding:23px 0}.manager h1{margin-bottom:5px}.muted,.manager small{font-size:14px;line-height:1.65}
+.workspace{display:grid;grid-template-columns:305px minmax(0,1fr);gap:18px;align-items:start}
+.sourcehead,.previewhead,.setrow,.footbar{justify-content:space-between}
+.sourcehead,.previewhead{padding:18px 20px}.previewhead{gap:14px}.sourcehead{border-bottom:1px solid var(--line)}
+.version{padding:13px 16px 13px 20px;width:100%;display:block;border-bottom:1px solid var(--line);text-align:left;font-size:15px}
+.version.sel{background:var(--tint);box-shadow:inset 4px 0 var(--accent)}.version .between{gap:4px}.version small{font-size:12px}
+.name{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.pill{border-radius:5px;display:inline-block;font-size:12px;font-weight:500;padding:4px 8px;white-space:nowrap}
+.warn{color:#ae4b2d;background:#fff1e9}.rem{padding:16px 19px;font-size:13px;line-height:1.75;color:var(--muted)}
+.dataStats{display:grid;grid-template-columns:repeat(4,1fr);padding:15px 0;background:var(--soft);border-radius:10px;margin:0 20px}
+.dataStats>div{padding:1px 20px;border-right:1px solid var(--line);min-width:0}.dataStats>div:last-child{border:none}
+.dataStats b{display:block;line-height:1.55;font-size:21px}.manager .scroll{margin:0 20px 16px;max-height:510px}
+.manager th{position:sticky;top:0}.manager td,.manager th{height:42px;font-size:14px;padding:0 11px}
+.manager .tabs{padding:20px;gap:6px}.tab{border:none;font-size:14px;padding:8px 12px;border-radius:7px}.tab.active{font-weight:bold}
+.tab:hover{color:var(--accent);background:var(--tint)}.tabs .search{margin-left:auto}
+.link{font-weight:600;font-size:14px;padding:4px}.link:hover{text-decoration:underline}
+.danger{color:#bd5133!important}.manager .footbar{padding:0 20px 18px}.manager .footbar small{font-size:13px}
+dialog{width:min(620px,95vw);max-width:95vw}dialog.wide{width:min(900px,95vw)}
+dialog p{margin:12px 0;font-size:14px}dialog .dialogbuttons{justify-content:flex-end;border-top:1px solid var(--line);margin-top:19px;padding-top:15px}
+.setrow{border-bottom:1px solid var(--line);padding:14px 3px;width:100%;text-align:left;font-size:15px}
+.setrow small,.userrow small{display:block;margin-top:5px;font-size:13px}.setrow input[type=checkbox]{width:17px;height:17px}
+.swatches,.fields{display:grid;grid-template-columns:1fr 1fr;gap:13px;margin:16px 0}
+.swatch{border:1px solid var(--line);padding:8px;border-radius:12px;text-align:left}.swatch.chosen{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}.swatch .between{font-size:14px;padding:7px 5px 0}
+.swatch i{display:block;height:73px;border-radius:7px;overflow:hidden;border-top:14px solid var(--hd);padding:8px;display:grid;gap:6px;grid-template-columns:1fr 1.7fr;background:var(--sd)}
+.swatch i:before,.swatch i:after{content:'';display:block;border-radius:5px;background:var(--color)}
+.swatch i:after{background:linear-gradient(to right,var(--color) 58%,transparent 58%) 8px 10px / 80% 5px no-repeat,linear-gradient(to right,var(--color) 90%,transparent 90%) 8px 22px / 80% 5px no-repeat,var(--white)}
+.field,.field span{display:block;min-width:0}.field span{font-size:14px;margin:0 0 7px}
+.field input,.field select,.forminput,.setrow select{width:100%;border:1px solid var(--line);padding:9px 10px;border-radius:7px;font-size:15px}.setrow select{width:auto}
+.userrow{padding:12px 0;border-bottom:1px solid var(--line);font-size:15px}
+.userrow .cluster{margin-left:auto;gap:6px}.userrow .avatar{height:37px;width:37px}
+.login{max-width:min(430px,94vw);margin:11vh auto 0;padding:28px}.login .field{margin-top:18px}.login .go{width:100%;justify-content:center;margin:19px 0 10px}
+.login h1{color:var(--accent);font-size:24px;margin-bottom:10px}.login .muted{font-size:13px}
+.pairs{background:var(--soft);padding:14px 16px;border-radius:10px;font-size:14px;justify-content:space-between;margin:12px 0;line-height:1.75}
+.choice{font-size:14px;gap:16px;margin:14px 0}.choice label{cursor:pointer}.choice input{vertical-align:middle}
+#sample{max-height:228px;overflow:auto}#sample th{position:sticky;top:0}#sample td,#sample th{font-size:13px;padding:0 8px}
+#sample tr:has(input:checked){background:var(--tint)}
+#apply{margin-left:auto}dialog .footbar{margin-top:14px}.notice{color:#c8613e;line-height:1.55}.fields .field input:focus{outline-color:var(--accent)}
+#status:empty,.notice:empty{display:none}.tag{border:1px solid var(--line);border-radius:6px;padding:7px 10px;font-size:13px}
+body.compact td,body.compact th{height:31px!important}.themeDark .up{color:#62e3b8!important}.themeDark .down,.themeDark .danger,.themeDark .notice{color:#ffaa8d!important}
+.themeDark svg text{fill:#c1cfe2}.themeDark .chart svg path[stroke="#dce6ee"]{stroke:#36465d}
+.themeDark .tbl th:first-child,.themeDark .tbl td:first-child{background:var(--panel)}.themeDark .mini>div{background:var(--soft)}
+.themeDark #tip,.themeDark #toast{background:#40516a}
+@media screen and (max-width:1330px){header{gap:13px}.tools{gap:3px}nav a{padding:0 9px;font-size:15px;gap:6px}.logo{font-size:19px;letter-spacing:0}.tools .ic span{display:none}.tools .who{padding-left:8px}}
+@media screen and (max-width:1100px){nav a svg,.tools .who span,.tools .who svg{display:none}.workspace{grid-template-columns:243px minmax(0,1fr)}.tabs .search{margin-left:0}.dataStats>div{padding:0 10px}.tools .ic span{display:none}}
+@media screen and (max-width:990px){header{gap:5px}.tools .ic span{display:inline}.tools .who span{display:block}.workspace{grid-template-columns:1fr}.verlist{max-height:190px;overflow:auto}.dataStats b{font-size:17px}.manager .rem{padding:10px 18px}.manager .tabs{padding:12px}.manager .tab{padding:6px 8px}}
+@media screen and (max-width:640px){.logo{font-size:16px;gap:5px}.tools .ic span,.tools .who span,.tools .demo{display:none}.tools .ic{padding:6px}.tools .who{padding:0 0 0 9px}.tools{gap:4px}.avatar{width:28px;height:28px}nav a{padding:0;font-size:13px;letter-spacing:-.3px}.manager>.between{padding:15px 0}.manager h1{font-size:20px}.dataStats{grid-template-columns:1fr 1fr;gap:12px;margin:0 12px}.manager .scroll{margin:0 10px 12px}.sourcehead,.previewhead{padding:15px 12px}.fields{grid-template-columns:1fr}.userrow .cluster{margin:0;width:100%}.manager .tab{padding:6px;font-size:13px}.userrow{gap:6px}.manager .tabs{gap:2px}.manager .tabs .search{margin:8px 0 0;width:100%}.manager .cluster{gap:5px}.manager .go,.manager .action{font-size:13px}.manager .go{padding:0 10px}.themeDark th:first-child,.themeDark td:first-child{background:var(--panel)}.title .place{font-size:12px;max-width:39vw;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}.swatch .between{font-size:12px}.choice{gap:6px}.fields{gap:10px}}
+@media print{.tools .ic,.who,.tools .who,.manager .go{display:none}.tools .demo{display:block}body{--bg:white}}
+
+.themeDark .trend .peak+text{fill:#10273d}.themeDark #status[style*="accent"]{color:var(--glow)!important}
+#sample details{max-width:250px}#sample summary{color:var(--accent);cursor:pointer;font-weight:600}#sample details div{white-space:normal;line-height:1.85;text-align:left}
+@media screen and (max-width:640px){.manager .tabs .search{flex:1 0 54%}.manager .tabs .forminput{margin-top:8px}}
+
+
+.sourcetiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
+.sourcetile{text-align:left;padding:15px 21px;color:var(--muted);font-size:14px}
+.sourcetile b{font-size:30px;display:inline-block;color:var(--ink);margin:6px 4px 5px 0}
+.sourcetile svg{color:var(--accent)}.sourcetile:hover{border-color:var(--accent)}
+.sourcetile small{font-size:13px}
+.libnav{display:flex;gap:28px;margin:18px 0;align-items:center;border-bottom:1px solid var(--line)}
+.libbutton{font-size:16px;padding:10px 3px 14px;border-bottom:3px solid transparent;color:var(--muted)}
+.libbutton.now{color:var(--accent);border-color:var(--accent);font-weight:bold}
+.library .previewhead,.usebox .previewhead{border-bottom:1px solid var(--line)}
+.library .rem{padding:11px 20px}.library .search{width:201px}
+.library .blank,.blank{padding:30px 15px;text-align:center}.blank>svg{color:var(--accent)}
+.blank p,.blank h3{margin:10px 0}.blank p{font-size:14px}
+.fileline,.refl,.sheetline{display:grid;align-items:center;padding:16px 21px;gap:18px;grid-template-columns:minmax(0,1.9fr) 1fr 1fr auto;font-size:15px;border-top:1px solid var(--line)}
+.fileline .filename{display:flex;min-width:0;text-align:left;gap:12px;align-items:center;font-weight:600}
+.excel{display:grid;place-items:center;flex-shrink:0;background:#178865;color:white;width:36px;height:40px;border-radius:7px;font-size:20px}
+.sheetline{padding:12px 25px 12px 70px;background:var(--soft);grid-template-columns:1.4fr 1fr 1.2fr auto}.usebox{margin-top:16px}
+.refl{grid-template-columns:minmax(0,1.15fr) minmax(0,.95fr) minmax(0,1.5fr) auto}
+.refl b{overflow-wrap:anywhere}.refdetails small,.refl small{display:block;margin-top:6px;font-size:13px;overflow-wrap:anywhere}.refl summary{font-size:14px;line-height:1.6;color:var(--accent);overflow-wrap:anywhere}
+.quiet{background:var(--soft);color:var(--muted)}.raw{max-height:45vh;overflow:auto}.raw td,.raw th{font-size:13px;max-width:340px;white-space:normal;overflow-wrap:anywhere;min-width:85px}.raw th{position:sticky;top:0}
+.addpick{margin:10px 20px 20px}.addpick select{max-width:550px;flex:1;min-width:0}.groupMap{border-bottom:1px solid var(--line);padding:13px 0}.groupMap summary{font-weight:600;color:var(--accent)}
+.mapfields{grid-template-columns:repeat(3,minmax(0,1fr))}.field select{min-width:0;text-overflow:ellipsis}
+.flexrank{max-height:275px;overflow:auto;min-height:105px}.rline{display:grid;grid-template-columns:1fr 1.8fr 1fr;gap:15px;padding:10px 4px;align-items:center;text-align:left;font-size:14px;width:100%}.rline b{text-align:right}.rline:hover{background:var(--soft)}
+.adaptive .num{font-size:clamp(20px,1.95vw,34px);letter-spacing:-.4px}.adaptive .hero .num{font-size:clamp(22px,2vw,36px)}
+@media screen and (max-width:1000px){.refl,.fileline,.sheetline{grid-template-columns:1fr 1fr;padding:14px;gap:8px}.sourcetiles{gap:8px}.sourcetile{padding:14px}.sourcetile small{font-size:12px}.mapfields{grid-template-columns:1fr 1fr}.adaptive{grid-template-columns:repeat(2,minmax(0,1fr))!important}}
+@media screen and (max-width:640px){.sourcetiles{grid-template-columns:1fr 1fr}.sourcetile{padding:10px 12px;font-size:13px}.sourcetile b{font-size:23px}.libnav{gap:0;justify-content:space-between;margin:11px 0}.libbutton{font-size:13px;padding:10px 0}.fileline,.refl,.sheetline{display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px}.filename,.refdetails{width:100%}.mapfields{grid-template-columns:1fr}.library .search{width:155px;flex:none}.library .previewhead{padding:10px 12px}.refl>div{max-width:100%}.sheetline{padding-left:26px}.library .tabs .search{width:100%}.adaptive .hero .hint{position:static}.adaptive .num{font-size:19px}}
+
+.hero .hint b{color:white}.library .action:is(select){appearance:auto;padding:0 8px}.refl>div{min-width:0}.library .sheetline small{font-size:13px}.library .name{overflow-wrap:anywhere}
+
+</style>
+<body><div id="root"></div><dialog id="modal"></dialog><div id="tip" hidden></div><div id="toast" role="status" hidden></div><script>
+let T='#00988a',A='#507aca',S='#90a6ba',O='#e99e56',I='#15354c',L='#70cec1',P='#8671bf',colors=[T,A,O,L,P]
+const icons={grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',bag:'M4 7h16l1 14H3zM8 9V6a4 4 0 0 1 8 0v3',user:'M14 21v-2a6 6 0 0 0-12 0v2M12 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M16 3a4 4 0 0 1 0 8m1 3q5 1 5 7',wallet:'M20 8H5a2 2 0 0 1 0-4h13v4M3 6v12q0 2 2 2h15V8m0 4h-5v4h5',down:'M6 9l6 6 6-6',date:'M3 5h18v16H3zM3 10h18M7 3v4M17 3v4',rise:'M2 18l7-7 4 4 9-10M15 5h7v7',target:'M12 3a9 9 0 1 0 9 9M12 7a5 5 0 1 0 5 5M12 12l8-8m-3 3V3m0 4h4',coin:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M9 8l3 4 3-4m-6 4h6m-6 3h6m-3-3v5',bill:'M5 3h14v18l-3-2-4 2-4-2-3 2zM9 8h6m-6 4h6',pie:'M10 3a9 9 0 1 0 11 11H10zM14 2v8h8a9 9 0 0 0-8-8',list:'M4 6h16M4 12h16M4 18h16'}
+function icon(k,n=21){return '<svg width="'+n+'" height="'+n+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="'+icons[k]+'"/></svg>'}
+const f=(n,d=0)=>!Number.isFinite(n)?'—':n.toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d}),pct=(a,b)=>!b||!present(a)?'—':f(a/b*100,2)+'%',diff=(a,b)=>!b||!present(a)?'—':'<span class="'+(a>=b?'up':'down')+'">'+(a>=b?'+':'−')+f(Math.abs(a/b-1)*100,2)+'%</span>'
+const sum=a=>a.reduce((x,y)=>x+y,0),total=(a,i)=>sum(a.map(r=>r[i])),c=(a,b,cl='')=>'<div class="between '+cl+'">'+a+b+'</div>',leg=a=>'<div class="legend">'+a.map(([t,col])=>'<span class="item"><i class="dot" style="background:'+col+'"></i>'+t+'</span>').join('')+'</div>'
+const track=(p,col=T)=>'<div class="track"><i style="width:'+Math.max(0,Math.min(100,p||0))+'%;background:'+col+'"></i></div>',bar=(x,b=1)=>!b||!present(x)?'—':'<div class="metric">'+track(x/b*100,x/b<.9?O:x/b<1?S:T)+'<b>'+pct(x,b)+'</b></div>'
+const names=['数据概览','线上销售','会员结构','会员资产'],tit=['区域经营概览','线上销售与运营','会员结构分析','会员资产分析']
+const waves='<svg width="210" height="136">'+Array.from({length:23},(_,i)=>'<path d="M 12 '+(141+2*i)+' C 125 '+(128-3*i)+',145 '+(5+5*i)+',225 '+(29+3*i)+'" stroke="#afffec" opacity=".21" fill="none" stroke-width="1.15"/>').join('')+'</svg>'
+function kpi([l,v,u,a,b,ic,p],i){return '<div class="box kpi '+(i===0?'hero':'')+'">'+(i?'':waves)+'<div class="label">'+l+icon(ic)+'</div><div class="num">'+v+'<span class="unit">'+u+'</span></div><div class="hint">'+a+'<b>'+b+'</b></div>'+(p?track(p):'')+'</div>'}
+function chart(name,note,inside){return '<div class="box chart">'+c('<h2>'+name+'</h2>',note)+inside+'</div>'}
+function table(h,r){return '<table><thead><tr>'+h.map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+r.map((row,i)=>'<tr>'+row.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table>'}
+function txt(x,y,str,anchor='middle',col='#647b8f',sz=14,w=400){return '<text x="'+x+'" y="'+y+'" fill="'+col+'" font-size="'+sz+'" text-anchor="'+anchor+'" font-weight="'+w+'">'+str+'</text>'}
+function path(d,stroke,sw=1,dash='',fill='none'){return '<path d="'+d+'" stroke="'+stroke+'" stroke-width="'+sw+'" stroke-dasharray="'+dash+'" stroke-linejoin="round" stroke-linecap="round" fill="'+fill+'"/>'}
+function circle(a,main,sub,cols=colors){if(!sum(a))return pendingRing(sub==='会员人数'?'卡级人数待补':'暂无完整数据');let len=0,out='<svg width="216" height="216" viewBox="0 0 220 220">'
+a.forEach((v,i)=>{if(!v)return;let part=v/sum(a)*100;out+='<circle cx="110" cy="110" r="86" pathLength="100" fill="none" stroke-width="26" stroke="'+cols[i]+'" stroke-dasharray="'+Math.max(.01,part-.46)+' 100" stroke-dashoffset="'+(-len)+'" transform="rotate(-90 110 110)"/>';len+=part})
+return out+txt(110,108,main,'middle',I,30,700)+txt(110,137,sub,'middle','#5d7488',15)+'</svg>'}
+function wrap(x,y){return '<div class="line" style="height:249px;gap:26px">'+x+'<div class="sm" style="flex:1">'+y+'</div></div>'}
+function key(k,i){return '<i class="dot" style="background:'+colors[i]+';margin-right:8px"></i>'+k}
+
+const $=s=>document.querySelector(s), esc=v=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'","&#39;")
+const levels=['黑金卡','金卡','银卡','积分卡'],periods=['6A','6B','6C','400–800 天','800 天以上'],tasknames=['朋友圈','群发','邀约维护']
+let dims=['month','line','brand','type','customer'],dLabels=['月份','管理条线','品牌','业态','顾客类型']
+const common={month:'月份',shop:'店铺名称',line:'管理条线',brand:'品牌',type:'业态',customer:'顾客类型'}
+const schema=[{sales:'销售额(元)',targets:'目标(元)',prior:'同期(元)',orders:'订单数',units:'销售件数',big:'大单笔数',multi:'连单笔数'},
+{ol0:'EEKA商城销售额(元)',ol1:'品牌商城销售额(元)',q0:'EEKA商城件数',q1:'品牌商城件数',newc:'新增有消费人数',added:'企微添加人数'},
+{born:'本月生日顾客'}, {charge:'充值金额(元)',pick:'提货金额(元)',base:'期初积分',gain:'新增积分',used:'使用积分'}]
+tasknames.forEach((t,i)=>{schema[1]['t'+i]=t+'应执行人次';schema[1]['d'+i]=t+'已执行人次'})
+for(let [id,labels] of [['c',levels],['p',periods]]) labels.forEach((t,i)=>['人数','消费人数','贡献金额(元)','同期贡献(元)'].forEach((l,j)=>schema[2][id+i+j]=t+l))
+const fields=Object.keys(Object.assign({},...schema)),group=(data,k)=>{let m=new Map;for(let r of data){if(!m.has(r[k]))m.set(r[k],[]);m.get(r[k]).push(r)}return [...m.values()]}
+const aggregate=arr=>{let r={...arr[0]};for(let k of [...fields,'contrib','contribLY','covered'])r[k]=availableSum(arr.map(x=>x[k]));return r}
+function actual(){return data[0]?._report===true}
+function regionView(){return !filters.brand&&!filters.line&&!filters.type}
+function customerView(){return actual()&&filters.customer&&n===0}
+function availableRow(o){
+ if(!actual())return true
+ return [['sales'],['q0','q1','newc','t0','t1'],['p00','p02','contrib','contribLY','mallMem'],['charge','gain','used','capital','cuts','base','pick']][n]?.some(k=>o[k]!=null)??true
+}
+function salesSegment(o){
+ if(!customerView())return o
+ let k=filters.customer==='新顾客'?'fresh':'old'
+ return {...o,sales:o[k],prior:o[k+'LY'],targets:null,orders:null,units:null,multi:null,big:null,price:null,pieces:null}
+}
+const present=x=>Number.isFinite(x)
+const availableSum=a=>{let good=a.filter(present);return good.length?sum(good):NaN}
+const div=(v,k)=>present(v)?v/k:NaN
+function areaPrior(){if(data!==demo&&!filters.customer)return 15449361.863+availableSum(scope.map(r=>r.prior))-17586242.76;return filters.customer==='新顾客'?5403207.7535:filters.customer==='老顾客'?10046154.1095:15449361.863}
+function salesCurve(){
+ let daily=scope.filter(o=>o.daily)
+ let out='<svg class="trend" width="100%" viewBox="-4 -10 904 285"><defs><linearGradient x1="0" x2="0" y1="0" y2="1" id="sh"><stop stop-color="'+T+'" stop-opacity=".28"/><stop offset="1" stop-color="'+T+'" stop-opacity=".015"/></linearGradient></defs>'
+ if(!daily.length||customerView())return out+txt(448,135,customerView()?'缺少按顾客类型拆分的逐日销售额':'该范围未提供逐日销售明细','middle',S,17)+'</svg>'
+ let now=Array.from({length:20},(_,i)=>sum(daily.map(o=>o.daily[i]))/1e6)
+ let min=Math.min(0,...now),max=Math.max(0,...now),span=max-min||1,step=10**Math.floor(Math.log10(span/4)),tick=Math.ceil(span*1.1/(4*step))*step,lo=Math.floor(min/tick)*tick
+ let hi=Math.max(lo+4*tick,Math.ceil(max/tick)*tick)
+ let X=i=>49+805*i/19,Y=v=>224-(v-lo)*184/(hi-lo),zero=Y(0)
+ for(let v=lo;v<hi+tick/2;v+=tick)out+=txt(37,Y(v)+5,Number(v.toFixed(5)),'end')+path('M49 '+Y(v)+'H854','#dce6ee',1,Math.abs(v)>1e-7?'4 5':'')
+ for(let i of [0,4,9,14,19])out+=txt(X(i),253,'12/'+String(i+1).padStart(2,'0'))
+ let d='M49 '+Y(now[0]);now.slice(1).forEach((v,j)=>{d+=' C'+(X(j)+16)+' '+Y(now[j])+' '+(X(j+1)-16)+' '+Y(v)+' '+X(j+1)+' '+Y(v)})
+ out+=path(d+' L854 '+zero+'H49Z','none',0,'','url(#sh)')+path(d,T,3.6)
+ let i=now.indexOf(Math.max(...now)),x=X(i),y=Y(now[i]),cx=Math.max(140,Math.min(756,x))
+ out+=path('M'+x+' '+y+'V'+zero,T,1,'3 5')+'<circle cx="'+x+'" cy="'+y+'" r="5.8" stroke="white" stroke-width="2.5" fill="'+T+'"/><rect class="peak" x="'+(cx-87)+'" y="'+(y-39)+'" width="174" height="30" rx="7" fill="'+T+'"/>'+txt(cx,y-19,'12/'+(i+1)+' 峰值  '+f(now[i],2)+' 万','middle','white',14,600)
+ plotData=now.map((v,i)=>'12 月 '+(i+1)+' 日\n双商城净额  '+f(v*1e4,2)+' 元')
+ now.forEach((v,i)=>out+='<rect x="'+(X(i)-19)+'" width="38" height="232" fill="transparent" onpointermove="tooltip(event,plotData['+i+'])" onpointerleave="$(\'#tip\').hidden=true"/>')
+ return out+'</svg>'
+}
+function pendingRing(label){
+ return '<svg width="216" height="216" viewBox="0 0 220 220"><circle cx="110" cy="110" r="86" fill="none" stroke="#dfe9f3" stroke-width="26"/>'+txt(110,108,'—','middle',I,30,700)+txt(110,137,label,'middle',S,14)+'</svg>'
+}
+function actualNote(){
+ if(n===0)return '区域同期取 4203，门店与分组取 4204。连单按净单数 ×（1 − 一单一占比）推算。'+(customerView()?'新老顾客仅提供销售额与同期。':'趋势仅有双商城逐日数据。')+' 门头品牌优先，缺失时按店名推定。'
+ if(n===1)return '新会员按品牌记录统计，企微取本期添加，未添加按截至期末的覆盖状态统计。任务按期末截止，缺少邀约维护记录。'
+ if(n===2)return '双商城会员按全渠道卡号去重，消费指有正额销售。卡级按品牌卡号去重，会员贡献取主维护店品牌会员报表。生日仅含双商城，分店数不可直接相加。'
+ return data[0]._cards?'东北区域本月有正额消费的会员，按名下全部品牌卡独立汇总。使用率 = 使用积分 ÷（期初积分 + 新增积分）。本金消费仅供参考。':'积分余额和使用率仅统计东北区域本月消费会员。主维护口径的新增、使用和扣减仅供对照，不参与计算。点击「指标说明」下载分卡补数表。'
+}
+
+const crossStores={"mallMem":[[["长春远洋赛特奥特莱斯K","长春远洋赛特奥特莱斯N-撤"],1],[["沈阳中兴N","沈阳龙之梦奥特莱斯M所"],2],[["长春砂之船奥特莱斯M所","长春远洋赛特奥特莱斯K"],1],[["哈尔滨杉杉奥特莱斯K","哈尔滨枫叶小镇奥特莱斯N"],1],[["哈尔滨中央商城N","哈尔滨枫叶小镇奥特莱斯K"],1]],"c30":[[["长春砂之船奥特莱斯M所","长春远洋赛特奥特莱斯K"],1]],"bKnown":[[["长春远洋赛特奥特莱斯K","长春远洋赛特奥特莱斯N-撤"],1],[["沈阳中兴N","沈阳龙之梦奥特莱斯M所"],2],[["长春砂之船奥特莱斯M所","长春远洋赛特奥特莱斯K"],1],[["哈尔滨杉杉奥特莱斯K","哈尔滨枫叶小镇奥特莱斯N"],1],[["哈尔滨中央商城N","哈尔滨枫叶小镇奥特莱斯K"],1]],"c20":[[["哈尔滨中央商城N","哈尔滨枫叶小镇奥特莱斯K"],1]],"born":[[["沈阳中兴N","沈阳龙之梦奥特莱斯M所"],1]],"c00":[[["沈阳中兴N","沈阳龙之梦奥特莱斯M所"],1]],"mallPaid":[[["沈阳中兴N","沈阳龙之梦奥特莱斯M所"],2],[["长春砂之船奥特莱斯M所","长春远洋赛特奥特莱斯K"],1],[["哈尔滨杉杉奥特莱斯K","哈尔滨枫叶小镇奥特莱斯N"],1],[["哈尔滨中央商城N","哈尔滨枫叶小镇奥特莱斯K"],1]],"c01":[[["沈阳中兴N","沈阳龙之梦奥特莱斯M所"],1]],"c31":[[["长春砂之船奥特莱斯M所","长春远洋赛特奥特莱斯K"],1]],"c21":[[["哈尔滨中央商城N","哈尔滨枫叶小镇奥特莱斯K"],1]]}
+let demo=[{"shop":"沈阳盛京奥特莱斯K","month":"2026-12","line":"东北KR组","type":"奥特莱斯","brand":"珂莱蒂尔","customer":"全部","_report":true,"sales":1438194.45,"prior":599161.19,"targets":1150000,"price":4920.703595890411,"pieces":2.5,"orders":292,"units":730,"big":91,"multi":112,"fresh":115091.41,"old":1323103.04,"freshLY":318897.19,"oldLY":280264.0,"daily":[0,0,0,0,0,0,0,0,0,14800,0,0,99200,0,0,0,0,-14800,-99200,0],"ol0":0,"ol1":0,"q0":0,"q1":4,"newc":10,"added":2,"covered":3,"t0":30,"d0":24,"t1":39,"d1":18,"charge":1280000,"capital":1289922.66,"cs":965063.19,"gain":6732099,"used":4119400,"cuts":5377744,"p00":494,"p01":43,"p02":558600.0,"p10":359,"p11":5,"p12":234200.0,"p20":1011,"p21":9,"p22":152700.0,"contrib":1394863.73,"contribLY":382907.4,"mallMem":3,"c30":3,"bKnown":3,"c20":0,"c10":1,"born":0,"c00":0,"mallPaid":2,"c01":0,"c31":3,"c21":0,"c11":0,"c02":0.0,"c12":0.0,"c22":0.0,"c32":0.0,"mallMoney":0.0},{"shop":"沈阳盛京奥特莱斯N","month":"2026-12","line":"东北N组","type":"奥特莱斯","brand":"娜尔思","customer":"全部","_report":true,"sales":1285595.22,"prior":802498.5,"targets":1250000,"price":2996.7254545454543,"pieces":2.5594405594405596,"orders":429,"units":1098,"big":67,"multi":219,"fresh":217636.05,"old":1067959.17,"freshLY":509261.0,"oldLY":293237.5,"daily":[170720,724799,1939681,478400,0,0,0,1289279,2284154,1752000,259760,0,0,0,0,717600,0,0,0,247200],"ol0":96163.93,"ol1":2472,"q0":91,"q1":3,"newc":40,"added":20,"covered":24,"charge":1200000,"capital":961321.22,"cs":839271.67,"gain":2654640,"used":958880,"cuts":1402684,"p00":522,"p01":72,"p02":975300.0,"p10":482,"p11":22,"p12":53700.0,"p20":1504,"p21":16,"p22":45200.0,"contrib":1169233.55,"contribLY":608860.1,"mallMem":6,"c30":2,"bKnown":6,"c20":1,"c10":0,"born":0,"c00":4,"mallPaid":6,"c01":4,"c31":2,"c21":1,"c11":0,"c02":83312.8,"c12":0.0,"c22":14303.69,"c32":1019.44,"mallMoney":98635.93},{"shop":"沈阳万象城K","month":"2026-12","line":"东北KR组","type":"购物中心","brand":"珂莱蒂尔","customer":"全部","_report":true,"sales":1213556.29,"prior":507434.0,"targets":1200000,"price":9708.45032,"pieces":3,"orders":125,"units":375,"big":71,"multi":65,"fresh":381763.65,"old":831792.64,"freshLY":195551.7,"oldLY":311882.3,"daily":[0,-67440,0,0,496081,0,1552821,150959,0,722700,53920,113359,-131600,0,0,0,0,0,0,-496081],"ol0":1672.79,"ol1":22274.4,"q0":3,"q1":9,"newc":42,"added":12,"covered":17,"t0":33,"d0":33,"t1":42,"d1":27,"charge":160000,"capital":359097.32,"cs":211600.13,"gain":4513063,"used":2411000,"cuts":3723077,"p00":383,"p01":48,"p02":573000.0,"p10":197,"p11":6,"p12":71600.0,"p20":454,"p21":17,"p22":303000.0,"contrib":1216499.76,"contribLY":531675.3,"mallMem":8,"c30":0,"bKnown":8,"c20":0,"c10":0,"born":1,"c00":9,"mallPaid":6,"c01":7,"c31":0,"c21":0,"c11":0,"c02":23947.19,"c12":0.0,"c22":0.0,"c32":0.0,"mallMoney":23947.19},{"shop":"沈阳中兴K","month":"2026-12","line":"东北KR组","type":"百货店","brand":"珂莱蒂尔","customer":"全部","_report":true,"sales":1124114.14,"prior":657882.0,"targets":1170000,"price":7341.927777777778,"pieces":3.816993464052288,"orders":153,"units":584,"big":51,"multi":81,"fresh":22395.95,"old":1101718.19,"freshLY":221074.0,"oldLY":436808.0,"daily":[0,0,238313,0,0,0,0,471200,0,979192,0,103200,24800,128000,1538600,49900,-75900,817274,147600,-103200],"ol0":3494,"ol1":39695.79,"q0":14,"q1":22,"newc":21,"added":13,"covered":16,"t0":39,"d0":39,"t1":49,"d1":33,"charge":1040000,"capital":988348.82,"cs":876649.68,"gain":2299309,"used":2603200,"cuts":2964488,"p00":346,"p01":65,"p02":991000.0,"p10":185,"p11":5,"p12":51600.0,"p20":407,"p21":2,"p22":116300.0,"contrib":1122914.15,"contribLY":625614.5,"mallMem":6,"c30":5,"bKnown":6,"c20":0,"c10":0,"born":2,"c00":6,"mallPaid":6,"c01":6,"c31":5,"c21":0,"c11":0,"c02":39695.79,"c12":0.0,"c22":0.0,"c32":3494.0,"mallMoney":43189.79},{"shop":"沈阳盛京奥特莱斯X","month":"2026-12","line":"东北XCE组","type":"奥特莱斯","brand":"奈蔻","customer":"全部","_report":true,"sales":708199.31,"prior":640058.3,"targets":900000,"price":4165.3841764705885,"pieces":2.652941176470588,"orders":170,"units":451,"big":47,"multi":82,"fresh":-246.0,"old":708445.31,"freshLY":487231.0,"oldLY":152827.3,"daily":[0,0,0,0,0,0,0,0,43500,623840,0,0,0,0,0,0,-27800,0,0,0],"ol0":6395.4,"ol1":0,"q0":5,"q1":5,"newc":5,"added":4,"covered":5,"t0":36,"d0":36,"t1":16,"d1":6,"charge":480000,"capital":440962.39,"cs":333912.92,"gain":2083061,"used":2577080,"cuts":3083799,"p00":278,"p01":51,"p02":697500.0,"p10":271,"p11":12,"p12":44500.0,"p20":825,"p21":0,"p22":0,"contrib":735104.31,"contribLY":657899.3,"mallMem":3,"c30":2,"bKnown":3,"c20":0,"c10":0,"born":0,"c00":1,"mallPaid":3,"c01":1,"c31":2,"c21":0,"c11":0,"c02":5758.4,"c12":0.0,"c22":0.0,"c32":637.0,"mallMoney":6395.4},{"shop":"沈阳中兴N","month":"2026-12","line":"东北N组","type":"百货店","brand":"娜尔思","customer":"全部","_report":true,"sales":606813.1,"prior":364729.5,"targets":900000,"price":4303.639007092199,"pieces":2.219858156028369,"orders":141,"units":313,"big":38,"multi":69,"fresh":44537.6,"old":562275.5,"freshLY":160377.0,"oldLY":204352.5,"daily":[131800,439600,0,89700,-184879,478400,0,0,1217660,543100,0,449760,0,79800,193439,566000,278720,87600,-95400,-382240],"ol0":40662.6,"ol1":-1732.0,"q0":43,"q1":2,"newc":11,"added":6,"covered":6,"t0":27,"d0":27,"t1":25,"d1":24,"charge":240000,"capital":456911.68,"cs":464793.52,"gain":1176184,"used":562000,"cuts":830296,"p00":223,"p01":37,"p02":546400.0,"p10":173,"p11":9,"p12":27400.0,"p20":264,"p21":4,"p22":6000.0,"contrib":620835.33,"contribLY":369271.2,"mallMem":12,"c30":0,"bKnown":12,"c20":1,"c10":1,"born":2,"c00":12,"mallPaid":12,"c01":12,"c31":0,"c21":1,"c11":1,"c02":30756.0,"c12":477.0,"c22":7697.6,"c32":0.0,"mallMoney":38930.6},{"shop":"哈尔滨远大N","month":"2026-12","line":"东北N组","type":"百货店","brand":"娜尔思","customer":"全部","_report":true,"sales":577197.28,"prior":899557.0,"targets":800000,"price":5717.695841584158,"pieces":2.3168316831683167,"orders":101,"units":234,"big":38,"multi":52,"fresh":8121.9,"old":569075.38,"freshLY":48396.0,"oldLY":851161.0,"daily":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,512000,0,0,139500],"ol1":6515,"q1":8,"newc":4,"added":2,"covered":2,"t0":30,"d0":30,"t1":21,"d1":19,"capital":199917.94,"cs":155465.53,"gain":1191557,"used":531100,"cuts":801492,"p00":177,"p01":54,"p02":531300.0,"p10":96,"p11":8,"p12":27100.0,"p20":118,"p21":5,"p22":9300.0,"contrib":569172.41,"contribLY":890195.0,"mallMem":1,"c30":0,"bKnown":1,"c20":1,"c10":0,"born":0,"c00":0,"mallPaid":1,"c01":0,"c31":0,"c21":1,"c11":0,"c02":0.0,"c12":0.0,"c22":6515.0,"c32":0.0,"mallMoney":6515.0},{"shop":"长春万象城K","month":"2026-12","line":"东北KR组","type":"购物中心","brand":"珂莱蒂尔","customer":"全部","_report":true,"sales":524695.0,"prior":424750.5,"targets":900000,"price":8328.492063492064,"pieces":2.8412698412698414,"orders":63,"units":179,"big":36,"multi":48,"fresh":66432.99,"old":458262.01,"freshLY":124081.2,"oldLY":300669.3,"daily":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"ol1":0,"q1":1,"newc":6,"added":2,"covered":2,"t0":30,"d0":28,"t1":35,"d1":17,"capital":12332.17,"cs":18810.01,"gain":1003143,"used":1390380,"cuts":1508395,"p00":285,"p01":52,"p02":299900.0,"p10":253,"p11":16,"p12":105800.0,"p20":307,"p21":6,"p22":29500.0,"contrib":505664.81,"contribLY":421278.0},{"shop":"沈阳盛京奥特莱斯M所","month":"2026-12","line":"东北XCE组","type":"奥特莱斯","brand":"M所","customer":"全部","_report":true,"sales":464278.64,"prior":279144.48,"targets":600000,"price":5336.536091954023,"pieces":3.103448275862069,"orders":87,"units":270,"big":32,"multi":46,"fresh":18402.12,"old":445876.52,"freshLY":233474.92,"oldLY":45669.56,"daily":[137120,0,-267840,454160,0,0,0,781743,-15633,0,-4320,-235680,0,82200,0,254400,0,-68600,-174160,-1226400],"ol0":-2830.1,"q0":-2,"newc":5,"covered":1,"t0":40,"d0":36,"t1":44,"d1":44,"charge":560000,"capital":432873.22,"cs":322717.09,"gain":1761087,"used":1453940,"cuts":2210882,"p00":464,"p01":62,"p02":435100.0,"p10":429,"p11":16,"p12":48500.0,"p20":871,"p21":12,"p22":41500.0,"contrib":461086.33,"contribLY":221551.48,"mallMem":8,"c30":1,"bKnown":8,"c20":1,"c10":4,"born":0,"c00":7,"mallPaid":7,"c01":5,"c31":1,"c21":1,"c11":3,"c02":-3003.72,"c12":-283.38,"c22":185.0,"c32":272.0,"mallMoney":-2830.1},{"shop":"沈阳中兴C","month":"2026-12","line":"东北XCE组","type":"百货店","brand":"卡迪黛尔","customer":"全部","_report":true,"sales":413787.5,"prior":301602.0,"targets":500000,"price":3207.65503875969,"pieces":2.5968992248062017,"orders":129,"units":335,"big":24,"multi":45,"fresh":22095.73,"old":391691.77,"freshLY":163885.0,"oldLY":137717.0,"daily":[0,880320,1857120,0,0,206080,-374960,-77760,0,0,0,-206080,0,0,275600,1018560,343680,0,383200,0],"ol1":43057.6,"q1":22,"newc":17,"added":8,"covered":10,"t0":22,"d0":17,"t1":18,"d1":15,"charge":480000,"capital":301955.41,"cs":273751.68,"gain":1237024,"used":757360,"cuts":998353,"p00":139,"p01":39,"p02":358500.0,"p10":119,"p11":13,"p12":8000.0,"p20":156,"p21":3,"p22":13000.0,"contrib":413223.5,"contribLY":301996.6,"mallMem":5,"c30":2,"bKnown":5,"c20":0,"c10":2,"born":1,"c00":4,"mallPaid":5,"c01":3,"c31":1,"c21":0,"c11":2,"c02":36638.4,"c12":7412.8,"c22":0.0,"c32":-993.6,"mallMoney":43057.6},{"shop":"哈尔滨远大K","month":"2026-12","line":"未匹配","type":"未匹配","brand":"珂莱蒂尔","customer":"全部","_report":true,"sales":374242.88,"prior":541864.6,"targets":700000,"price":7338.09568627451,"pieces":3.019607843137255,"orders":51,"units":154,"big":23,"multi":32,"fresh":104179.49,"old":270063.39,"freshLY":181026.0,"oldLY":360838.6,"newc":4,"t0":30,"d0":26,"t1":38,"d1":10,"charge":80000,"capital":92312.38,"cs":86714.74,"gain":1171025,"used":1140000,"cuts":1348434,"p00":128,"p01":26,"p02":256300.0,"p10":161,"p11":8,"p12":25800.0,"p20":255,"p21":2,"p22":1700.0,"contrib":368650.78,"contribLY":511044.6},{"shop":"沈阳中兴X","month":"2026-12","line":"未匹配","type":"未匹配","brand":"奈蔻","customer":"全部","_report":true,"sales":373641.46,"prior":515574.2,"targets":1030000,"price":4294.729425287356,"pieces":2.218390804597701,"orders":87,"units":193,"big":25,"multi":36,"fresh":2238.0,"old":371403.46,"freshLY":81861.0,"oldLY":433713.2,"newc":2,"added":1,"covered":2,"t0":40,"d0":38,"t1":16,"d1":10,"charge":640000,"capital":231482.15,"cs":215981.73,"gain":1392120,"used":2485840,"cuts":2711015,"p00":134,"p01":37,"p02":321500.0,"p10":153,"p11":9,"p12":42300.0,"p20":222,"p21":7,"p22":26000.0,"contrib":369251.13,"contribLY":517891.2},{"shop":"长春远洋赛特奥特莱斯K","month":"2026-12","line":"东北KR组","type":"奥特莱斯","brand":"珂莱蒂尔","customer":"全部","_report":true,"sales":357006.07,"prior":265720.21,"targets":550000,"price":2605.8837226277374,"pieces":2,"orders":137,"units":274,"big":20,"multi":60,"fresh":126571.87,"old":230434.2,"freshLY":68501.96,"oldLY":197218.25,"daily":[0,0,0,0,0,0,0,0,1068900,912900,1528700,123400,109500,216900,194000,-52100,-1349600,923800,0,-86700],"ol0":35897,"ol1":0,"q0":64,"q1":13,"newc":59,"added":4,"covered":4,"t0":32,"d0":28,"t1":37,"d1":29,"capital":20791.66,"cs":2935.65,"gain":666827,"used":549000,"cuts":656458,"p00":532,"p01":53,"p02":142800.0,"p10":344,"p11":10,"p12":19300.0,"p20":917,"p21":11,"p22":26300.0,"contrib":294711.42,"contribLY":271871.69,"mallMem":45,"c30":49,"bKnown":44,"c20":10,"c10":5,"born":7,"c00":1,"mallPaid":42,"c01":1,"c31":49,"c21":8,"c11":4,"c02":1098.0,"c12":1304.0,"c22":10628.0,"c32":22867.0,"mallMoney":35897.0},{"shop":"哈尔滨南岗松雷N","month":"2026-12","line":"东北N组","type":"百货店","brand":"娜尔思","customer":"全部","_report":true,"sales":305800.86,"prior":381506.0,"targets":450000,"price":2636.2143103448275,"pieces":1.5517241379310345,"orders":116,"units":180,"big":14,"multi":37,"fresh":58344.0,"old":247456.86,"freshLY":86780.0,"oldLY":294726.0,"daily":[0,0,0,0,0,0,0,0,0,0,0,1941400,2239000,1040000,1037000,186700,-242600,-13700,-347400,-368700],"ol0":54717,"q0":85,"newc":20,"added":10,"covered":12,"t0":19,"d0":13,"t1":17,"d1":14,"capital":62463.27,"cs":41496.42,"gain":685691,"used":241720,"cuts":308477,"p00":203,"p01":31,"p02":232700.0,"p10":129,"p11":3,"p12":11200.0,"p20":202,"p21":5,"p22":13900.0,"contrib":307205.05,"contribLY":349268.0,"mallMem":12,"c30":12,"bKnown":12,"c20":3,"c10":4,"born":2,"c00":4,"mallPaid":12,"c01":4,"c31":12,"c21":3,"c11":4,"c02":25978.0,"c12":4926.0,"c22":11822.0,"c32":11991.0,"mallMoney":54717.0},{"shop":"沈阳万象城X","month":"2026-12","line":"东北XCE组","type":"购物中心","brand":"奈蔻","customer":"全部","_report":true,"sales":297961.94,"prior":599439.6,"targets":1100000,"price":6323.051914893617,"pieces":2.106382978723404,"orders":47,"units":99,"big":18,"multi":22,"fresh":17256.5,"old":280705.44,"freshLY":45110.0,"oldLY":554329.6,"daily":[0,0,0,-69600,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"ol0":-696,"q0":-1,"newc":7,"added":6,"covered":6,"t0":44,"d0":43,"t1":17,"d1":13,"capital":83297.42,"cs":77879.5,"gain":616155,"used":587820,"cuts":658466,"p00":153,"p01":21,"p02":173900.0,"p10":190,"p11":10,"p12":64700.0,"p20":298,"p21":2,"p22":3100.0,"contrib":264692.1,"contribLY":677723.6,"mallMem":1,"c30":1,"bKnown":1,"c20":0,"c10":0,"born":0,"c00":0,"mallPaid":0,"c01":0,"c31":0,"c21":0,"c11":0,"c02":0.0,"c12":0.0,"c22":0.0,"c32":-696.0,"mallMoney":-696.0},{"shop":"哈尔滨远大X","month":"2026-12","line":"未匹配","type":"未匹配","brand":"奈蔻","customer":"全部","_report":true,"sales":291344.58,"prior":522888.2,"targets":700000,"price":3915.8605405405406,"pieces":1.4054054054054055,"orders":74,"units":104,"big":19,"multi":16,"fresh":10897.3,"old":280447.28,"freshLY":39976.0,"oldLY":482912.2,"newc":2,"t0":38,"d0":38,"t1":12,"d1":10,"charge":80000,"capital":79732.17,"cs":88451.69,"gain":912286,"used":673100,"cuts":825390,"p00":125,"p01":27,"p02":216300.0,"p10":133,"p11":7,"p12":87100.0,"p20":168,"p21":4,"p22":11700.0,"contrib":288481.58,"contribLY":477504.8},{"shop":"哈尔滨南岗松雷C","month":"2026-12","line":"未匹配","type":"未匹配","brand":"卡迪黛尔","customer":"全部","_report":true,"sales":289422.73,"prior":164300.0,"targets":400000,"price":2584.131517857143,"pieces":1.2589285714285714,"orders":112,"units":141,"big":12,"multi":13,"fresh":79423.19,"old":209999.54,"freshLY":55900.0,"oldLY":108400.0,"newc":26,"added":12,"covered":16,"t0":18,"d0":16,"t1":16,"d1":16,"cs":-19345.61,"gain":564930,"used":174000,"cuts":271449,"p00":307,"p01":36,"p02":126700.0,"p10":281,"p11":15,"p12":56200.0,"p20":392,"p21":9,"p22":26300.0,"contrib":299350.33,"contribLY":204140.0},{"shop":"哈尔滨南岗松雷K","month":"2026-12","line":"未匹配","type":"未匹配","brand":"珂莱蒂尔","customer":"全部","_report":true,"sales":276396.55,"prior":398433.2,"targets":450000,"price":4771.503275862069,"pieces":1.9827586206896552,"orders":58,"units":115,"big":16,"multi":22,"fresh":18095.6,"old":258300.95,"freshLY":138950.5,"oldLY":259482.7,"newc":7,"added":5,"covered":7,"t0":21,"d0":21,"t1":25,"d1":25,"capital":38432.06,"cs":-7780.14,"gain":1040645,"used":1733000,"cuts":2069802,"p00":203,"p01":36,"p02":239300.0,"p10":131,"p11":14,"p12":49700.0,"p20":145,"p21":5,"p22":17000.0,"contrib":287854.05,"contribLY":395439.2},{"shop":"沈阳赛特奥特莱斯K","month":"2026-12","line":"东北KR组","type":"奥特莱斯","brand":"珂莱蒂尔","customer":"全部","_report":true,"sales":275080.0,"prior":258640.0,"targets":700000,"price":4662.372881355932,"pieces":3.389830508474576,"orders":59,"units":200,"big":18,"multi":37,"fresh":39131.0,"old":235949.0,"freshLY":60362.0,"oldLY":198278.0,"daily":[0,0,276600,268200,0,0,0,0,0,0,-105700,0,0,0,94800,0,-382300,0,0,0],"ol0":1516,"q0":0,"newc":11,"added":4,"covered":4,"t0":21,"d0":21,"t1":28,"d1":19,"gain":554389,"used":258200,"cuts":321978,"p00":518,"p01":44,"p02":189900.0,"p10":370,"p11":10,"p12":19700.0,"p20":858,"p21":10,"p22":22200.0,"contrib":272070.0,"contribLY":278395.0,"mallMem":4,"c30":0,"bKnown":4,"c20":2,"c10":3,"born":0,"c00":0,"mallPaid":2,"c01":0,"c31":0,"c21":1,"c11":2,"c02":0.0,"c12":-109.0,"c22":1625.0,"c32":0.0,"mallMoney":1516.0},{"shop":"长春砂之船奥特莱斯M所","month":"2026-12","line":"东北XCE组","type":"奥特莱斯","brand":"珂莱蒂尔","customer":"全部","_report":true,"sales":262260.51,"prior":181144.49,"targets":400000,"price":2001.9886259541984,"pieces":2.3282442748091605,"orders":131,"units":305,"big":12,"multi":68,"fresh":64661.0,"old":197599.51,"freshLY":66105.23,"oldLY":115039.26,"daily":[-564300,0,0,0,0,0,-74300,0,460919,737300,0,534800,2661800,-900,-322600,56600,-1212900,28400,-58900,-303100],"ol0":19428.19,"ol1":0,"q0":31,"q1":3,"newc":36,"added":24,"covered":26,"t0":30,"d0":30,"t1":33,"d1":33,"capital":5585.52,"gain":1257528,"used":865000,"cuts":1060465,"p00":598,"p01":77,"p02":193600.0,"p10":465,"p11":6,"p12":6000.0,"p20":929,"p21":14,"p22":24000.0,"contrib":260925.42,"contribLY":220573.09,"mallMem":23,"c30":26,"bKnown":23,"c20":2,"c10":9,"born":6,"c00":1,"mallPaid":22,"c01":1,"c31":25,"c21":1,"c11":9,"c02":539.19,"c12":8428.0,"c22":1323.0,"c32":9138.0,"mallMoney":19428.19},{"shop":"大连恒隆广场K","month":"2026-12","line":"东北KR组","type":"购物中心","brand":"珂莱蒂尔","customer":"全部","_report":true,"sales":238057.11,"prior":202881.3,"targets":450000,"price":3606.925909090909,"pieces":1.4090909090909092,"orders":66,"units":93,"big":14,"multi":19,"fresh":38203.0,"old":199854.11,"freshLY":37619.0,"oldLY":165262.3,"daily":[0,138100,74300,0,0,0,0,-212400,55600,0,0,110600,-219900,95900,0,0,0,0,153100,-160500],"ol0":-1183,"ol1":1531,"q0":1,"q1":1,"newc":15,"added":7,"covered":14,"t0":21,"d0":19,"t1":27,"d1":17,"capital":15457.11,"cs":15457.11,"gain":1096260,"used":862100,"cuts":938629,"p00":290,"p01":27,"p02":144400.0,"p10":310,"p11":14,"p12":54700.0,"p20":426,"p21":9,"p22":13300.0,"contrib":245313.81,"contribLY":301356.3,"mallMem":7,"c30":8,"bKnown":7,"c20":1,"c10":0,"born":1,"c00":0,"mallPaid":7,"c01":0,"c31":8,"c21":1,"c11":0,"c02":0.0,"c12":0.0,"c22":0.0,"c32":348.0,"mallMoney":348.0},{"shop":"哈尔滨杉杉奥特莱斯K","month":"2026-12","line":"东北KR组","type":"奥特莱斯","brand":"珂莱蒂尔","customer":"全部","_report":true,"sales":211567.46,"prior":229166.0,"targets":450000,"price":2549.0055421686748,"pieces":2.819277108433735,"orders":83,"units":234,"big":21,"multi":44,"fresh":88435.29,"old":123132.17,"freshLY":117173.0,"oldLY":111993.0,"daily":[0,0,0,0,0,0,0,0,0,85700,181600,0,321500,53700,752900,127600,-85700,39900,-51800,-26900],"ol0":13985,"ol1":0,"q0":22,"q1":2,"newc":54,"added":34,"covered":36,"t0":21,"d0":21,"t1":28,"d1":28,"capital":9654.46,"cs":2955.26,"gain":585600,"used":198000,"cuts":255011,"p00":510,"p01":34,"p02":77500.0,"p10":471,"p11":6,"p12":10000,"p20":964,"p21":19,"p22":21400.0,"contrib":202128.46,"contribLY":232630.0,"mallMem":14,"c30":13,"bKnown":14,"c20":4,"c10":0,"born":2,"c00":0,"mallPaid":14,"c01":0,"c31":13,"c21":4,"c11":0,"c02":0.0,"c12":0.0,"c22":10152.0,"c32":3833.0,"mallMoney":13985.0},{"shop":"哈尔滨奥威斯M所","month":"2026-12","line":"东北XCE组","type":"奥特莱斯","brand":"M所","customer":"全部","_report":true,"sales":202616.46,"prior":256805.2,"targets":450000,"price":2532.70575,"pieces":2.65,"orders":80,"units":212,"big":11,"multi":51,"fresh":38642.79,"old":163973.67,"freshLY":121664.4,"oldLY":135140.8,"daily":[0,0,0,0,0,0,0,0,0,49900,0,0,0,0,0,0,0,0,0,0],"ol0":499,"ol1":0,"q0":1,"q1":27,"newc":20,"added":8,"covered":12,"t0":35,"d0":35,"t1":35,"d1":23,"gain":1116372,"used":604000,"cuts":682726,"p00":616,"p01":63,"p02":118300.0,"p10":550,"p11":6,"p12":4700.0,"p20":883,"p21":19,"p22":38300.0,"contrib":198826.46,"contribLY":300163.2,"mallMem":1,"c30":0,"bKnown":1,"c20":0,"c10":0,"born":0,"c00":1,"mallPaid":1,"c01":1,"c31":0,"c21":0,"c11":0,"c02":499.0,"c12":0.0,"c22":0.0,"c32":0.0,"mallMoney":499.0},{"shop":"沈阳赛特奥特莱斯N","month":"2026-12","line":"东北N组","type":"奥特莱斯","brand":"娜尔思","customer":"全部","_report":true,"sales":201251.61,"prior":243345.0,"targets":450000,"price":2187.5175,"pieces":1.9130434782608696,"orders":92,"units":176,"big":11,"multi":42,"fresh":44150.0,"old":157101.61,"freshLY":115813.1,"oldLY":127531.9,"daily":[0,0,0,0,0,0,0,0,0,177000,92800,172500,86700,-22100,0,0,53900,-53900,-69200,0],"ol0":4377,"ol1":0,"q0":16,"q1":3,"newc":26,"added":7,"covered":8,"t0":21,"d0":20,"t1":19,"d1":15,"charge":80000,"capital":92357.03,"cs":63560.79,"gain":612678,"used":240100,"cuts":362872,"p00":319,"p01":30,"p02":116500.0,"p10":219,"p11":4,"p12":3800.0,"p20":800,"p21":7,"p22":10200.0,"contrib":182418.79,"contribLY":245447.0,"mallMem":7,"c30":9,"bKnown":7,"c20":0,"c10":1,"born":2,"c00":0,"mallPaid":7,"c01":0,"c31":9,"c21":0,"c11":1,"c02":0.0,"c12":1078.0,"c22":0.0,"c32":3299.0,"mallMoney":4377.0},{"shop":"哈尔滨枫叶小镇奥特莱斯K","month":"2026-12","line":"东北KR组","type":"奥特莱斯","brand":"珂莱蒂尔","customer":"全部","_report":true,"sales":199909.32,"prior":234834.0,"targets":450000,"price":1561.7915625,"pieces":1.9609375,"orders":128,"units":251,"big":8,"multi":47,"fresh":35516.32,"old":164393.0,"freshLY":99569.0,"oldLY":135265.0,"daily":[-64700,-54600,26800,67400,0,0,0,0,547000,908800,864900,351100,549400,355600,511300,130100,-69100,-149700,53900,-447000],"ol0":35812,"q0":91,"newc":51,"added":7,"covered":7,"t0":21,"d0":19,"t1":27,"d1":27,"capital":2020.32,"gain":631243,"used":33000,"cuts":88264,"p00":631,"p01":81,"p02":148500.0,"p10":302,"p11":8,"p12":15200.0,"p20":663,"p21":7,"p22":6500.0,"contrib":195425.32,"contribLY":236947.8,"mallMem":64,"c30":80,"bKnown":64,"c20":1,"c10":2,"born":7,"c00":1,"mallPaid":62,"c01":1,"c31":77,"c21":1,"c11":2,"c02":2311.0,"c12":494.0,"c22":497.0,"c32":32510.0,"mallMoney":35812.0},{"shop":"鞍山百盛K","month":"2026-12","line":"未匹配","type":"未匹配","brand":"珂莱蒂尔","customer":"全部","_report":true,"sales":179939.65,"prior":206908.5,"targets":300000,"price":3598.793,"pieces":1.44,"orders":50,"units":72,"big":10,"multi":14,"fresh":14708.2,"old":165231.45,"freshLY":64366.0,"oldLY":142542.5,"newc":5,"added":2,"covered":5,"t0":15,"d0":15,"t1":19,"d1":15,"charge":160000,"capital":12731.85,"cs":-1548.76,"gain":357176,"used":201000,"cuts":306033,"p00":161,"p01":17,"p02":122600.0,"p10":129,"p11":5,"p12":10400.0,"p20":267,"p21":4,"p22":19400.0,"contrib":175728.91,"contribLY":198596.5},{"shop":"长春欧亚商都K","month":"2026-12","line":"未匹配","type":"未匹配","brand":"珂莱蒂尔","customer":"全部","_report":true,"sales":172016.09,"prior":163625.0,"targets":420000,"price":2915.5269491525423,"pieces":1.5084745762711864,"orders":59,"units":89,"big":7,"multi":18,"fresh":29567.1,"old":142448.99,"freshLY":24543.1,"oldLY":139081.9,"newc":11,"added":4,"covered":4,"t0":18,"d0":15,"t1":24,"d1":13,"charge":30000,"capital":35296.8,"cs":29212.16,"gain":992873,"used":1458000,"cuts":1644221,"p00":267,"p01":29,"p02":169300.0,"p10":245,"p11":10,"p12":29100.0,"p20":267,"p21":6,"p22":15000.0,"contrib":229610.4,"contribLY":145943.82},{"shop":"大连万象汇K","month":"2026-12","line":"未匹配","type":"未匹配","brand":"珂莱蒂尔","customer":"全部","_report":true,"sales":170722.93,"prior":220453.0,"targets":340000,"price":3484.1414285714286,"pieces":1.5918367346938775,"orders":49,"units":78,"big":5,"multi":22,"fresh":14621.95,"old":156100.98,"freshLY":14238.0,"oldLY":206215.0,"newc":4,"added":2,"covered":4,"t0":15,"d0":15,"t1":20,"d1":20,"gain":530678,"used":494000,"cuts":563050,"p00":167,"p01":33,"p02":129100.0,"p10":128,"p11":5,"p12":15300.0,"p20":204,"p21":2,"p22":7700.0,"contrib":166492.93,"contribLY":206929.0},{"shop":"大连港湾奥特莱斯M所","month":"2026-12","line":"东北XCE组","type":"奥特莱斯","brand":"M所","customer":"全部","_report":true,"sales":165778.0,"prior":0,"targets":460000,"price":2550.4307692307693,"pieces":2.276923076923077,"orders":65,"units":148,"big":6,"multi":27,"fresh":58340.14,"old":107437.86,"freshLY":0,"oldLY":0,"daily":[0,0,0,0,0,0,0,0,0,0,0,28800,0,94500,0,0,0,0,-28800,-57700],"ol0":368,"ol1":0,"q0":1,"q1":59,"newc":31,"added":17,"covered":29,"t0":30,"d0":30,"t1":32,"d1":32,"gain":1131067,"used":1002000,"cuts":1048888,"p00":420,"p01":45,"p02":93300.0,"p10":389,"p11":11,"p12":30100.0,"p20":331,"p21":2,"p22":3200.0,"contrib":175795.28,"contribLY":201889.0,"mallMem":3,"c30":2,"bKnown":3,"c20":0,"c10":1,"born":0,"c00":0,"mallPaid":3,"c01":0,"c31":2,"c21":0,"c11":1,"c02":0.0,"c12":0.0,"c22":0.0,"c32":368.0,"mallMoney":368.0},{"shop":"哈尔滨杉杉奥特莱斯N","month":"2026-12","line":"东北N组","type":"奥特莱斯","brand":"娜尔思","customer":"全部","_report":true,"sales":157376.0,"prior":170191.0,"targets":450000,"price":2498.031746031746,"pieces":2.746031746031746,"orders":63,"units":173,"big":5,"multi":42,"fresh":34928.0,"old":122448.0,"freshLY":63324.0,"oldLY":106867.0,"daily":[0,0,0,0,0,0,0,0,77600,0,0,0,0,0,0,0,0,0,-34600,0],"ol0":430,"ol1":0,"q0":2,"q1":3,"newc":12,"added":5,"covered":5,"gain":505483,"used":202200,"cuts":225203,"p00":370,"p01":38,"p02":90600.0,"p10":183,"p11":6,"p12":16900.0,"p20":555,"p21":10,"p22":17800.0,"contrib":145079.0,"contribLY":170553.0,"mallMem":2,"c30":2,"bKnown":2,"c20":0,"c10":0,"born":0,"c00":0,"mallPaid":2,"c01":0,"c31":2,"c21":0,"c11":0,"c02":0.0,"c12":0.0,"c22":0.0,"c32":430.0,"mallMoney":430.0},{"shop":"沈阳中兴R","month":"2026-12","line":"东北KR组","type":"百货店","brand":"拉珂蒂","customer":"全部","_report":true,"sales":155639.45,"prior":417359.0,"targets":660000,"price":5366.877586206897,"pieces":1.4482758620689655,"orders":29,"units":42,"big":8,"multi":7,"fresh":0,"old":155639.45,"freshLY":160400.0,"oldLY":256959.0,"daily":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,711361,0,0,0],"ol1":7113.61,"q1":1,"t0":24,"d0":21,"t1":25,"d1":19,"capital":136588.84,"cs":185299.24,"gain":954389,"used":480000,"cuts":635999,"p00":115,"p01":12,"p02":179100.0,"p10":147,"p11":4,"p12":7400.0,"p20":324,"p21":1,"p22":4400.0,"contrib":159767.44,"contribLY":545107.5,"mallMem":1,"c30":0,"bKnown":1,"c20":0,"c10":0,"born":1,"c00":1,"mallPaid":1,"c01":1,"c31":0,"c21":0,"c11":0,"c02":7113.61,"c12":0.0,"c22":0.0,"c32":0.0,"mallMoney":7113.61},{"shop":"沈阳盛京奥特莱斯E","month":"2026-12","line":"东北XCE组","type":"奥特莱斯","brand":"珂思","customer":"全部","_report":true,"sales":155428.49,"prior":127401.75,"targets":0,"price":2825.9725454545455,"pieces":2.2181818181818183,"orders":55,"units":122,"big":7,"multi":25,"fresh":85403.0,"old":70025.49,"freshLY":62832.0,"oldLY":64569.75,"daily":[0,0,0,0,0,0,0,0,350000,230500,85000,0,39600,0,-61700,-75000,-35900,-37600,-44900,0],"ol0":4500,"q0":18,"newc":8,"covered":1,"t0":12,"d0":10,"t1":10,"d1":9,"capital":9037.21,"cs":18447.36,"gain":372996,"used":174000,"cuts":210921,"p00":132,"p01":14,"p02":60100.0,"p10":159,"p11":0,"p12":0,"p20":252,"p21":6,"p22":8600.0,"contrib":71903.47,"contribLY":71221.75,"mallMem":11,"c30":14,"bKnown":11,"c20":2,"c10":1,"born":2,"c00":0,"mallPaid":11,"c01":0,"c31":14,"c21":2,"c11":1,"c02":0.0,"c12":198.0,"c22":850.0,"c32":3452.0,"mallMoney":4500.0},{"shop":"哈尔滨枫叶小镇奥特莱斯N","month":"2026-12","line":"东北N组","type":"奥特莱斯","brand":"娜尔思","customer":"全部","_report":true,"sales":153201.0,"prior":225483.0,"targets":450000,"price":2070.2837837837837,"pieces":2.3378378378378377,"orders":74,"units":173,"big":3,"multi":48,"fresh":39900.0,"old":113301.0,"freshLY":186551.0,"oldLY":38932.0,"daily":[0,0,0,0,0,0,0,0,51800,0,161800,72600,508600,10200,35800,0,0,0,-74200,0],"ol0":7666,"ol1":0,"q0":12,"q1":8,"newc":24,"added":10,"covered":12,"t0":21,"d0":21,"t1":19,"d1":18,"gain":657907,"used":425100,"cuts":454301,"p00":402,"p01":27,"p02":56100.0,"p10":462,"p11":12,"p12":19400.0,"p20":722,"p21":15,"p22":34300.0,"contrib":151689.4,"contribLY":118984.0,"mallMem":13,"c30":8,"bKnown":13,"c20":2,"c10":4,"born":1,"c00":0,"mallPaid":11,"c01":0,"c31":8,"c21":1,"c11":3,"c02":0.0,"c12":3698.0,"c22":1270.0,"c32":2698.0,"mallMoney":7666.0},{"shop":"辽阳友谊M所","month":"2026-12","line":"东北XCE组","type":"奥特莱斯","brand":"M所","customer":"全部","_report":true,"sales":153023.0,"prior":205817.0,"targets":350000,"price":1545.6868686868686,"pieces":1.9090909090909092,"orders":99,"units":189,"big":4,"multi":39,"fresh":53116.0,"old":99907.0,"freshLY":93716.0,"oldLY":112101.0,"daily":[0,0,0,0,-34100,0,0,0,393700,385700,0,292800,121800,-63400,147500,26900,0,-117100,-32800,0],"ol0":11210,"ol1":0,"q0":31,"q1":58,"newc":39,"added":24,"covered":31,"t0":15,"d0":15,"t1":15,"d1":15,"gain":710788,"used":480000,"cuts":556736,"p00":552,"p01":46,"p02":73700.0,"p10":382,"p11":7,"p12":8400.0,"p20":789,"p21":25,"p22":21000.0,"contrib":158675.0,"contribLY":204419.0,"mallMem":9,"c30":15,"bKnown":9,"c20":4,"c10":0,"born":3,"c00":0,"mallPaid":8,"c01":0,"c31":14,"c21":4,"c11":0,"c02":0.0,"c12":0.0,"c22":4774.0,"c32":6436.0,"mallMoney":11210.0},{"shop":"长春欧亚商都L","month":"2026-12","line":"未匹配","type":"未匹配","brand":"L","customer":"全部","_report":true,"sales":144742.47,"prior":234151.0,"targets":400000,"price":3079.6270212765958,"pieces":1.574468085106383,"orders":47,"units":74,"big":7,"multi":13,"fresh":21725.26,"old":123017.21,"freshLY":29304.0,"oldLY":204847.0,"newc":3,"added":3,"covered":3,"t0":10,"d0":9,"t1":7,"d1":6,"gain":510669,"used":613000,"cuts":678254,"p00":146,"p01":30,"p02":119600.0,"p10":102,"p11":6,"p12":10100.0,"p20":178,"p21":4,"p22":11000.0,"contrib":140256.67,"contribLY":316496.0},{"shop":"哈尔滨红博会展K","month":"2026-12","line":"未匹配","type":"未匹配","brand":"珂莱蒂尔","customer":"全部","_report":true,"sales":138009.25,"prior":195886.25,"targets":400000,"price":2555.7268518518517,"pieces":1.1851851851851851,"orders":54,"units":64,"big":3,"multi":9,"fresh":35118.1,"old":102891.15,"freshLY":32621.0,"oldLY":163265.25,"newc":13,"added":4,"covered":7,"t0":18,"d0":18,"t1":24,"d1":15,"gain":433650,"used":363000,"cuts":411262,"p00":208,"p01":21,"p02":73900.0,"p10":152,"p11":3,"p12":5000.0,"p20":289,"p21":10,"p22":24700.0,"contrib":146827.55,"contribLY":241137.35},{"shop":"沈阳于洪新玛特N","month":"2026-12","line":"东北N组","type":"奥特莱斯","brand":"娜尔思","customer":"全部","_report":true,"sales":128754.25,"prior":123709.72,"targets":180000,"price":2299.183035714286,"pieces":1.9821428571428572,"orders":56,"units":111,"big":6,"multi":26,"fresh":34251.58,"old":94502.67,"freshLY":39338.97,"oldLY":84370.75,"daily":[0,-197600,0,0,0,0,0,0,226500,225500,0,0,98900,0,-38400,0,-188100,0,0,-98900],"ol0":279,"q0":3,"newc":5,"t0":12,"d0":12,"t1":10,"d1":8,"gain":324115,"used":148000,"cuts":171247,"p00":230,"p01":30,"p02":74600.0,"p10":124,"p11":4,"p12":7900.0,"p20":355,"p21":7,"p22":11600.0,"contrib":103915.25,"contribLY":104190.08,"mallMem":8,"c30":14,"bKnown":8,"c20":1,"c10":0,"born":0,"c00":0,"mallPaid":7,"c01":0,"c31":11,"c21":1,"c11":0,"c02":0.0,"c12":0.0,"c22":499.0,"c32":-220.0,"mallMoney":279.0},{"shop":"大连友谊K","month":"2026-12","line":"东北KR组","type":"百货店","brand":"珂莱蒂尔","customer":"全部","_report":true,"sales":125609.6,"prior":253792.0,"targets":300000,"price":2672.5446808510637,"pieces":1.4893617021276595,"orders":47,"units":70,"big":5,"multi":11,"fresh":15747.4,"old":109862.2,"freshLY":37627.0,"oldLY":216165.0,"daily":[0,0,0,0,0,0,0,0,0,0,0,0,95900,0,0,95900,0,0,-95900,0],"ol0":959,"q0":1,"newc":8,"added":8,"covered":8,"t0":15,"d0":15,"t1":18,"d1":18,"gain":434212,"used":360000,"cuts":408316,"p00":174,"p01":17,"p02":53200.0,"p10":136,"p11":7,"p12":18800.0,"p20":255,"p21":8,"p22":29000.0,"contrib":116444.6,"contribLY":246727.0,"mallMem":1,"c30":1,"bKnown":1,"c20":0,"c10":0,"born":0,"c00":0,"mallPaid":1,"c01":0,"c31":1,"c21":0,"c11":0,"c02":0.0,"c12":0.0,"c22":0.0,"c32":959.0,"mallMoney":959.0},{"shop":"鞍山百盛N","month":"2026-12","line":"未匹配","type":"未匹配","brand":"娜尔思","customer":"全部","_report":true,"sales":116783.35,"prior":202465.0,"targets":360000,"price":3243.9819444444443,"pieces":1.4166666666666667,"orders":36,"units":51,"big":5,"multi":9,"fresh":45624.52,"old":71158.83,"freshLY":61345.0,"oldLY":141120.0,"newc":10,"added":6,"covered":7,"t0":15,"d0":15,"t1":13,"d1":7,"gain":235765,"used":210000,"cuts":227454,"p00":156,"p01":13,"p02":23600.0,"p10":112,"p11":4,"p12":11400.0,"p20":259,"p21":4,"p22":10200.0,"contrib":115267.35,"contribLY":204461.0},{"shop":"沈阳龙之梦奥特莱斯M所","month":"2026-12","line":"东北XCE组","type":"奥特莱斯","brand":"珂莱蒂尔","customer":"全部","_report":true,"sales":113937.4,"prior":119111.0,"targets":0,"price":3079.389189189189,"pieces":2.7567567567567566,"orders":37,"units":102,"big":7,"multi":23,"fresh":27944.0,"old":85993.4,"freshLY":44218.5,"oldLY":74892.5,"daily":[99400,0,0,0,0,0,0,0,0,0,0,99440,0,0,0,0,0,0,0,0],"ol0":1988.4,"ol1":0,"q0":2,"q1":22,"newc":7,"added":2,"covered":6,"t0":20,"d0":20,"t1":23,"d1":23,"capital":36122.4,"gain":387005,"used":369000,"cuts":376160,"p00":158,"p01":18,"p02":29200.0,"p10":121,"p11":2,"p12":5200.0,"p20":450,"p21":9,"p22":18100.0,"contrib":98311.4,"contribLY":96763.4,"mallMem":2,"c30":1,"bKnown":2,"c20":0,"c10":0,"born":1,"c00":1,"mallPaid":2,"c01":1,"c31":1,"c21":0,"c11":0,"c02":994.4,"c12":0.0,"c22":0.0,"c32":994.0,"mallMoney":1988.4},{"shop":"哈尔滨中央商城K","month":"2026-12","line":"东北KR组","type":"百货店","brand":"珂莱蒂尔","customer":"全部","_report":true,"sales":110658.2,"prior":96410.8,"targets":250000,"price":1976.0392857142858,"pieces":1.9642857142857142,"orders":56,"units":110,"big":5,"multi":21,"fresh":20815.0,"old":89843.2,"freshLY":10310.0,"oldLY":86100.8,"daily":[0,0,0,0,0,0,0,0,0,0,0,49400,0,121200,0,0,0,0,0,0],"ol0":1706,"q0":2,"newc":8,"added":7,"covered":7,"t0":12,"d0":7,"t1":16,"d1":5,"capital":11664.56,"cs":2692.88,"gain":423411,"used":377000,"cuts":484482,"p00":139,"p01":16,"p02":55000.0,"p10":103,"p11":5,"p12":18000.0,"p20":131,"p21":5,"p22":13800.0,"contrib":110658.2,"contribLY":80440.8,"mallMem":2,"c30":2,"bKnown":2,"c20":0,"c10":0,"born":0,"c00":0,"mallPaid":2,"c01":0,"c31":2,"c21":0,"c11":0,"c02":0.0,"c12":0.0,"c22":0.0,"c32":1706.0,"mallMoney":1706.0},{"shop":"鞍山百盛C","month":"2026-12","line":"未匹配","type":"未匹配","brand":"卡迪黛尔","customer":"全部","_report":true,"sales":106228.64,"prior":182534.0,"targets":320000,"price":2458.293953488372,"pieces":1.627906976744186,"orders":43,"units":70,"big":1,"multi":13,"fresh":13991.07,"old":92237.57,"freshLY":43730.0,"oldLY":138804.0,"newc":7,"added":5,"covered":6,"t0":15,"d0":15,"t1":12,"d1":12,"capital":180.8,"cs":-913.6,"gain":326860,"used":144000,"cuts":193464,"p00":111,"p01":21,"p02":86600.0,"p10":56,"p11":2,"p12":3900.0,"p20":181,"p21":1,"p22":1000.0,"contrib":106228.64,"contribLY":182744.0},{"shop":"长春万象城X","month":"2026-12","line":"未匹配","type":"未匹配","brand":"奈蔻","customer":"全部","_report":true,"sales":104114.3,"prior":175362.5,"targets":300000,"price":5205.715,"pieces":1.8,"orders":20,"units":36,"big":9,"multi":7,"fresh":0,"old":104114.3,"freshLY":17601.3,"oldLY":157761.2,"t0":20,"d0":20,"t1":9,"d1":8,"gain":403291,"used":403000,"cuts":490092,"p00":73,"p01":13,"p02":96800.0,"p10":36,"p11":2,"p12":6000.0,"p20":69,"p21":0,"p22":0,"contrib":102966.2,"contribLY":183488.5},{"shop":"大连麦凯乐R","month":"2026-12","line":"未匹配","type":"未匹配","brand":"拉珂蒂","customer":"全部","_report":true,"sales":89108.0,"prior":271313.0,"targets":300000,"price":4243.238095238095,"pieces":1.3333333333333333,"orders":21,"units":28,"big":5,"multi":3,"fresh":2900.0,"old":86208.0,"freshLY":74093.0,"oldLY":197220.0,"newc":1,"added":1,"covered":1,"t0":15,"d0":15,"t1":17,"d1":16,"gain":557260,"used":274000,"cuts":337148,"p00":63,"p01":9,"p02":34300.0,"p10":37,"p11":1,"p12":1900.0,"p20":133,"p21":4,"p22":60700.0,"contrib":89108.0,"contribLY":185301.0},{"shop":"鞍山百盛X","month":"2026-12","line":"未匹配","type":"未匹配","brand":"奈蔻","customer":"全部","_report":true,"sales":88296.16,"prior":206483.0,"targets":300000,"price":2943.2053333333333,"pieces":1.2,"orders":30,"units":36,"big":4,"multi":1,"fresh":4499.1,"old":83797.06,"freshLY":66217.0,"oldLY":140266.0,"newc":1,"t0":20,"d0":19,"t1":9,"d1":6,"capital":18932.8,"cs":16722.15,"gain":856316,"used":643000,"cuts":698220,"p00":73,"p01":12,"p02":84300.0,"p10":54,"p11":1,"p12":1500.0,"p20":145,"p21":1,"p22":1300.0,"contrib":88296.16,"contribLY":208482.0},{"shop":"大连锦辉K","month":"2026-12","line":"未匹配","type":"未匹配","brand":"珂莱蒂尔","customer":"全部","_report":true,"sales":87219.2,"prior":170711.6,"targets":230000,"price":2813.5225806451613,"pieces":1.2258064516129032,"orders":31,"units":38,"big":4,"multi":4,"fresh":674.0,"old":86545.2,"freshLY":13369.0,"oldLY":157342.6,"newc":5,"added":1,"covered":1,"t0":12,"d0":11,"t1":14,"d1":11,"gain":213399,"used":177000,"cuts":199496,"p00":138,"p01":15,"p02":46700.0,"p10":159,"p11":2,"p12":14000.0,"p20":195,"p21":3,"p22":25900.0,"contrib":90831.0,"contribLY":122171.6},{"shop":"哈尔滨和平松雷E","month":"2026-12","line":"未匹配","type":"未匹配","brand":"珂思","customer":"全部","_report":true,"sales":86645.93,"prior":140427.0,"targets":200000,"price":1916.754,"pieces":1.4444444444444444,"orders":45,"units":65,"big":1,"multi":13,"fresh":9098.0,"old":77547.93,"freshLY":61069.0,"oldLY":79358.0,"newc":5,"added":3,"covered":4,"t0":9,"d0":9,"t1":8,"d1":6,"gain":327164,"used":216100,"cuts":233376,"p00":191,"p01":31,"p02":69300.0,"p10":139,"p11":4,"p12":11000.0,"p20":343,"p21":0,"p22":0,"contrib":85029.93,"contribLY":147007.0},{"shop":"哈尔滨枫叶小镇奥特莱斯X","month":"2026-12","line":"东北XCE组","type":"奥特莱斯","brand":"奈蔻","customer":"全部","_report":true,"sales":84940.0,"prior":129269.0,"targets":300000,"price":2235.2631578947367,"pieces":2.210526315789474,"orders":38,"units":84,"big":3,"multi":22,"fresh":7944.0,"old":76996.0,"freshLY":20575.0,"oldLY":108694.0,"daily":[0,0,0,0,0,0,0,0,0,14800,0,0,0,0,0,0,0,0,0,0],"ol0":148,"q0":1,"newc":2,"added":1,"covered":1,"t0":20,"d0":20,"t1":10,"d1":10,"gain":348896,"used":141000,"cuts":171092,"p00":216,"p01":23,"p02":51700.0,"p10":171,"p11":9,"p12":25400.0,"p20":298,"p21":4,"p22":7700.0,"contrib":79874.0,"contribLY":172015.0,"mallMem":1,"c30":1,"bKnown":1,"c20":0,"c10":0,"born":1,"c00":0,"mallPaid":1,"c01":0,"c31":1,"c21":0,"c11":0,"c02":0.0,"c12":0.0,"c22":0.0,"c32":148.0,"mallMoney":148.0},{"shop":"哈尔滨中央商城N","month":"2026-12","line":"东北N组","type":"百货店","brand":"娜尔思","customer":"全部","_report":true,"sales":78793.36,"prior":187961.0,"targets":250000,"price":2387.6775757575756,"pieces":1.7272727272727273,"orders":33,"units":57,"big":5,"multi":8,"fresh":2204.54,"old":76588.82,"freshLY":16055.0,"oldLY":171906.0,"daily":[0,0,0,0,119500,0,0,0,0,0,0,74600,0,0,0,0,0,0,0,0],"ol0":1941,"ol1":0,"q0":2,"q1":7,"newc":2,"added":1,"covered":2,"t0":15,"d0":15,"t1":15,"d1":15,"capital":26510.4,"cs":26510.4,"gain":303017,"used":237400,"cuts":263601,"p00":170,"p01":18,"p02":58100.0,"p10":101,"p11":6,"p12":12400.0,"p20":190,"p21":7,"p22":11600.0,"contrib":79493.36,"contribLY":181566.0,"mallMem":3,"c30":0,"bKnown":3,"c20":1,"c10":1,"born":0,"c00":1,"mallPaid":2,"c01":1,"c31":0,"c21":1,"c11":0,"c02":1195.0,"c12":0.0,"c22":746.0,"c32":0.0,"mallMoney":1941.0},{"shop":"佳木斯新玛特K","month":"2026-12","line":"东北KR组","type":"百货店","brand":"珂莱蒂尔","customer":"全部","_report":true,"sales":77449.5,"prior":105610.65,"targets":200000,"price":1801.1511627906978,"pieces":1.0232558139534884,"orders":43,"units":44,"big":0,"multi":2,"fresh":22441.0,"old":55008.5,"freshLY":13028.0,"oldLY":92582.65,"daily":[0,0,0,0,0,0,0,0,0,0,29400,150100,0,119400,0,0,0,0,0,195600],"ol0":4945,"ol1":0,"q0":7,"q1":1,"newc":16,"added":12,"covered":12,"t0":12,"d0":12,"t1":15,"d1":15,"gain":236942,"used":340000,"cuts":425751,"p00":118,"p01":17,"p02":44000.0,"p10":86,"p11":1,"p12":10600.0,"p20":194,"p21":1,"p22":900.0,"contrib":77449.5,"contribLY":117955.65,"mallMem":5,"c30":5,"bKnown":5,"c20":1,"c10":0,"born":2,"c00":1,"mallPaid":4,"c01":1,"c31":5,"c21":0,"c11":0,"c02":737.0,"c12":0.0,"c22":0.0,"c32":4208.0,"mallMoney":4945.0},{"shop":"沈阳中街新玛特K","month":"2026-12","line":"东北KR组","type":"百货店","brand":"珂莱蒂尔","customer":"全部","_report":true,"sales":75287.0,"prior":147719.0,"targets":250000,"price":1981.2368421052631,"pieces":1.2105263157894737,"orders":38,"units":46,"big":1,"multi":1,"fresh":20140.0,"old":55147.0,"freshLY":9311.0,"oldLY":138408.0,"daily":[0,0,0,0,0,0,87000,0,0,97800,0,0,0,89100,406300,-97800,0,0,0,0],"ol0":5824,"ol1":0,"q0":5,"q1":2,"newc":14,"added":12,"covered":13,"t0":15,"d0":15,"t1":19,"d1":19,"gain":247474,"used":243200,"cuts":270018,"p00":183,"p01":16,"p02":55800.0,"p10":118,"p11":5,"p12":12300.0,"p20":261,"p21":2,"p22":4000.0,"contrib":75287.0,"contribLY":151461.0,"mallMem":5,"c30":4,"bKnown":5,"c20":0,"c10":2,"born":0,"c00":0,"mallPaid":5,"c01":0,"c31":4,"c21":0,"c11":2,"c02":0.0,"c12":2354.0,"c22":0.0,"c32":3470.0,"mallMoney":5824.0},{"shop":"哈尔滨红博会展N","month":"2026-12","line":"东北N组","type":"百货店","brand":"娜尔思","customer":"全部","_report":true,"sales":73532.45,"prior":201350.0,"targets":250000,"price":2828.1711538461536,"pieces":1.5384615384615385,"orders":26,"units":40,"big":3,"multi":4,"fresh":1995.0,"old":71537.45,"freshLY":27210.0,"oldLY":174140.0,"daily":[0,0,0,0,0,0,0,0,0,0,0,0,137700,0,0,199500,0,0,0,0],"ol0":1377,"ol1":1995,"q0":1,"q1":1,"newc":1,"added":1,"covered":1,"t0":15,"d0":15,"t1":13,"d1":13,"capital":13965.6,"cs":13965.6,"gain":264965,"used":244000,"cuts":316223,"p00":149,"p01":18,"p02":68300.0,"p10":70,"p11":2,"p12":12200.0,"p20":142,"p21":1,"p22":1400.0,"contrib":68723.13,"contribLY":200910.2,"mallMem":2,"c30":1,"bKnown":2,"c20":0,"c10":0,"born":0,"c00":1,"mallPaid":2,"c01":1,"c31":1,"c21":0,"c11":0,"c02":1377.0,"c12":0.0,"c22":0.0,"c32":1995.0,"mallMoney":3372.0},{"shop":"哈尔滨南岗松雷E","month":"2026-12","line":"东北XCE组","type":"百货店","brand":"珂思","customer":"全部","_report":true,"sales":71997.0,"prior":57588.0,"targets":150000,"price":2336.5666666666666,"pieces":1.3,"orders":30,"units":39,"big":3,"multi":8,"fresh":11737.0,"old":60260.0,"freshLY":2019.0,"oldLY":55569.0,"daily":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,93800,0,0,0],"ol1":938,"q1":1,"newc":7,"added":5,"covered":7,"t0":9,"d0":9,"t1":7,"d1":7,"gain":250373,"used":182000,"cuts":199204,"p00":98,"p01":19,"p02":44300.0,"p10":96,"p11":0,"p12":0,"p20":208,"p21":0,"p22":0,"contrib":71997.0,"contribLY":59142.0,"mallMem":1,"c30":0,"bKnown":1,"c20":0,"c10":0,"born":0,"c00":1,"mallPaid":1,"c01":1,"c31":0,"c21":0,"c11":0,"c02":938.0,"c12":0.0,"c22":0.0,"c32":0.0,"mallMoney":938.0},{"shop":"沈阳尚柏奥特莱斯K","month":"2026-12","line":"东北KR组","type":"奥特莱斯","brand":"珂莱蒂尔","customer":"全部","_report":true,"sales":71429.3,"prior":112573.82,"targets":210000,"price":2232.165625,"pieces":2.5625,"orders":32,"units":82,"big":1,"multi":16,"fresh":20274.19,"old":51155.11,"freshLY":44847.92,"oldLY":67725.9,"daily":[-24800,0,0,0,0,0,0,0,0,130300,0,0,0,0,0,-24900,-28800,0,0,0],"ol0":518,"q0":1,"newc":11,"added":5,"covered":5,"t0":15,"d0":15,"t1":18,"d1":18,"gain":267539,"used":174000,"cuts":252935,"p00":182,"p01":18,"p02":48000.0,"p10":117,"p11":8,"p12":11900.0,"p20":352,"p21":3,"p22":32300.0,"contrib":68076.3,"contribLY":106753.18,"mallMem":3,"c30":2,"bKnown":3,"c20":0,"c10":0,"born":1,"c00":1,"mallPaid":2,"c01":1,"c31":1,"c21":0,"c11":0,"c02":497.0,"c12":0.0,"c22":0.0,"c32":21.0,"mallMoney":518.0},{"shop":"大庆新玛特K","month":"2026-12","line":"未匹配","type":"未匹配","brand":"珂莱蒂尔","customer":"全部","_report":true,"sales":67873.0,"prior":91552.0,"targets":340000,"price":1834.4054054054054,"pieces":1.1081081081081081,"orders":37,"units":41,"big":2,"multi":3,"fresh":3941.0,"old":63932.0,"freshLY":21911.0,"oldLY":69641.0,"newc":6,"added":6,"covered":6,"t0":12,"d0":9,"t1":15,"d1":8,"gain":246850,"used":93000,"cuts":101620,"p00":136,"p01":26,"p02":59300.0,"p10":136,"p11":6,"p12":9000.0,"p20":216,"p21":3,"p22":4200.0,"contrib":74348.0,"contribLY":126956.2},{"shop":"沈阳尚柏奥特莱斯N","month":"2026-12","line":"东北N组","type":"奥特莱斯","brand":"娜尔思","customer":"全部","_report":true,"sales":62766.0,"prior":52357.0,"targets":120000,"price":1743.5,"pieces":1.7222222222222223,"orders":36,"units":62,"big":3,"multi":16,"fresh":17547.0,"old":45219.0,"freshLY":21025.0,"oldLY":31332.0,"daily":[0,0,0,0,0,0,0,0,126000,0,0,0,0,0,0,0,0,0,0,0],"ol0":1260,"q0":3,"newc":5,"t0":9,"d0":9,"t1":8,"d1":6,"gain":196459,"used":21200,"cuts":32037,"p00":131,"p01":16,"p02":26400.0,"p10":88,"p11":4,"p12":7900.0,"p20":260,"p21":4,"p22":11500.0,"contrib":51753.0,"contribLY":50380.5,"mallMem":1,"c30":2,"bKnown":1,"c20":0,"c10":0,"born":1,"c00":0,"mallPaid":1,"c01":0,"c31":2,"c21":0,"c11":0,"c02":0.0,"c12":0.0,"c22":0.0,"c32":1260.0,"mallMoney":1260.0},{"shop":"大连锦辉E","month":"2026-12","line":"东北XCE组","type":"百货店","brand":"珂思","customer":"全部","_report":true,"sales":60943.3,"prior":50036.0,"targets":150000,"price":1846.7666666666667,"pieces":1.2424242424242424,"orders":33,"units":41,"big":0,"multi":5,"fresh":8117.0,"old":52826.3,"freshLY":2199.0,"oldLY":47837.0,"daily":[0,0,0,0,0,349930,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"ol1":3499.3,"q1":1,"newc":4,"added":4,"covered":4,"t0":9,"d0":9,"t1":8,"d1":8,"gain":353332,"used":162000,"cuts":188238,"p00":104,"p01":26,"p02":56200.0,"p10":54,"p11":1,"p12":800.0,"p20":113,"p21":1,"p22":1300.0,"contrib":60943.3,"contribLY":51635.0,"mallMem":1,"c30":0,"bKnown":1,"c20":0,"c10":0,"born":0,"c00":1,"mallPaid":1,"c01":1,"c31":0,"c21":0,"c11":0,"c02":3499.3,"c12":0.0,"c22":0.0,"c32":0.0,"mallMoney":3499.3},{"shop":"长春远洋赛特奥特莱斯X","month":"2026-12","line":"未匹配","type":"未匹配","brand":"奈蔻","customer":"全部","_report":true,"sales":59373.0,"prior":113347.0,"targets":250000,"price":2047.344827586207,"pieces":1.7241379310344827,"orders":29,"units":50,"big":2,"multi":12,"fresh":25849.0,"old":33524.0,"freshLY":84671.0,"oldLY":28676.0,"newc":7,"added":7,"covered":7,"t0":20,"d0":15,"t1":8,"d1":4,"gain":231757,"used":54200,"cuts":77947,"p00":138,"p01":9,"p02":19400.0,"p10":138,"p11":3,"p12":5400.0,"p20":409,"p21":7,"p22":16600.0,"contrib":50283.0,"contribLY":110857.0},{"shop":"沈阳茂业奥特莱斯M所","month":"2026-12","line":"东北XCE组","type":"奥特莱斯","brand":"M所","customer":"全部","_report":true,"sales":47615.2,"prior":82494.0,"targets":120000,"price":2267.3861904761907,"pieces":2.380952380952381,"orders":21,"units":50,"big":2,"multi":11,"fresh":13337.97,"old":34277.23,"freshLY":43229.0,"oldLY":39265.0,"daily":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"ol1":0,"q1":10,"newc":8,"added":3,"covered":6,"t0":15,"d0":15,"t1":16,"d1":16,"capital":11880,"cs":11880,"gain":177005,"used":111000,"cuts":128521,"p00":97,"p01":13,"p02":30000,"p10":62,"p11":4,"p12":5900.0,"p20":211,"p21":4,"p22":5500.0,"contrib":44141.2,"contribLY":94351.64},{"shop":"大连锦辉N","month":"2026-12","line":"东北N组","type":"百货店","brand":"娜尔思","customer":"全部","_report":true,"sales":35818.0,"prior":128922.0,"targets":180000,"price":1885.157894736842,"pieces":1.263157894736842,"orders":19,"units":24,"big":0,"multi":5,"fresh":7819.0,"old":27999.0,"freshLY":23145.0,"oldLY":105777.0,"daily":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"ol1":0,"q1":4,"newc":4,"added":2,"covered":2,"t0":6,"d0":6,"t1":6,"d1":5,"gain":229996,"used":118740,"cuts":156090,"p00":85,"p01":12,"p02":26700.0,"p10":78,"p11":3,"p12":7300.0,"p20":90,"p21":2,"p22":3900.0,"contrib":35107.42,"contribLY":110082.0},{"shop":"吉林欧亚商都K","month":"2026-12","line":"东北KR组","type":"百货店","brand":"珂莱蒂尔","customer":"全部","_report":true,"sales":27338.36,"prior":150970.7,"targets":280000,"price":1301.8266666666666,"pieces":1.4285714285714286,"orders":21,"units":30,"big":1,"multi":3,"fresh":1960.0,"old":25378.36,"freshLY":19422.0,"oldLY":131548.7,"daily":[0,0,0,0,67900,52400,0,0,0,0,0,95700,108500,0,0,98400,0,0,-120300,0],"ol0":3026,"q0":8,"newc":6,"added":2,"covered":2,"t0":12,"d0":11,"t1":15,"d1":11,"gain":340469,"used":204000,"cuts":241235,"p00":151,"p01":13,"p02":36300.0,"p10":127,"p11":3,"p12":8600.0,"p20":281,"p21":2,"p22":1300.0,"contrib":39174.28,"contribLY":153903.7,"mallMem":2,"c30":4,"bKnown":2,"c20":2,"c10":0,"born":1,"c00":0,"mallPaid":2,"c01":0,"c31":4,"c21":2,"c11":0,"c02":0.0,"c12":0.0,"c22":1699.0,"c32":1327.0,"mallMoney":3026.0},{"shop":"长春万象城N","month":"2026-12","line":"东北N组","type":"购物中心","brand":"娜尔思","customer":"全部","_report":true,"sales":25904.0,"prior":218047.0,"targets":400000,"price":2590.4,"pieces":1.7,"orders":10,"units":17,"big":0,"multi":5,"fresh":0,"old":25904.0,"freshLY":35360.0,"oldLY":182687.0,"daily":[0,0,0,0,0,0,0,0,0,0,0,167300,0,0,0,0,0,0,0,0],"ol1":1673,"q1":1,"t0":12,"d0":12,"t1":9,"d1":7,"gain":115721,"used":132000,"cuts":156642,"p00":92,"p01":5,"p02":16500.0,"p10":123,"p11":4,"p12":8400.0,"p20":143,"p21":3,"p22":5200.0,"contrib":25225.0,"contribLY":273298.0,"mallMem":1,"c30":0,"bKnown":1,"c20":0,"c10":0,"born":0,"c00":1,"mallPaid":1,"c01":1,"c31":0,"c21":0,"c11":0,"c02":1673.0,"c12":0.0,"c22":0.0,"c32":0.0,"mallMoney":1673.0},{"shop":"辽吉区域-特价1","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未分类","customer":"全部","_report":true,"sales":3927.0,"prior":0,"targets":0,"price":3927,"pieces":9,"orders":1,"units":9,"big":0,"multi":1,"fresh":3927.0,"old":0,"freshLY":0,"oldLY":0},{"shop":"东北区域EEKA商城店","month":"2026-12","line":"未匹配","type":"其它","brand":"M所","customer":"全部","_report":true,"sales":827.0,"prior":-4664.0,"targets":0,"price":413.5,"pieces":1,"orders":2,"units":2,"big":0,"multi":0,"fresh":539.0,"old":288.0,"freshLY":0,"oldLY":-4664.0,"daily":[0,0,0,0,0,0,0,0,28800,53900,0,0,0,0,0,0,0,0,0,0],"ol0":827,"q0":3,"mallMem":2,"c30":2,"bKnown":2,"c20":0,"c10":0,"born":1,"c00":0,"mallPaid":2,"c01":0,"c31":2,"c21":0,"c11":0,"c02":0.0,"c12":0.0,"c22":0.0,"c32":827.0,"mallMoney":827.0},{"shop":"东北区域-沈阳","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未分类","customer":"全部","_report":true,"sales":639.0,"prior":22596.4,"targets":0,"price":639,"pieces":1,"orders":1,"units":1,"big":0,"multi":0,"fresh":639.0,"old":0,"freshLY":22596.4,"oldLY":0},{"shop":"哈尔滨中央商城C-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"卡迪黛尔","customer":"全部","_report":true,"sales":0,"prior":71388.0,"targets":0,"price":0,"pieces":0,"orders":0,"units":0,"big":0,"multi":0,"fresh":0,"old":0,"freshLY":17080.0,"oldLY":54308.0,"gain":2459,"p00":4,"p01":0,"p02":0,"p10":39,"p11":0,"p12":0,"p20":85,"p21":1,"p22":500.0,"contribLY":60662.0},{"shop":"哈尔滨红博会展X-撤1","month":"2026-12","line":"未匹配","type":"未匹配","brand":"奈蔻","customer":"全部","_report":true,"sales":0,"prior":95648.6,"targets":0,"price":0,"pieces":0,"orders":0,"units":0,"big":0,"multi":0,"fresh":0,"old":0,"freshLY":18188.0,"oldLY":77460.6},{"shop":"大连麦凯乐E-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"珂思","customer":"全部","_report":true,"sales":0,"prior":136177.0,"targets":0,"price":0,"pieces":0,"orders":0,"units":0,"big":0,"multi":0,"fresh":0,"old":0,"freshLY":61713.0,"oldLY":74464.0,"gain":48643,"used":36000,"cuts":38124},{"shop":"哈尔滨群力远大E-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"珂思","customer":"全部","_report":true,"sales":0,"prior":33460.0,"targets":0,"price":0,"pieces":0,"orders":0,"units":0,"big":0,"multi":0,"fresh":0,"old":0,"freshLY":8442.0,"oldLY":25018.0,"gain":19677,"cuts":888,"p00":2,"p01":0,"p02":0,"p10":1,"p11":0,"p12":0,"p20":137,"p21":0,"p22":0,"contribLY":16639.0},{"shop":"辽吉区域-特价2","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未分类","customer":"全部","_report":true,"sales":0,"prior":169857.0,"targets":0,"price":0,"pieces":0,"orders":0,"units":0,"big":0,"multi":0,"fresh":0,"old":0,"freshLY":169857.0,"oldLY":0},{"shop":"沈阳铁西万象汇K-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"珂莱蒂尔","customer":"全部","_report":true,"sales":0,"prior":163352.0,"targets":0,"price":0,"pieces":0,"orders":0,"units":0,"big":0,"multi":0,"fresh":0,"old":0,"freshLY":80001.0,"oldLY":83351.0,"gain":31200,"used":15000,"cuts":15000,"p00":13,"p01":1,"p02":1800.0,"p10":39,"p11":0,"p12":0,"p20":54,"p21":0,"p22":0,"contribLY":23407.0},{"shop":"沈阳万象城L-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"L","customer":"全部","_report":true,"sales":0,"prior":191821.0,"targets":0,"price":0,"pieces":0,"orders":0,"units":0,"big":0,"multi":0,"fresh":0,"old":0,"freshLY":109660.0,"oldLY":82161.0,"p00":5,"p01":0,"p02":0,"p10":18,"p11":0,"p12":0,"p20":78,"p21":0,"p22":0,"contribLY":26151.0},{"shop":"哈尔滨红博会展C-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"卡迪黛尔","customer":"全部","_report":true,"sales":0,"prior":48976.0,"targets":0,"price":0,"pieces":0,"orders":0,"units":0,"big":0,"multi":0,"fresh":0,"old":0,"freshLY":5840.0,"oldLY":43136.0,"gain":49170,"cuts":356,"p00":5,"p01":1,"p02":2400.0,"p10":32,"p11":0,"p12":0,"p20":50,"p21":0,"p22":0,"contribLY":23310.0},{"shop":"哈尔滨和平松雷K-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"珂莱蒂尔","customer":"全部","_report":true,"sales":0,"prior":78829.0,"targets":0,"price":0,"pieces":0,"orders":0,"units":0,"big":0,"multi":0,"fresh":0,"old":0,"freshLY":0,"oldLY":78829.0,"gain":123847,"used":12000,"cuts":120367,"p00":11,"p01":1,"p02":0,"p10":58,"p11":1,"p12":900.0,"p20":101,"p21":1,"p22":3800.0,"contribLY":51807.0},{"shop":"长春远洋赛特奥特莱斯N-撤","month":"2026-12","line":"东北N组","type":"奥特莱斯","brand":"娜尔思","customer":"全部","_report":true,"sales":-679.0,"prior":166050.0,"targets":350000,"price":679,"pieces":1,"orders":-1,"units":-1,"big":0,"multi":-1,"fresh":0,"old":-679.0,"freshLY":55183.0,"oldLY":110867.0,"daily":[0,0,0,-67900,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"ol0":-679,"q0":-1,"t0":1,"d0":0,"t1":1,"d1":0,"gain":1357704,"used":54000,"cuts":75023,"p00":261,"p01":6,"p02":5300.0,"p10":210,"p11":4,"p12":11800.0,"p20":308,"p21":0,"p22":0,"mallMem":1,"c30":1,"bKnown":1,"c20":0,"c10":0,"born":0,"c00":0,"mallPaid":0,"c01":0,"c31":0,"c21":0,"c11":0,"c02":0.0,"c12":0.0,"c22":0.0,"c32":-679.0,"mallMoney":-679.0},{"shop":"哈尔滨南岗松雷R","month":"2026-12","line":"未匹配","type":"未匹配","brand":"拉珂蒂","customer":"全部","_report":true,"sales":0,"prior":0,"targets":0,"price":0,"pieces":0,"orders":null,"units":null,"big":null,"multi":null,"fresh":0,"old":0,"freshLY":0,"oldLY":0},{"shop":"哈尔滨卓展R-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"拉珂蒂","customer":"全部","_report":true,"sales":0,"prior":0,"targets":0,"price":0,"pieces":0,"orders":null,"units":null,"big":null,"multi":null,"fresh":0,"old":0,"freshLY":0,"oldLY":0},{"shop":"大连友谊开发区店K-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"珂莱蒂尔","customer":"全部","_report":true,"sales":0,"prior":0,"targets":0,"price":0,"pieces":0,"orders":null,"units":null,"big":null,"multi":null,"fresh":0,"old":0,"freshLY":0,"oldLY":0,"gain":33105,"used":12000,"cuts":12000,"p00":6,"p01":0,"p02":0,"p10":2,"p11":0,"p12":0,"p20":2,"p21":0,"p22":0},{"shop":"哈尔滨杉杉奥特莱斯X-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"奈蔻","customer":"全部","_report":true,"sales":0,"prior":0,"targets":0,"price":0,"pieces":0,"orders":null,"units":null,"big":null,"multi":null,"fresh":0,"old":0,"freshLY":0,"oldLY":0},{"shop":"哈尔滨南岗松雷FF-撤1","month":"2026-12","line":"未匹配","type":"未匹配","brand":"FF","customer":"全部","_report":true,"sales":0,"prior":0,"targets":0,"price":0,"pieces":0,"orders":null,"units":null,"big":null,"multi":null,"fresh":0,"old":0,"freshLY":0,"oldLY":0,"p00":2,"p01":0,"p02":0,"p10":0,"p11":0,"p12":0,"p20":56,"p21":0,"p22":0},{"shop":"鞍山百盛E-撤1","month":"2026-12","line":"未匹配","type":"未匹配","brand":"珂思","customer":"全部","_report":true,"sales":0,"prior":0,"targets":0,"price":0,"pieces":0,"orders":null,"units":null,"big":null,"multi":null,"fresh":0,"old":0,"freshLY":0,"oldLY":0,"p00":1,"p01":0,"p02":0,"p10":0,"p11":0,"p12":0,"p20":6,"p21":0,"p22":0},{"shop":"沈阳赛特奥特莱斯X-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"奈蔻","customer":"全部","_report":true,"sales":0,"prior":0,"targets":0,"price":0,"pieces":0,"orders":null,"units":null,"big":null,"multi":null,"fresh":0,"old":0,"freshLY":0,"oldLY":0},{"shop":"哈尔滨和平松雷N-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"娜尔思","customer":"全部","_report":true,"sales":0,"prior":0,"targets":0,"price":0,"pieces":0,"orders":null,"units":null,"big":null,"multi":null,"fresh":0,"old":0,"freshLY":0,"oldLY":0},{"shop":"沈阳中兴E-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"珂思","customer":"全部","_report":true,"sales":0,"prior":0,"targets":0,"price":0,"pieces":0,"orders":null,"units":null,"big":null,"multi":null,"fresh":0,"old":0,"freshLY":0,"oldLY":0},{"shop":"长春欧亚商都X-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"奈蔻","customer":"全部","_report":true,"sales":0,"prior":0,"targets":0,"price":0,"pieces":0,"orders":null,"units":null,"big":null,"multi":null,"fresh":0,"old":0,"freshLY":0,"oldLY":0,"p00":0,"p01":0,"p02":0,"p10":0,"p11":0,"p12":0,"p20":0,"p21":0,"p22":0},{"shop":"长春欧亚卖场N-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"娜尔思","customer":"全部","_report":true,"sales":0,"prior":0,"targets":0,"price":0,"pieces":0,"orders":null,"units":null,"big":null,"multi":null,"fresh":0,"old":0,"freshLY":0,"oldLY":0},{"shop":"长春万象城E","month":"2026-12","line":"未匹配","type":"未匹配","brand":"珂思","customer":"全部","_report":true,"sales":0,"prior":0,"targets":0,"price":0,"pieces":0,"orders":null,"units":null,"big":null,"multi":null,"fresh":0,"old":0,"freshLY":0,"oldLY":0},{"shop":"哈尔滨远大R-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"cuts":7500,"p00":2,"p01":0,"p02":0,"p10":0,"p11":0,"p12":0,"p20":3,"p21":0,"p22":0},{"shop":"哈尔滨群力远大X-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"cuts":1500,"p00":0,"p01":0,"p02":0,"p10":2,"p11":0,"p12":0,"p20":2,"p21":0,"p22":0},{"shop":"沈阳铁西新玛特N-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"p00":2,"p01":0,"p02":0,"p10":0,"p11":0,"p12":0,"p20":1,"p21":0,"p22":0},{"shop":"大连友谊开发区店N-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"p00":2,"p01":0,"p02":0,"p10":1,"p11":0,"p12":0,"p20":3,"p21":0,"p22":0},{"shop":"长春万象城C-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"gain":10640,"used":3000,"cuts":3000,"p00":0,"p01":0,"p02":0,"p10":18,"p11":0,"p12":0,"p20":35,"p21":1,"p22":1500.0},{"shop":"大连柏威年C-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"p00":1,"p01":1,"p02":1900.0,"p10":1,"p11":0,"p12":0,"p20":0,"p21":0,"p22":0},{"shop":"长春卓展L-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"p00":4,"p01":0,"p02":0,"p10":7,"p11":0,"p12":0,"p20":3,"p21":0,"p22":0},{"shop":"哈尔滨学府凯德E-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"p00":0,"p01":0,"p02":0,"p10":0,"p11":0,"p12":0,"p20":0,"p21":0,"p22":0},{"shop":"哈尔滨南岗松雷R-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"p00":0,"p01":0,"p02":0,"p10":0,"p11":0,"p12":0,"p20":0,"p21":0,"p22":0},{"shop":"大连柏威年E-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"p00":0,"p01":0,"p02":0,"p10":0,"p11":0,"p12":0,"p20":0,"p21":0,"p22":0},{"shop":"长春站前国商K-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"p00":0,"p01":0,"p02":0,"p10":0,"p11":0,"p12":0,"p20":0,"p21":0,"p22":0},{"shop":"哈尔滨南岗松雷FF-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"gain":21342,"cuts":7500,"p00":0,"p01":0,"p02":0,"p10":1,"p11":0,"p12":0,"p20":0,"p21":0,"p22":0},{"shop":"长春国商十二坊E-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"p00":0,"p01":0,"p02":0,"p10":0,"p11":0,"p12":0,"p20":0,"p21":0,"p22":0},{"shop":"辽吉区域-特价3","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"p00":0,"p01":0,"p02":0,"p10":0,"p11":0,"p12":0,"p20":0,"p21":0,"p22":0},{"shop":"哈尔滨远大L-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"p00":1,"p01":0,"p02":0,"p10":5,"p11":0,"p12":0,"p20":5,"p21":0,"p22":0},{"shop":"吉林国贸N-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"p00":0,"p01":0,"p02":0,"p10":1,"p11":0,"p12":0,"p20":0,"p21":0,"p22":0},{"shop":"哈尔滨远大M所-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"p00":3,"p01":0,"p02":0,"p10":5,"p11":0,"p12":0,"p20":8,"p21":0,"p22":0},{"shop":"沈阳全运万达K-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"p00":0,"p01":0,"p02":0,"p10":0,"p11":0,"p12":0,"p20":0,"p21":0,"p22":0},{"shop":"抚顺百货大楼K-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"p00":5,"p01":0,"p02":0,"p10":3,"p11":0,"p12":0,"p20":1,"p21":0,"p22":0},{"shop":"大连柏威年K-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"p00":1,"p01":0,"p02":0,"p10":0,"p11":0,"p12":0,"p20":3,"p21":0,"p22":0},{"shop":"沈阳中兴奥特莱斯N-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"p00":0,"p01":0,"p02":0,"p10":0,"p11":0,"p12":0,"p20":0,"p21":0,"p22":0},{"shop":"长春欧亚商都N-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"p00":0,"p01":0,"p02":0,"p10":0,"p11":0,"p12":0,"p20":0,"p21":0,"p22":0},{"shop":"沈阳铁西新玛特K-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"p00":0,"p01":0,"p02":0,"p10":0,"p11":0,"p12":0,"p20":0,"p21":0,"p22":0},{"shop":"哈尔滨群力远大N-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"p00":0,"p01":0,"p02":0,"p10":0,"p11":0,"p12":0,"p20":0,"p21":0,"p22":0},{"shop":"哈尔滨西城红场E-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"p00":0,"p01":0,"p02":0,"p10":0,"p11":0,"p12":0,"p20":0,"p21":0,"p22":0},{"shop":"大庆新玛特N-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"gain":12000,"p00":4,"p01":0,"p02":0,"p10":3,"p11":0,"p12":0,"p20":2,"p21":0,"p22":0},{"shop":"哈尔滨万达百货K-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"p00":0,"p01":0,"p02":0,"p10":0,"p11":0,"p12":0,"p20":0,"p21":0,"p22":0},{"shop":"长春国商十二坊K-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"gain":6000,"p00":0,"p01":0,"p02":0,"p10":1,"p11":0,"p12":0,"p20":0,"p21":0,"p22":0},{"shop":"沈阳千盛百货N-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"p00":0,"p01":0,"p02":0,"p10":0,"p11":0,"p12":0,"p20":0,"p21":0,"p22":0},{"shop":"哈尔滨奥威斯名品N-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"p00":0,"p01":0,"p02":0,"p10":1,"p11":0,"p12":0,"p20":1,"p21":0,"p22":0},{"shop":"沈阳千盛百货K-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"gain":6000,"p00":0,"p01":0,"p02":0,"p10":0,"p11":0,"p12":0,"p20":0,"p21":0,"p22":0},{"shop":"沈阳中兴OD-撤","month":"2026-12","line":"未匹配","type":"未匹配","brand":"未匹配","customer":"全部","_report":true,"gain":2787}],data=demo,n=0,mode='brand',filters={},keyword='',sort=-1,asc=false,scope=[],visible=[],sheet=[],pageRows=[],columns=[],note='',toastId
+const unique=(a,k)=>[...new Set(a.map(v=>v[k]))],months=()=>unique(data,'month').sort().reverse()
+const labelMonth=v=>v.replace('-',' 年 ')+' 月'
+function reset(){filters={month:months()[0]};keyword='';sort=-1;asc=false;mode='brand';render()}
+function change(k,v){filters[k]=v;keyword='';sort=-1;asc=false;render()}
+function navTo(i){if(actual()&&i!==0)filters.customer='';if(i===4&&n===4)libTab=0;n=i;keyword='';sort=-1;asc=false;render();window.scrollTo(0,0)}
+function toast(msg){let o=$('#toast');o.hidden=false;o.textContent=msg;clearTimeout(toastId);toastId=setTimeout(()=>o.hidden=true,3000)}
+function dialog(title,html,wide=false){let el=$('#modal');el.classList.toggle('wide',wide);el.innerHTML=c('<h2>'+title+'</h2>','<button class="close" aria-label="关闭" onclick="closeModal()">×</button>')+html;if(!el.open)el.showModal();el.scrollTop=0}
+function closeModal(){$('#modal').close()}
+$('#modal').onclick=e=>{if(e.target===$('#modal')&&(e.clientX<e.target.getBoundingClientRect().left||e.clientX>e.target.getBoundingClientRect().right))closeModal()}
+function info(){dialog('指标与数据说明','<p>按月筛选。点击排名可筛选对应分组。点击店名可查看单店数据。未提供或口径待确认的项目用“—”表示。</p><h3>数据概览</h3><p>完成率 = 销售额 ÷ 目标。同比 = 本期 ÷ 去年同期 − 1。区域销售取 4203，门店取 4204。区域同期 1,544.94 万元与门店同期合计 1,758.62 万元分开计算。客单价取原表，连单按净单数扣除一单一件笔数推算。管理条线取商城战队，品牌优先取门头品牌，缺失时按店名推定。</p><h3>线上销售</h3><p>本期企微添加率为期间添加 363 条除以新增有消费 801 条，累计已加 449 条。按手机号去重后共 676 个号码。已执行任务按 12 月 20 日截止，排除 1 条跨期记录。</p><h3>会员结构</h3><p>《商品及会员自由查询（42）》按 AU 全渠道卡号去重统计商城交易会员，包含退货记录。有正额销售的计为消费会员。人均净额为双商城净额除以交易会员数。按 AW 品牌卡号去重、AX 分级，按 BG 统计 12 月生日。商城仅覆盖有交易记录的会员，不能推算区域存量。会员贡献独立取主维护店（38）和（39）O 列，6A 至 6C 取 4302（19），期间待核。</p><h3>会员资产</h3><p>本金消费取《充值消费记录查询（71）》的本金账户，区域合计 649.01 万元，其中 POS 628.41 万元、商城 20.60 万元。CS 卡按主维护区域为 533.26 万元，两者均未确认为提货额。</p><h3>消费会员积分</h3><p>按 2026 年 12 月 1—20 日东北区域全渠道正额消费筛选会员，只有退货的会员不计。按入选会员名下全部独立品牌卡汇总，一张卡只计一次。门店按卡的归属门店统计。</p><p>期初取 11 月 30 日日终余额，期末取 12 月 20 日日终余额。期末 = 期初 + 新增 − 全部扣减。若仅提供期末，则反推期初。使用积分含兑券、兑换、下单使用。积分使用率 = 使用积分 ÷（期初积分 + 新增积分）。按汇总数计算。</p><p>原报表《区域积分消化 (7)》按主维护门店汇总，无法筛出消费会员。《充值数据仪表板 (16)》余额明细未列品牌卡号，同号多卡积分一致，暂不求和。</p><p>补数时使用脱敏编号。通过「数据管理」上传工作簿，展开文件，在「消费会员积分」工作表选择「核对积分」，确认覆盖完整后生成新版本。</p><p><button class="go" onclick="pointBook()">下载分卡补数表</button></p><p>分母为零时留空。新老顾客仅拆分销售数据，不分摊门店目标和资产。</p>')}
+function selector(k,i){let list=k==='month'?months():actual()&&k==='customer'?(n===0?['新顾客','老顾客']:[]):unique(data.filter(r=>r.month===filters.month&&availableRow(r)),k)
+if(filters[k]&&!list.includes(filters[k]))list.push(filters[k])
+return '<label>'+(i?icon('down',16):icon('date',18))+'<select aria-label="'+dLabels[i]+'" class="'+(i&&filters[k]?'sel':'')+'" onchange="change(\''+k+'\',this.value)">'+(i?'<option value="">全部'+dLabels[i]+'</option>':'')+list.map(v=>'<option value="'+esc(v)+'" '+(v===filters[k]?'selected':'')+'>'+esc(i?v:labelMonth(v))+'</option>').join('')+'</select></label>'}
+const downloadIcon='<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v14m-6-6 6 6 6-6M3 16v5h18v-5"/></svg>'
+function render(){
+ skin();if(!current())return loginPane();
+$('#tip').hidden=true
+scope=actual()?data.filter(r=>availableRow(r)&&dims.every(k=>k==='customer'||!filters[k]||r[k]===filters[k])).map(salesSegment):data.filter(r=>dims.every(k=>!filters[k]||r[k]===filters[k]))
+if(actual()&&filters.customer&&n!==0)scope=[]
+visible=group(scope,'shop').map(aggregate).sort((a,b)=>(b.sales||0)-(a.sales||0))
+let nav=[...names,"数据管理"].map((x,i)=>'<a href="#p'+i+'" onclick="event.preventDefault();navTo('+i+')" class="'+(i===n?'on':'')+'" '+(i===n?'aria-current="page"':'')+'>'+icon(['grid','bag','user','wallet','db'][i],19)+x+'</a>').join('')
+let hdr='<header><div class="logo"><svg width="36" height="36" viewBox="0 0 36 36"><path fill="#59e1c6" d="M1 22l8-5v15H1zM14 14l8-5v23h-8z"/><path fill="white" d="M27 6l8-5v31h-8z"/></svg>零售经营看板</div><nav>'+nav+'</nav>'+toolsUI()+'</header>'
+if(n===4){$('#root').innerHTML=hdr;return manager()}
+let head=c('<div class="line"><h1>'+tit[n]+'</h1><span class="place">'+(actual()?'东北区域 · 12.01–20':esc(active().title.length>12?active().title.slice(0,10)+"…":active().title))+' · '+visible.length+' 条记录</span></div>','<div class="filters">'+dims.map(selector).join('')+'<button class="reset" onclick="reset()"><svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path d="M3 4v6h6 M3 10a9 9 0 1 1 0 5"/></svg>重置</button></div><div class="printonly">'+esc(dims.map(d=>filters[d]).filter(Boolean).join(' · '))+'</div>','title')
+$('#root').innerHTML=hdr+'<main>'+head+'<div id="content"></div></main>'
+if(active().mapping)visible.sort((a,b)=>(b.sales||0)-(a.sales||0));if(!visible.length){$('#content').innerHTML='<div class="box" id="empty"><h3>没有符合条件的门店</h3><p>请调整筛选条件。新老顾客分组仅提供销售额及同期。</p><button class="go" onclick="reset()">重置筛选</button></div>';return}
+if(active().mapping)customDraw();else draw()}
+function page(idx,k,charts,cols,rows,msg,foot,grid='1.56fr 1fr'){
+ if(actual())foot=actualNote();else foot=foot.replace('示例口径','统计口径')
+ columns=cols.map(v=>v.replace(' ↓',''));pageRows=rows;note=foot
+ $('#content').innerHTML='<div class="grid kpis">'+k.map(kpi).join('')+'</div><div class="grid charts" style="grid-template-columns:'+grid+'">'+charts+'</div><div class="box tbl"><div class="between"><h2>单店明细 <span class="key" id="count"></span></h2>'+msg+'<div class="details"><input type="search" class="search" placeholder="搜索门店名称" aria-label="搜索门店名称" oninput="keyword=this.value;rowsView()"><button class="action" onclick="window.print()">打印 / PDF</button><button class="go" onclick="exportRows()">'+downloadIcon+'导出 Excel</button></div></div><div class="scroll" id="table"></div></div><footer><span>'+foot+'</span><button onclick="info()">指标说明 ↗</button></footer>'
+ $('.search').value=keyword;rowsView()
+}
+const plain=v=>{let t=document.createElement('div');t.innerHTML=String(v);return t.textContent}
+function toggleSort(i){asc=sort===i?!asc:i<2;sort=i;rowsView()}
+function rowsView(){
+ let indices=visible.map((_,i)=>i).filter(i=>visible[i].shop.toLowerCase().includes(keyword.trim().toLowerCase()))
+ if(sort>=0){let v=i=>plain(pageRows[i][sort]).replaceAll(',','').replace('−','-').replace('%','')
+ indices.sort((a,b)=>(asc?1:-1)*((Number.isFinite(+v(a))&&Number.isFinite(+v(b)))?+v(a)-v(b):v(a).localeCompare(v(b),'zh-CN')))}
+ $('#count').textContent=indices.length+' 条记录'
+ sheet=indices.map(i=>pageRows[i].map(plain))
+ $('#table').innerHTML=indices.length?'<table><thead><tr>'+columns.map((x,j)=>'<th onclick="toggleSort('+j+')"><button>'+x+(sort===j?asc?' ↑':' ↓':(sort===-1&&!active().mapping&&!n&&j===5?' ↓':''))+'</button></th>').join('')+'</tr></thead><tbody>'+indices.map(i=>'<tr onclick="detail('+i+')">'+pageRows[i].map((v,j)=>'<td>'+(j?v:'<button>'+v+'</button>')+'</td>').join('')+'</tr>').join('')+'</tbody></table>':'<p>未找到匹配的门店</p>'
+}
+function detail(i){
+ if(active().mapping){let r=visible[i];dialog(esc(r.shop)+' · '+names[n],'<p>'+esc(filters.month)+' · '+esc(active().title)+'</p><div class="scroll">'+table(['指标','数值'],columns.slice(1).map((x,j)=>[x,esc(plain(pageRows[i][j+1]))]))+'</div>'+act('查看用数来源','closeModal();libTab=1;navTo(4)'));return}
+ let r=visible[i],g=(p,len)=>availableSum(Array.from({length:len},(_,j)=>r[p+j])),v=(id,j)=>sum(levels.map((x,k)=>r[id+k+j]))
+ let items=[['销售额',f(r.sales/10000,2)+' 万元'],['目标完成率',pct(r.sales,r.targets)],['商城销售',f(g('ol',2)/10000,2)+' 万元'],['任务执行率',pct(g('d',3),g('t',3))],[actual()?'商城会员':'会员人数',f(actual()?r.mallMem:v('c',0))+' 人'],['会员贡献',f(actual()?div(r.contrib,10000):v('c',2)/10000,2)+' 万元'],['储值充值',f(r.charge/10000,2)+' 万元'],['积分使用率',actual()&&!r._cards?'—':pct(r.used,r.base+r.gain)]]
+ dialog(esc(r.shop)+' · 单店详情','<p>'+esc([labelMonth(r.month),r.line,r.brand+' 品牌',r.type,filters.customer||'全部顾客'].join('　'))+'</p><div class="mini">'+items.map(([k,v])=>'<div>'+k+'<b>'+v+'</b></div>').join('')+'</div><h3>'+names[n]+'明细</h3>'+table(['指标','数值'],columns.slice(1).map((x,j)=>[x,esc(plain(pageRows[i][j+1]))]))+'<p>'+note+'</p>')
+}
+
+
+function tooltip(e,msg){let el=$('#tip');el.textContent=msg;el.hidden=false;el.style.left=Math.max(5,Math.min(e.clientX+12,innerWidth-el.offsetWidth-10))+'px';el.style.top=Math.max(5,Math.min(e.clientY+10,innerHeight-el.offsetHeight-10))+'px'}
+let rankList=[]
+function ranks(){
+ if(actual()&&mode==='customer'){rankList=['新顾客','老顾客'].filter(k=>!filters.customer||filters.customer===k).map(k=>{let z=k==='新顾客'?'fresh':'old';return [k,sum(scope.map(r=>r[z]))/1e4,regionView()?(k==='新顾客'?540.32077535:1004.61541095):sum(scope.map(r=>r[z+'LY']))/1e4]}).sort((a,b)=>b[1]-a[1])}else rankList=group(scope,mode).map(rows=>[rows[0][mode],availableSum(rows.map(r=>r.sales))/10000,sum(rows.map(r=>r.prior))/10000]).sort((a,b)=>b[1]-a[1])
+ return '<div class="rank subhead"><span>'+dLabels[dims.indexOf(mode)]+'</span><span></span><span>销售额 / 万元</span><span>同比</span></div><div class="rankwrap">'+rankList.map(([k,v,y],i)=>'<button title="筛选 '+esc(k)+'" onclick="change(mode,filters[mode]===rankList['+i+'][0]?\'\':rankList['+i+'][0])" class="rank"><span><em>'+String(i+1).padStart(2,'0')+'</em>'+esc(k)+'</span>'+track(v/(rankList[0][1]||1)*100,i===0?T:i<3?T+'c2':T+'80')+'<strong>'+f(v,Number.isInteger(v)?0:2)+'</strong>'+diff(v,y)+'</button>').join('')+'</div>'}
+function rankChart(){return chart('销售排名','<select aria-label="排名维度" class="switch" onchange="mode=this.value;render()">'+dims.slice(1).map((k,i)=>'<option value="'+k+'" '+(k===mode?'selected':'')+'>按'+dLabels[i+1]+'</option>').join('')+'</select>',ranks())}
+let plotData=[]
+function trend(s,ly){return salesCurve()}
+function bars(series1,series2){
+let out='<svg class="barchart" width="100%" viewBox="-4 0 905 268">',len=Math.min(visible.length,7),max=Math.max(0,...series1.slice(0,len).filter(present),...series2.slice(0,len).filter(present)),top=Math.max(4,Math.ceil(max*1.1/4)*4)
+for(let j=0;j<=4;j++)out+=txt(42,225-50*j+4,f(j*top/4),'end')+path('M55 '+(225-50*j)+'H879','#dce6ee',1,'4 4')
+visible.slice(0,len).forEach((r,i)=>{let x=55+824*(i+.5)/len;out+='<g onclick="detail('+i+')"><title>'+esc(r.shop)+'</title>'+txt(x,251,esc(r.shop.length>7?r.shop.slice(0,6)+'…':r.shop),'middle','#52697c');[series1[i],series2[i]].forEach((v,j)=>{let mx=x+(j?23:-23),h=v/top*200;if(!present(v)){out+=txt(mx,217,'—','middle',S);return;}out+='<rect x="'+(mx-17)+'" y="'+(225-h)+'" width="34" height="'+h+'" fill="'+colors[j]+'" rx="4"/>'+txt(mx,217-h,f(v,v%1?1:0),'middle',I,14,600)});out+='</g>'})
+return out+'</svg>'}
+function distinctValue(list,k){
+ const raw=availableSum(list.map(x=>x[k]))
+ if(!present(raw))return NaN
+ const included=new Set(list.map(x=>x.shop))
+ return raw-sum((crossStores[k]||[]).map(([shops,count])=>Math.max(0,shops.filter(s=>included.has(s)).length-1)*count))
+}
+function memberView(shops,brands,r){
+ const tally=k=>distinctValue(visible,k),value=k=>availableSum(visible.map(o=>o[k])),m=tally('mallMem'),paid=tally('mallPaid'),born=tally('born'),known=tally('bKnown'),net=value('mallMoney'),ct=value('contrib'),last=value('contribLY')
+ const tiers=levels.map((l,i)=>[l,tally('c'+i+'0'),tally('c'+i+'1'),value('c'+i+'2')]),cards=availableSum(tiers.map(x=>x[1]))
+ let heading=['分组','卡数','占比','消费卡','净额 / 万元','同比']
+ let cardRows=tiers.map(([label,a,b,c],i)=>[key(label,i),f(a),pct(a,cards),f(b),f(div(c,1e4),2),'—'])
+ let groups=periods.map((label,i)=>[key(label,i),f(r['p'+i+'0']),'—',f(r['p'+i+'1']),f(div(r['p'+i+'2'],1e4),2),diff(r['p'+i+'2'],r['p'+i+'3'])])
+ let kpis=[['商城交易会员',f(m),'人','有消费占比',pct(paid,m),'user'],['商城消费人数',f(paid),'人','未见正额销售',f(m-paid)+' 人','bag'],['区域会员贡献',f(div(ct,1e4),2),'万元','同比',diff(ct,last),'coin'],['商城人均净额',f(net/m,2),'元','商城净额',f(div(net,1e4),2)+' 万元','rise'],['商城生日会员',f(born),'人','生日已知',f(known)+' 人','date']]
+ if(!regionView())kpis[2][0]='会员贡献金额'
+ let chart1=chart('会员卡等级','<small>双商城 · 按品牌卡去重</small>',wrap(circle(tiers.map(x=>x[1]),f(cards),'交易品牌卡'),table(heading,cardRows)))
+ let chart2=chart('顾客消费时长','<small>4302 · 期间待核</small>','<div class="sm">'+table(['分组','人数','占比','消费人数','贡献 / 万元','同比'],groups)+'</div>')
+ let rows=visible.map((o,i)=>[shops[i],brands[i],f(o.mallMem),f(o.mallPaid),pct(o.mallPaid,o.mallMem),'<b>'+f(div(o.contrib,1e4),2)+'</b>',diff(o.contrib,o.contribLY),f(o.mallMoney/o.mallMem,2),f(o.born)])
+ page(2,kpis,chart1+chart2,['店铺名称','品牌','商城会员','商城消费人数','消费人数占比','会员贡献 / 万元','会员贡献同比','商城人均净额 / 元','商城生日会员'],rows,'贡献按主维护店，商城按交易店','','1.28fr 1fr')
+}
+const cardCols=['会员ID','品牌卡号','归属门店','东北区域正额消费笔数','新增积分','使用积分','全部扣减积分','期末积分','期初积分','截止日期']
+function pointBook(){
+ xlsx({'消费会员积分':[cardCols],'填报说明':[['字段','填报规则'],['范围','2026-12-01 至 12-20，东北区域有正额销售的会员。每人提供名下全部品牌卡，一卡一行，其他会员会自动排除。'],['会员ID、品牌卡号','使用唯一的脱敏文本编号，保留前导零。一个品牌卡号只出现一次。请勿填写姓名和手机号。'],['东北区域正额消费笔数','按卡填写本期东北区域正额销售笔数，纯退货或无消费填 0。系统按会员ID判断是否入选。'],['归属门店','每张卡指定一家归属门店，用于门店报表。店名须与门店清单一致。'],['积分单位','各栏均填非负整数，单位为分。按该卡本期所有积分变动填写，不限消费渠道。无变动填 0。'],['新增积分','所有正向变动，含退回和调整。'],['使用积分','兑券、兑换和下单使用三类扣减的正数合计。'],['全部扣减积分','所有扣减的正数合计，含使用、退货扣回、转出、失效和其他扣减。'],['期末积分、期初积分','分别为 12 月 20 日和 11 月 30 日日终的独立卡余额，至少填一项。两项齐全时系统核对收支。'],['截止日期','填 2026-12-20。导入前请核实含所有渠道、全部符合条件的会员及其所有品牌卡。']],'门店清单':[['归属门店','品牌'],...data.map(r=>[r.shop,r.brand])]},'东北区域消费会员积分_20261220')
+}
+function cardPlan(t,rows){
+ let h=t.rows[0],index=cardCols.map(k=>h.indexOf(k)),ids=new Set,members=new Set,lines=[],shops=new Set(rows.map(r=>r.shop))
+ for(let j=0;j<index.length;j++)if(j!==7&&j!==8)check(index[j]>=0,'缺少列「'+cardCols[j]+'」')
+ check(index[7]>=0||index[8]>=0,'请提供期初或期末积分。')
+ for(let [lineIndex,row] of t.rows.slice(1).entries()){
+  let str=j=>String(row[index[j]]??'').trim(),who=str(0),card=str(1),shop=str(2),loc='第 '+(row.rowNumber||lineIndex+2)+' 行，'
+  const num=j=>{let a=str(j).replace(/,/g,'');check(a!==''&&Number.isSafeInteger(+a)&&+a>=0,loc+cardCols[j]+'须为非负整数。');return +a}
+  check(['2026-12-20','2026/12/20',String(Date.UTC(2026,11,20)/86400000+25569)].includes(str(9)),loc+'统计截止日期应为 2026-12-20。')
+  check(who&&card&&!ids.has(card),loc+'会员ID、品牌卡号不能为空，且品牌卡号不能重复。')
+  check(![who,card].some(v=>/^[\d.]+e[+-]?\d+$/i.test(v)),loc+'请将编号设为文本后重新导出。')
+  ids.add(card)
+  if(num(3)>0)members.add(who)
+  lines.push({who,shop,loc,str,num})
+ }
+ check(members.size,'未找到有正额销售的会员。')
+ let totals=new Map(),count=0,byMember=new Map()
+ for(let {who,shop,loc,str,num} of lines){
+  if(!members.has(who))continue
+  check(shops.has(shop),loc+'归属门店未匹配，请参照门店清单。')
+  let gain=num(4),used=num(5),cuts=num(6)
+  check(str(7)||str(8),loc+'期初和期末至少填写一项。')
+  let base=str(8)?num(8):num(7)-gain+cuts,end=base+gain-cuts
+  check(base>=0&&end>=0&&used<=cuts&&(!str(7)||num(7)===end),loc+'余额与变动不一致，或使用积分超过全部扣减。')
+  if(!byMember.has(who))byMember.set(who,[])
+  byMember.get(who).push(end)
+  if(!totals.has(shop))totals.set(shop,{base:0,gain:0,used:0,cuts:0})
+  let item=totals.get(shop)
+  for(let [k,v] of Object.entries({base,gain,used,cuts}))item[k]+=v
+  count++
+ }
+ let same=[...byMember.values()].filter(a=>a.length>1&&a[0]>0&&new Set(a).size===1).length
+ let values=[...totals.values()],amount=k=>sum(values.map(x=>x[k])),B=amount('base'),G=amount('gain'),U=amount('used'),C=amount('cuts')
+ let next=rows.map(o=>({...o,_cards:true,base:null,gain:null,used:null,cuts:null,...totals.get(o.shop)}))
+ return {next,count,same,members:members.size,B,G,U,C,map:{shop:index[2],gain:index[4],used:index[5],cuts:index[6],...(index[7]>=0?{closing:index[7]}:{}),...(index[8]>=0?{base:index[8]}:{})}}
+}
+let cardDraft
+function previewCards(id,i){
+ if(!canEdit())return
+ cardDraft=null
+ try{
+  check(actual(),'请先在历史版本中切换至东北区域实报。')
+  let s=sourceById(id),p=cardPlan(s.tables[i],data),{B,G,U,C}=p
+  cardDraft={...p,id,i,origin:active().id}
+  dialog('核对消费会员积分','<p>东北区域 · 2026 年 12 月 1—20 日 · '+f(p.members)+' 位消费会员，共 '+f(p.count)+' 张品牌卡。请确认已覆盖所有渠道和入选会员名下的全部品牌卡。</p>'+table(['指标','核算结果'],[['期初积分',f(B/1e4,4)+' 万分'],['新增积分',f(G/1e4,4)+' 万分'],['使用积分',f(U/1e4,4)+' 万分'],['全部扣减',f(C/1e4,4)+' 万分'],['期末积分',f((B+G-C)/1e4,4)+' 万分'],['积分使用率',pct(U,B+G)]])+(p.same?'<p class="notice">'+p.same+' 位会员的多张卡期末余额完全相同且非零，请核实是独立卡余额后再使用。</p>':'')+'<p>仅替换积分数据。未列入的门店不填值，原版本保留。</p><div class="dialogbuttons">'+act('取消','closeModal()')+act('确认完整并使用','applyCards()','go')+'</div>')
+ }catch(e){dialog('积分核对未通过','<p>'+esc(e.message)+'</p>')}
+}
+function applyCards(){
+ let p=cardDraft
+ if(!canEdit()||!p||p.origin!==active().id)return
+ let id=Date.now(),source=sourceById(p.id),v={id,rows:p.next,title:'东北区域 · 消费会员积分',when:new Date().toLocaleString('sv-SE').slice(0,16),by:current().name,source:source.name,refs:[{id:p.id,i:p.i,header:0,count:p.count,map:p.map,filter:-1,cardSource:true},...refs().filter(r=>!r.cardSource&&r.map.gain==null&&r.map.used==null)]}
+ activate(id,[v,...db.versions])
+ if(db.active===id){cardDraft=null;navTo(3)}
+}
+
+function assetView(shops,brands){
+ const covered=data[0]._cards===true,points=visible.filter(r=>present(r.base)&&covered)
+
+ const array=k=>visible.map(o=>div(o[k],1e4)),charge=array('charge'),pick=array('pick'),cap=array('capital'),gain=array('gain'),used=array('used'),base=array('base'),cuts=array('cuts')
+ const complete=covered&&points.length>0,B=complete?availableSum(base):NaN,G=availableSum(gain),U=availableSum(used),C=availableSum(cuts),end=B+G-C,share=pct(U,C),havePickup=visible.every(o=>present(o.pick)),compare=havePickup?pick:cap,paid=availableSum(compare),fund=availableSum(charge)
+ const label=havePickup?'提货金额':'本金消费',pre=havePickup?'提货':'本金消费',difference=(x,y)=>present(x)&&present(y)?(x>y?'+':'')+f(x-y,2):'—'
+ let kpis=[['储值充值金额',f(fund,2),'万元','充值减'+pre,difference(fund,paid)+' 万元','wallet'],[label,f(paid,2),'万元',havePickup?'占当月充值':'提货口径',havePickup?pct(paid,fund):'待确认','bag'],['期初积分',f(B,2),'万分',covered?'本月新增':'待补资料',covered?f(G,2)+' 万分':'分卡明细','pie'],[covered?'本月使用积分':'主维护口径使用积分',f(U,2),'万分','积分使用率',pct(U,B+G),'bill'],['期末积分',f(end,2),'万分',covered?'本期净增':'待补资料',covered?difference(G,C)+' 万分':'分卡明细','rise']]
+ let left=chart('单店储值与'+pre+(visible.length>7?'（销售前 7 家）':'')+' <small>万元</small>',leg([['充值金额',T],[label,A]]),bars(charge,compare))
+ let ring=complete&&B+G>0?circle([U,B+G-U],pct(U,B+G),'积分使用率',[T,'#dfe9f3']):pendingRing(covered?'暂无可用积分':'待补分卡明细')
+ let right=chart('积分使用情况','<small>单位为万分</small>',wrap(ring,table(['积分项目','积分数量'],[['期初积分',f(B,2)],[covered?'本月新增':'主维护口径新增',f(G,2)],[covered?'使用 / 全部扣减':'主维护使用 / 扣减',f(U,2)+' / '+f(C,2)],['<b>期末积分</b>','<b>'+f(end,2)+'</b>']])))
+ let rows=visible.map((o,i)=>[shops[i],brands[i],f(charge[i],2),f(compare[i],2),'<b class="'+(present(charge[i]-compare[i])?(charge[i]>=compare[i]?'up':'down'):'')+'">'+difference(charge[i],compare[i])+'</b>',f(covered?base[i]:NaN,2),f(gain[i],2),f(used[i],2),covered?pct(used[i],base[i]+gain[i]):'—','<b>'+f(covered?base[i]+gain[i]-cuts[i]:NaN,2)+'</b>'])
+ page(3,kpis,left+right,['店铺名称','品牌','充值 / 万元',pre+' / 万元','充值减'+pre+' / 万元','期初积分',covered?'新增积分':'主维护新增',covered?'使用积分':'主维护使用','使用率','期末积分'],rows,covered?'本月消费会员 · 按品牌卡汇总（万分）':'主维护积分仅供参考（万分）','')
+}
+
+function draw(){
+let shops=visible.map(r=>esc(r.shop)),brands=visible.map(r=>esc(r.brand)),type=visible.map(r=>esc(r.type)),line=visible.map(r=>esc(r.line)),arr=(k,scale=1)=>visible.map(r=>div(r[k],scale)),r=aggregate(visible)
+const sales=arr('sales',1e4),targets=arr('targets',1e4),prior=arr('prior',1e4),orders=arr('orders'),units=arr('units'),big=arr('big'),multi=arr('multi')
+const s=availableSum(sales),tar=availableSum(targets),ly=actual()&&regionView()?areaPrior()/1e4:availableSum(prior)
+if(actual()&&n===2)return memberView(shops,brands,r)
+if(actual()&&n===3)return assetView(shops,brands)
+if(n===0){
+let counts=[0,0,0];sales.forEach((v,i)=>{if(targets[i])counts[v>=targets[i]?0:v<targets[i]*.9?2:1]++})
+let msg=leg([['已达标 '+counts[0]+' 家',T],['90% 至不足 100% '+counts[1]+' 家',S],['低于 90% '+counts[2]+' 家',O]])
+let daily=actual()?chart('每日销售趋势 <small>双商城净额 · 万元</small>','<div class="legend"><span class="item"><i style="width:24px;border-top:3px solid '+T+'"></i>本期双商城</span><span class="item"><i style="width:24px;border-top:3px dashed #839bc5"></i>同期未提供</span></div>',trend(s,ly)):chart('门店销售对比 <small>万元'+(visible.length>7?' · 前 7 家':'')+'</small>',leg([['本期',T],['同期',A]]),bars(sales,prior))
+page(0,[['销售达成',f(s,2),'万元','同比',diff(s,ly).replace(/class="\w+"/,'style="color:white"'),'rise'],['目标完成率',pct(s,tar),'','销售目标',f(tar)+' 万元','target',s/tar*100],['去年同期',f(ly,2),'万元','同比增减',(s>=ly?'+':'')+f(s-ly,2)+' 万元','date'],['客单价',f(actual()&&regionView()&&!customerView()&&Math.abs(s-1634.19953)<1e-6&&availableSum(orders)===4526?3609.200234202386:actual()&&visible.length===1?visible[0].price:s*10000/availableSum(orders),2),'元','客单件',f(actual()&&regionView()&&!customerView()&&availableSum(units)===9959&&availableSum(orders)===4526?2.2003977021652674:availableSum(units)/availableSum(orders),2)+' 件','bag'],['大单',f(availableSum(big)),'笔','连单',f(availableSum(multi))+' 笔','bill']],
+daily+rankChart(),
+['店铺名称','管理条线','品牌','业态','目标 / 万元','达成 / 万元 ↓','完成率','同期 / 万元','同比','客单价 / 元','客单件','大单 / 笔','连单 / 笔'],shops.map((v,i)=>[v,line[i],brands[i],type[i],f(targets[i],targets[i]%1?2:0),'<b>'+f(sales[i],sales[i]%1?2:0)+'</b>',bar(sales[i],targets[i]),f(prior[i],prior[i]%1?2:0),diff(sales[i],prior[i]),f(actual()&&present(visible[i].price)&&orders[i]?visible[i].price:sales[i]*10000/orders[i],2),f(units[i]/orders[i],2),f(big[i]),f(multi[i])]),msg,'示例口径　客单价、客单件按订单计算，大单和连单按笔数展示。')
+}else if(n===1){
+let grouped=(k,len)=>visible.map(v=>availableSum(Array.from({length:len},(_,j)=>v[k+j])))
+const online=grouped('ol',2).map(v=>v/10000),qty=grouped('q',2),newc=arr('newc'),added=arr('added'),todo=grouped('t',3),done=grouped('d',3),wx=availableSum(added),ol=availableSum(online),ex=availableSum(done),et=availableSum(todo),malls=[r.ol0/1e4,r.ol1/1e4]
+let tasks=tasknames.map((x,i)=>[x,r['t'+i],r['d'+i]])
+page(1,[['商城销售额',f(ol,2),'万元','累计销售',f(availableSum(qty))+' 件','bag'],['企微添加率',pct(wx,availableSum(newc)),'','添加人数',f(wx)+' 人','user'],['新增有消费人数',f(availableSum(newc)),'人','未添加企微',f(availableSum(newc)-(actual()?r.covered:wx))+' 人','user'],['已执行任务',f(ex),'人次','应执行',f(et)+' 人次','bill'],['任务执行率',pct(ex,et),'','待执行',f(et-ex)+' 人次','target']],
+chart('商城销售构成','<small>按渠道统计</small>',wrap(circle(malls.map(x=>Math.max(0,x||0)),f(ol,2),'销售额 / 万元'),table(['销售渠道','件数','销售额 / 万元','占比'],['EEKA 商城','品牌商城小程序'].map((v,i)=>[key(v,i),f(r['q'+i]),f(malls[i],2),pct(malls[i],ol)]))))+
+chart('任务执行进度','<small>按任务类型统计</small>','<div class="sm" style="margin-top:23px">'+table(['任务类型','应执行人次','已执行人次','执行率'],tasks.map(([n,a,b])=>[n,f(a),f(b),bar(b,a)]))+'<div class="footnote">'+(actual()?'截至 12 月 20 日，邀约维护未提供。企微覆盖率 '+pct(r.covered,availableSum(newc))+'，已添加 '+f(r.covered)+' 条。':'邀约维护待执行 '+f(tasks[2][1]-tasks[2][2])+' 人次。')+'</div></div>'),
+['店铺名称','品牌','销售件数','销售额 / 万元','新增有消费人数','企微添加人数','添加率','应执行人次','已执行人次','执行率'],shops.map((v,i)=>[v,brands[i],f(qty[i]),'<b>'+f(online[i],2)+'</b>',f(newc[i]),f(added[i]),bar(added[i],newc[i]),f(todo[i]),f(done[i]),bar(done[i],todo[i])]),leg([['已达 90%',S],['低于 90%',O]]),'示例口径　企微添加率按新增有消费顾客中的企微添加人数计算，任务执行率按已执行人次占应执行人次计算。','1.1fr 1fr')
+}else if(n===2){
+let collect=(j,z=1)=>visible.map(v=>sum(levels.map((_,i)=>v['c'+i+j]))/z)
+const mem=collect(0),buyer=collect(1),born=arr('born'),con=actual()?arr('contrib',1e4):collect(2,1e4),cmp=actual()?arr('contribLY',1e4):collect(3,1e4),mt=sum(mem),ct=availableSum(con),bt=sum(buyer),prev=availableSum(cmp)
+let grouped=(labels,k)=>labels.map((x,i)=>[x,r[k+i+0],r[k+i+1],r[k+i+2]/1e4,r[k+i+3]/1e4]),cd=grouped(levels,'c'),st=grouped(periods,'p')
+const seg=a=>table(['分组','人数','占比','消费人数','贡献 / 万元','同比'],a.map(([k,n,b,g,y],i)=>[key(k,i),f(n),pct(n,mt),f(b),f(g,2),diff(g,y)]))
+page(2,[['会员总人数',f(mt),'人','本月消费占比',pct(bt,mt),'user'],['消费人数',f(bt),'人','未消费人数',f(mt-bt)+' 人','bag'],['会员贡献金额',f(ct,2),'万元','同比',diff(ct,prev),'coin'],['人均消费',f(ct*10000/bt),'元','上年同期贡献',f(prev,2)+' 万元','rise'],['本月生日顾客',f(sum(born)),'人','占会员总数',pct(sum(born),mt),'date']],
+chart('会员卡等级','<small>按会员人数占比</small>',wrap(circle(cd.map(r=>r[1]),f(mt),'会员人数'),seg(cd)))+chart('顾客消费时长','<small>按原表分组</small>','<div class="sm">'+seg(st)+'</div>'),['店铺名称','品牌','会员人数','消费人数','消费人数占比','贡献金额 / 万元','贡献金额同比','人均消费 / 元','本月生日顾客'],shops.map((v,i)=>[v,brands[i],f(mem[i]),f(buyer[i]),pct(buyer[i],mem[i]),'<b>'+f(con[i],2)+'</b>',diff(con[i],cmp[i]),f(con[i]*10000/buyer[i]),f(born[i])]),'按会员归属门店统计','示例口径　会员按归属门店去重统计，人均消费按消费会员人数计算。6A、6B、6C 沿用原表分类。','1.28fr 1fr')
+}else{
+const charge=arr('charge',1e4),pick=arr('pick',1e4),base=arr('base',1e4),gain=arr('gain',1e4),used=arr('used',1e4),B=sum(base),G=availableSum(gain),U=availableSum(used)
+page(3,[['储值充值金额',f(availableSum(charge),2),'万元','充值减提货',(availableSum(charge)>=availableSum(pick)?'+':'')+f(availableSum(charge)-availableSum(pick),2)+' 万元','wallet'],['提货金额',f(availableSum(pick),1),'万元','占当月充值',pct(availableSum(pick),availableSum(charge)),'bag'],['期初积分',f(B,2),'万分','本月新增','+'+f(G,2)+' 万分','pie'],['本月使用积分',f(U,2),'万分','积分使用率',pct(U,B+G),'bill'],['期末积分',f(B+G-U,2),'万分','较期初',diff(B+G-U,B),'rise']],
+chart('单店储值与提货'+(visible.length>7?'（销售前 7 家）':'')+' <small>万元</small>',leg([['充值金额',T],['提货金额',A]]),bars(charge,pick))+chart('积分使用情况','<small>单位为万分</small>',wrap(circle([U,B+G-U],pct(U,B+G),'积分使用率',[T,'#dfe9f3']),table(['积分项目','积分数量'],[['期初积分',f(B,2)],['本月新增','+'+f(G,2)],['本月使用','−'+f(U,2)],['<b>期末积分</b>','<b>'+f(B+G-U,2)+'</b>']]))),
+['店铺名称','品牌','充值 / 万元','提货 / 万元','充值减提货 / 万元','期初积分','新增积分','使用积分','使用率','期末积分'],shops.map((v,i)=>[v,brands[i],f(charge[i],2),f(pick[i],2),'<b class="'+(charge[i]>=pick[i]?'up':'down')+'">'+(charge[i]>pick[i]?'+':'')+f(charge[i]-pick[i],2)+'</b>',f(base[i],2),f(gain[i],2),f(used[i],2),pct(used[i],base[i]+gain[i]),'<b>'+f(base[i]+gain[i]-used[i],2)+'</b>']),'积分单位为万分','示例口径　积分使用量取兑券、兑换、下单使用三类扣减。缺少期初余额，未计算期末余额和使用率。消费记录的本金与 CS 卡主维护口径不同，两者均未认定为提货金额。')
+}}
+
+
+const encoder=new TextEncoder(),decoder=new TextDecoder(),bytes=s=>encoder.encode(s)
+function crc(buf){let n=-1;for(let byte of buf){n^=byte;for(let i=0;i<8;i++)n=n&1?0xedb88320^(n>>>1):n>>>1}return (n^-1)>>>0}
+function zip(files){
+ let pieces=[],central=[],offset=0,cl=0,word=n=>[n&255,(n>>>8)&255],long=n=>[...word(n),...word(n>>>16)]
+ for(let [name,str] of Object.entries(files)){
+ let k=bytes(name),b=bytes(str),head=[20,0,0,0,0,0,0,0,33,0,...long(crc(b)),...long(b.length),...long(b.length),...word(k.length),0,0]
+ let h=new Uint8Array([80,75,3,4,...head,...k]),ch=new Uint8Array([80,75,1,2,20,0,...head,...Array(10).fill(0),...long(offset),...k])
+ pieces.push(h,b);central.push(ch);offset+=h.length+b.length;cl+=ch.length
+ }
+ let count=word(central.length)
+ return new Blob([...pieces,...central,new Uint8Array([80,75,5,6,0,0,0,0,...count,...count,...long(cl),...long(offset),0,0])],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'})
+}
+function letter(n){let s='';for(++n;n;n=Math.floor((n-1)/26))s=String.fromCharCode(65+(n-1)%26)+s;return s}
+function xlsx(book,filename){
+ let files={},w='http://schemas.openxmlformats.org/spreadsheetml/2006/main',r='http://schemas.openxmlformats.org/officeDocument/2006/relationships',ct='application/vnd.openxmlformats-officedocument.spreadsheetml.',rel='http://schemas.openxmlformats.org/package/2006/relationships',ref='',rs='',types=''
+ files['_rels/.rels']='<Relationships xmlns="'+rel+'"><Relationship Id="rId1" Type="'+r+'/officeDocument" Target="xl/workbook.xml"/></Relationships>'
+ Object.entries(book).forEach(([name,rows],i)=>{
+ let id=i+1,f='worksheets/sheet'+id+'.xml'
+ ref+='<sheet name="'+esc(name)+'" sheetId="'+id+'" r:id="rId'+id+'"/>'
+ rs+='<Relationship Id="rId'+id+'" Type="'+r+'/worksheet" Target="'+f+'"/>'
+ types+='<Override PartName="/xl/'+f+'" ContentType="'+ct+'worksheet+xml"/>'
+ let rowsXML=rows.map((row,j)=>'<row r="'+(j+1)+'">'+row.map((v,k)=>'<c r="'+letter(k)+(j+1)+'" '+(typeof v==='number'?'t="n"><v>'+v+'</v>':'t="inlineStr"><is><t xml:space="preserve">'+esc(v)+'</t></is>')+'</c>').join('')+'</row>').join('')
+ let cols=rows[0].map((x,k)=>'<col min="'+(k+1)+'" max="'+(k+1)+'" width="'+name==='填报说明'?(k===0?32:103):name==='消费会员积分'&&k<3?29:Math.max(17,x.length*2+5)+'" customWidth="1"/>').join('')
+ files['xl/'+f]='<worksheet xmlns="'+w+'"><sheetViews><sheetView workbookViewId="0"><pane xSplit="2" ySplit="1" topLeftCell="C2" activePane="bottomRight" state="frozen"/></sheetView></sheetViews><cols>'+cols+'</cols><sheetData>'+rowsXML+'</sheetData><autoFilter ref="A1:'+letter(rows[0].length-1)+rows.length+'"/></worksheet>'
+ })
+ files['xl/workbook.xml']='<workbook xmlns="'+w+'" xmlns:r="'+r+'"><sheets>'+ref+'</sheets></workbook>'
+ files['xl/_rels/workbook.xml.rels']='<Relationships xmlns="'+rel+'">'+rs+'</Relationships>'
+ files['[Content_Types].xml']='<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="'+ct+'sheet.main+xml"/>'+types+'</Types>'
+ let a=document.createElement('a');a.href=URL.createObjectURL(zip(files));a.download=filename+'.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000)
+}
+function exactExport(v,i,o){
+ if(!actual()||!o)return v
+ if(n===3&&i===9&&o._cards&&present(o.base))return (o.base+o.gain-o.cuts)/1e4
+ if(n===3&&i===3&&columns[3].includes('本金'))return div(o.capital,1e4)
+ if(n===3&&i===4&&columns[3].includes('本金'))return (o.charge-o.capital)/1e4
+ if(n===2&&i===7)return o.mallMoney/o.mallMem
+ let src=[[,,,,'targets','sales',,'prior',,'price','pieces','big','multi'],[,,null,null,'newc','added'],[,,,,,'contrib'],[,,'charge','pick',,'base','gain','used']][n]
+ if(!src)return v
+ let k=src[i],x=o[k]
+ if(n===1&&i===3)x=availableSum([o.ol0,o.ol1])
+ if(!present(x))return v
+ return (n===0&&[4,5,7].includes(i)||n===1&&i===3||n===2&&i===5||n===3&&[2,3,5,6,7].includes(i))?x/1e4:x
+}
+function exportRows(){
+ if(!sheet.length)return toast('没有可导出的明细')
+ let book={},strCols=active().mapping||n===0?4:2,src=actual()?'东北区域':'本地数据'
+ book[names[n]]=[['统计月份','顾客类型',...columns],...sheet.map(row=>[filters.month,filters.customer||'全部',...row.map((v,i)=>i<strCols||v==='—'||v.includes('%')?v:exactExport(Number(v.replaceAll(',','').replace('−','-')),i,visible.find(r=>r.shop===row[0])))])]
+ book['统计说明']=[['筛选项','内容'],['数据来源',active().title],...refs().map(r=>['引用工作表',(sourceById(r.id)?.name||'')+' / '+(sourceById(r.id)?.tables?.[r.i]?.title||'')]),...dims.map((k,i)=>[dLabels[i],filters[k]||'全部']),['门店搜索',keyword||'全部'],['统计口径',note],...(actual()?[['统计日期','2026-12-01 至 2026-12-20']]:[])]
+ xlsx(book,src+'_'+names[n]+'_'+filters.month)
+}
+function check(ok,msg){if(!ok)throw Error(msg)}
+async function readXlsx(file){
+ check(file.size<16*1024*1024,'请使用小于 16 MB 的工作簿。')
+ const bytes=new Uint8Array(await file.arrayBuffer()),v=new DataView(bytes.buffer),u=i=>v.getUint16(i,true),l=i=>v.getUint32(i,true)
+ let i=bytes.length-22
+ while(i>=0&&l(i)!==0x06054b50)i--
+ check(i>=0,'无法打开此工作簿，请使用未加密的 .xlsx 文件。')
+ const entries=new Map(),num=u(i+10);let pos=l(i+16),total=0
+ for(let j=0;j<num;j++){
+ check(l(pos)===0x02014b50,'文件目录损坏。')
+ let len=u(pos+28),key=decoder.decode(bytes.slice(pos+46,pos+46+len))
+ entries.set(key,[l(pos+42),u(pos+10),l(pos+20),l(pos+24)])
+ pos+=46+len+u(pos+30)+u(pos+32)
+ }
+ const xml=async key=>{
+ check(entries.has(key),'无法读取工作表，请检查文件格式。')
+ let [p,method,zsize,len]=entries.get(key)
+ total+=len;check(total<36*1024*1024&&[0,8].includes(method),'工作簿过大或压缩格式不支持。')
+ let start=p+30+u(p+26)+u(p+28),part=bytes.slice(start,start+zsize)
+ if(method===8){
+ let stream=new Blob([part]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader(),chunks=[],size=0
+ while(true){let {done,value}=await stream.read();if(done)break;size+=value.length;check(size<=len,'无效的压缩数据。');chunks.push(value)}
+ part=new Uint8Array(await new Blob(chunks).arrayBuffer())}
+ let text=decoder.decode(part);check(!/<!DOCTYPE/i.test(text),'不支持此 XML 类型。')
+ let doc=new DOMParser().parseFromString(text,'application/xml');check(!doc.querySelector('parsererror'),'请检查工作表 XML。');return doc}
+ const nodes=(root,name)=>Array.from(root.getElementsByTagNameNS('*',name)),strings=entries.has('xl/sharedStrings.xml')?nodes(await xml('xl/sharedStrings.xml'),'si').map(e=>e.textContent):[]
+ let refs=nodes(await xml('xl/_rels/workbook.xml.rels'),'Relationship'),sheets=nodes(await xml('xl/workbook.xml'),'sheet'),result=[]
+ for(let sh of sheets){
+ let id=sh.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships','id')||sh.getAttribute('r:id')
+ let path=refs.find(el=>el.getAttribute('Id')===id)?.getAttribute('Target')
+ if(!path||!path.includes('worksheets/'))continue
+ let doc=await xml(path.startsWith('/')?path.slice(1):'xl/'+path),rows=[]
+ for(let row of nodes(doc,'row')){
+ let cells=[]
+ for(let cell of nodes(row,'c')){
+ let v=nodes(cell,'v')[0]?.textContent||'',t=cell.getAttribute('t'),idx=0
+ for(let c of (cell.getAttribute('r')||'').replace(/\d/g,''))idx=idx*26+c.charCodeAt(0)-64
+ check(idx>0&&idx<=16384,'单元格位置异常。')
+ cells[idx-1]=String(t==='inlineStr'?nodes(cell,'is')[0]?.textContent||'':t==='s'?strings[+v]||'':v).trim()
+ }
+ if(cells.some(v=>v)){cells.rowNumber=+row.getAttribute('r')||rows.length+1;rows.push(cells)}
+ }
+ result.push([sh.getAttribute('name'),rows])
+ }
+ return result
+}
+function validate(r,where){
+ if(r._report){if(r._cards&&[r.base,r.gain,r.used,r.cuts].some(present))check([r.base,r.gain,r.used,r.cuts].every(x=>Number.isSafeInteger(x)&&x>=0)&&r.base+r.gain>=r.cuts,where+'，请按分填写完整、非负且平衡的积分数据。');for(let [a,b] of [['added','newc'],['d0','t0'],['d1','t1'],['d2','t2'],['mallPaid','mallMem'],['born','mallMem'],['used','cuts']])if(present(r[a])&&present(r[b]))check(r[a]<=r[b],where+'，已完成数超出总数');return}
+ let ok=(a,b,name)=>check(a<=b+0.0001,where+'，'+name+'不合理。')
+ ok(r.added,r.newc,'企微添加人数');ok(r.used,r.base+r.gain,'积分使用量')
+ tasknames.forEach((x,i)=>ok(r['d'+i],r['t'+i],x+'执行人次'))
+ ok(r.big,r.orders,'大单笔数');ok(r.multi,r.orders,'连单笔数')
+ let count=(k,j,ls)=>sum(ls.map((_,i)=>{ok(r[k+i+1],r[k+i+0],'消费人数');return r[k+i+j]}))
+ for(let j=0;j<4;j++)check(Math.abs(count('c',j,levels)-count('p',j,periods))<.01,where+'，会员卡级和消费时长的分组合计不一致。')
+ ok(r.born,count('c',0,levels),'生日顾客人数')
+}
+// Local prototype state. Account roles provide UI controls only.
+const themes=[
+['松石青','#008678','#006961','#00998b','#e7f6f2','#10273d','#65ead4'],
+['海湾蓝','#2465b8','#174c9b','#3685e0','#e5f0ff','#112c53','#8ec7ff'],
+['鸢尾紫','#7650bd','#553098','#9264df','#f1ebff','#272041','#c7b1ff'],
+['深夜模式','#7ddace','#115761','#118784','#1b414b','#0b1525','#60dbc6']]
+Object.assign(icons,{db:'M4 5a8 3 0 1 0 16 0 8 3 0 1 0-16 0M4 5v14a8 3 0 0 0 16 0V5M4 12a8 3 0 0 0 16 0',paint:'M12 3a9 9 0 0 0 0 18h1a2 2 0 0 0 1-3q-2-3 2-3h2q4 0 3-5a9 9 0 0 0-9-7M7 11h.6M10 7h.6M15 7h.6M17 11h.6',gear:'M10 2h4l.7 2.6 2.2 1.2 2.6-.6 2 3.5-1.9 2v2.6l1.9 2-2 3.5-2.6-.6-2.2 1.2L14 22h-4l-.7-2.6-2.2-1.2-2.6.6-2-3.5 1.9-2v-2.6l-1.9-2 2-3.5 2.6.6 2.2-1.2zM15.4 12a3.4 3.4 0 1 1-6.8 0 3.4 3.4 0 0 1 6.8 0'})
+const dbKey='retail-prototype-24:'+location.pathname,sid=dbKey+':user'
+const initial=()=>({users:[{id:1,name:'管理员',login:'admin',role:0,enabled:true}],versions:[],active:0,rev:0})
+let db,uid=1,canSave=true,previewId=0,tab=0,q='',partMonth='',pg=0
+try{db=JSON.parse(localStorage.getItem(dbKey))||initial();uid=db.users[0].hash?Number(sessionStorage.getItem(sid)):1}catch{db=initial();canSave=false}
+const current=()=>db.users.find(u=>u.id===uid&&u.enabled),canEdit=()=>current()?.role<2,admin=()=>current()?.role===0,roleName=['管理员','数据编辑','仅查看']
+const versions=()=>[...db.versions,{id:0,title:'东北区域实报',rows:demo,by:'系统',when:'2026.12.01–12.20',source:'东北区域 · 原始报表汇总'}],version=id=>versions().find(v=>v.id===id)||versions().at(-1),active=()=>version(db.active)
+data=active().rows;previewId=db.active
+function save(props){
+ const next={...db,...props,rev:db.rev+1}
+ if(canSave)try{
+   if((JSON.parse(localStorage.getItem(dbKey))?.rev||0)!==db.rev){alert('其他页面已更新数据，请刷新本页后重试。');return false}
+   localStorage.setItem(dbKey,JSON.stringify(next))
+ }catch{alert('浏览器未能保存更改。请检查本地存储空间或删除不需要的历史版本。原数据保持不变。');return false}
+ else if(!confirm('浏览器禁止本地存储。本次变更只在当前页面有效，继续吗？'))return false
+ db=next;return true
+}
+window.addEventListener('storage',e=>{if(e.key===dbKey){location.reload()}})
+function setUser(id){draft=[];libTab=0;uid=id;try{sessionStorage.setItem(sid,String(uid))}catch{};closeModal();n=current()?.home||0;previewId=db.active;tab=0;q='';reset()}
+function skin(){
+ let u=current(),idx=u?.theme||0,t=themes[idx],d=idx===3
+ let palette=d?['#111b2b','#e3ecfa','#b0c2d9','#1b293e','#30415a','#22334b']:['#f2f5f8','#18364a','#597087','#fff','#dde6ee','#f3f7fa']
+ ;['accent','deep','bright','tint','nav','glow','bg','ink','muted','panel','line','soft'].forEach((k,i)=>document.body.style.setProperty('--'+k,[...t.slice(1),...palette][i]))
+ document.body.className=(d?'themeDark ':'')+(u?.compact?'compact':'')
+ T=d?t[6]:t[3];colors[0]=T;colors[1]=idx===1?'#25af99':A
+}
+const act=(text,code,cls='action')=>'<button class="'+cls+'" onclick="'+esc(code)+'">'+text+'</button>'
+function toolsUI(){
+ let u=current(),a=active()
+ return '<div class="tools"><span class="demo '+(a.id?'live':'')+'" title="'+esc(a.title)+'">'+(a.id?'本地数据':'经营实报')+'</span><button class="ic" title="换肤" aria-label="换肤" onclick="skins()">'+icon('paint',20)+'<span>换肤</span></button><button class="ic" title="设置" aria-label="设置" onclick="settings()">'+icon('gear',20)+'<span>设置</span></button><button class="who" aria-label="账户管理" title="账户管理" onclick="accounts()"><b class="avatar">'+esc([...u.name][0])+'</b><span>'+esc(u.name)+'</span>'+icon('down',15)+'</button></div>'
+}
+function setPrefs(props){
+ if(save({users:db.users.map(u=>u.id===uid?{...u,...props}:u)})){render();return true}
+}
+function skins(){
+ dialog('换肤','<p>选择看板配色，偏好随当前账户保存。</p><div class="swatches">'+themes.map(([l,v,h,b,g,nav],i)=>'<button class="swatch '+((current().theme||0)===i?'chosen':'')+'" onclick="if(setPrefs({theme:'+i+'}))skins()"><i style="--hd:'+nav+';--sd:'+(i===3?'#17233b':g)+';--color:'+b+';--white:'+(i===3?'#344357':'#fff')+'"></i>'+c(l,(current().theme||0)===i?'✓':'')+'</button>').join('')+'</div><div class="dialogbuttons">'+act('完成','closeModal()','go')+'</div>')
+}
+function settings(){
+ let u=current()
+ dialog('系统设置','<h3>显示偏好</h3><button class="setrow" onclick="skins()">界面换肤<span>'+themes[u.theme||0][0]+'　›</span></button><label class="setrow">默认首页<select onchange="setPrefs({home:+this.value})">'+[...names,'数据管理'].map((v,i)=>'<option value="'+i+'" '+((u.home||0)===i?'selected':'')+'>'+v+'</option>').join('')+'</select></label><label class="setrow">紧凑表格<input type="checkbox" '+(u.compact?'checked':'')+' onchange="setPrefs({compact:this.checked})"></label><h3>管理与帮助</h3><button class="setrow" onclick="closeModal();navTo(4)">数据管理<span class="muted">'+esc(active().title.slice(0,20))+'　›</span></button><button class="setrow" onclick="accounts()">账户管理<span>'+roleName[u.role]+'　›</span></button><button class="setrow" onclick="info()">指标与数据说明<span>›</span></button><p>此原型将数据、偏好与账户保存在当前浏览器。移动 HTML 文件或清理浏览器数据可能导致记录不可用，请定期导出备份。</p><div class="dialogbuttons">'+act('恢复显示默认值','if(setPrefs({compact:false,home:0,theme:0}))settings()')+act('完成','closeModal()','go')+'</div>')
+}
+function field(label,name,value='',type='text',extra=''){
+ return '<label class="field"><span>'+esc(label)+'</span><input name="'+name+'" type="'+type+'" value="'+esc(value)+'" '+extra+'></label>'
+}
+function formButtons(back,label){return '<div id="error" role="alert" class="notice"></div><div class="dialogbuttons"><button type="button" class="action" onclick="'+back+'">取消</button><button type="submit" class="go">'+label+'</button></div>'}
+const err=msg=>{if($('#error'))$('#error').textContent=msg}
+function accounts(){
+ let u=current()
+ dialog('账户管理','<p>本地原型中的账户共用经营数据，显示偏好分别保存。请使用专用演示密码。</p>'+(!db.users[0].hash?'<div class="pairs">首次使用，请先设置管理员密码。'+act('设置密码','password(1)','go')+'</div>':'')+
+ c('<h3>'+(admin()?'本地账户':'我的账户')+'</h3>',admin()&&u.hash?act('新增账户','editUser(0)','go'):'')+
+ db.users.filter(v=>admin()||v.id===uid).map(v=>'<div class="userrow"><b class="avatar">'+esc([...v.name][0])+'</b><div><b>'+esc(v.name)+'</b>'+(u.id===v.id?' <span class="pill">当前</span>':'')+'<small>'+esc(v.login)+' · '+roleName[v.role]+(v.enabled?'':' · 已停用')+'</small></div><div class="cluster">'+act('编辑','editUser('+v.id+')','link')+(v.hash?act(v.id===uid?'修改密码':'重置密码','password('+v.id+')','link'):'')+(v.id!==uid?act(v.enabled?'停用':'启用','toggleUser('+v.id+')','link')+act('删除','deleteUser('+v.id+')','link danger'):'')+'</div></div>').join('')+
+ '<p>管理员可维护账户。数据编辑可导入和修改数据。仅查看账户可以浏览和导出。角色用于演示操作流程，离线文件不提供服务器级访问控制。</p><div class="dialogbuttons">'+(u.hash?act('退出登录','setUser(0)','action danger'):'')+act('完成','closeModal()','go')+'</div>')
+}
+function toggleUser(id){
+ if(!admin()||id===uid)return
+ if(save({users:db.users.map(v=>v.id===id?{...v,enabled:!v.enabled}:v)}))accounts()
+}
+function deleteUser(id){
+ if(!admin()||id===uid)return
+ let v=db.users.find(u=>u.id===id)
+ if(confirm('删除账户「'+v.name+'」及其偏好？共享经营数据将保留。')&&save({users:db.users.filter(u=>u.id!==id)}))accounts()
+}
+async function digest(pass,salt){
+ if(!crypto.subtle)throw Error('请使用新版 Chrome 或 Edge 在本地打开此文件。')
+ let key=await crypto.subtle.importKey('raw',bytes(pass),'PBKDF2',false,['deriveBits'])
+ let hash=await crypto.subtle.deriveBits({name:'PBKDF2',salt:bytes(salt),iterations:600000,hash:'SHA-256'},key,256)
+ return btoa(String.fromCharCode(...new Uint8Array(hash)))
+}
+function passFields(){return field('新密码（至少 8 位）','pass','','password','autocomplete="new-password" minlength="8" required')+field('确认新密码','again','','password','autocomplete="new-password" required')}
+async function nextPassword(fd){
+ let p=fd.get('pass');check(p.length>=8&&p.trim(),'请输入至少 8 位的密码。');check(p===fd.get('again'),'两次输入的密码不一致。')
+ let salt=crypto.randomUUID();return {salt,hash:await digest(p,salt)}
+}
+function editUser(id){
+ if(!admin()&&id!==uid)return
+ let v=db.users.find(u=>u.id===id)
+ dialog(v?'编辑账户':'新增账户','<form onsubmit="event.preventDefault();userSubmit(this,'+id+')"><div class="fields">'+field('显示名称','name',v?.name||'','text','maxlength="16" required')+field('登录名','login',v?.login||'','text','maxlength="30" required '+(id===uid?'readonly':''))+(id!==uid?'<label class="field"><span>角色</span><select name="role">'+roleName.map((z,i)=>'<option value="'+i+'" '+((v?.role??2)===i?'selected':'')+'>'+z+'</option>').join('')+'</select></label>':'')+(!v?passFields():'')+'</div>'+formButtons('accounts()','保存账户')+'</form>')
+}
+async function userSubmit(form,id){
+ if(!admin()&&id!==uid)return
+ let fd=new FormData(form),v=db.users.find(x=>x.id===id),name=fd.get('name').trim(),login=fd.get('login').trim(),role=uid===id?v.role:+fd.get('role')
+ if(!name||!login||/\s/.test(login))return err('请填写名称与登录名，登录名不能含空格。')
+ if(db.users.some(x=>x.id!==id&&x.login.toLowerCase()===login.toLowerCase()))return err('登录名已被使用。')
+ try{let user={...v,id:v?.id||Date.now(),name,login,role,enabled:v?.enabled??true,...(v?{}:await nextPassword(fd))}
+ if(form.isConnected&&save({users:v?db.users.map(z=>z.id===id?user:z):[...db.users,user]})){render();accounts()}}catch(e){err(e.message)}
+}
+function password(id){
+ let v=db.users.find(z=>z.id===id)
+ dialog(!v.hash?'设置密码':id===uid?'修改密码':'重置密码','<p>'+esc(v.name)+' · '+esc(v.login)+'</p><form onsubmit="event.preventDefault();passSubmit(this,'+id+')">'+(id===uid&&v.hash?field('当前密码','old','','password','required autocomplete="current-password"'):'')+'<div class="fields">'+passFields()+'</div>'+formButtons('accounts()','保存密码')+'</form>')
+}
+async function passSubmit(form,id){
+ if(!admin()&&uid!==id)return
+ let v=db.users.find(z=>z.id===id),fd=new FormData(form)
+ try{if(uid===id&&v.hash&&v.hash!==await digest(fd.get('old'),v.salt))return err('当前密码不正确。')
+ let pass=await nextPassword(fd)
+ if(form.isConnected&&save({users:db.users.map(z=>z.id===id?{...z,...pass}:z)})){try{sessionStorage.setItem(sid,String(uid))}catch{};accounts()}}catch(e){err(e.message)}
+}
+function loginPane(){
+ $('#root').innerHTML='<div class="box login"><h1>零售经营看板</h1><p class="muted">登录此浏览器中的本地账户</p><form onsubmit="event.preventDefault();signIn(this)">'+field('登录名','login','','text','autocomplete="username" required')+field('密码','password','','password','autocomplete="current-password" required')+'<div id="error" class="notice"></div><button class="go">登录</button></form></div>'
+}
+async function signIn(form){
+ let fd=new FormData(form),u=db.users.find(v=>v.enabled&&v.login.toLowerCase()===fd.get('login').trim().toLowerCase())
+ try{if(!u||u.hash!==await digest(fd.get('password'),u.salt))return err('登录名或密码有误，或该账户已停用。');setUser(u.id)}catch(e){err(e.message)}
+}
+
+
+let pending=null,importId=0,selected=new Set(),sourceTitle='',sourceFile='',strategy='full'
+const recordId=r=>JSON.stringify([r.month,r.shop,r.customer])
+const stats=rows=>[unique(rows,'month').length,unique(rows,'shop').length,rows.length,f(availableSum(rows.map(r=>r.sales))/10000,2)]
+function oldManager(){
+ let v=version(previewId),a=active(),rows=v.rows,values=stats(rows)
+ let header=c('<div><h1>版本记录</h1><p class="muted">选择历史组合可查看当时的汇总结果，确认切换后更新看板。</p></div>',act('导出当前汇总','backup(db.active)'))
+ let sidebar='<aside class="box"><div class="sourcehead"><h2>数据版本</h2><small>'+versions().length+' 份</small></div><div class="verlist">'+versions().map(x=>'<button class="version '+(x.id===v.id?'sel':'')+'" onclick="selectVersion('+x.id+')">'+c('<b class="name">'+esc(x.title)+'</b>',x.id===db.active?'<span class="pill">使用中</span>':'')+'<small>'+esc(x.when)+' · '+x.rows.length+' 组</small></button>').join('')+'</div><div class="rem">每次替换或手动修改都会保留原版本。数据仅保存在此浏览器，建议定期导出备份。</div></aside>'
+ let buttons='<div class="cluster">'+(v.id!==db.active?act('导出','backup('+v.id+')')+(canEdit()?act('使用此版本','switchVersion('+v.id+')','go'):''):act('查看看板','navTo(0)','go'))+(v.id&&canEdit()?act('重命名','renameVersion()')+(v.id!==db.active?act('删除','removeVersion()','link danger'):''):'')+'</div>'
+ let body='<div class="box"><div class="previewhead"><div style="min-width:0;max-width:100%"><h2><span class="name">'+esc(v.title)+'</span></h2><small class="name" style="margin-top:5px">'+esc(v.source)+' · '+esc(v.by)+'</small></div>'+buttons+'</div><div class="dataStats">'+['覆盖月份','门店数','数据组数','累计销售额 / 万元'].map((x,j)=>'<div><small>'+x+'</small><b>'+values[j]+'</b></div>').join('')+'</div><div class="tabs">'+names.map((x,i)=>act(x,'tab='+i+';render()','tab '+(i===tab?'active':''))).join('')+'<input class="search" type="search" placeholder="搜索门店或品牌" value="'+esc(q)+'" oninput="q=this.value;pg=0;previewRows()"><select class="forminput" style="width:auto;font-size:14px;padding:7px" aria-label="预览月份" onchange="partMonth=this.value;pg=0;previewRows()"><option value="">全部月份</option>'+unique(rows,'month').sort().reverse().map(m=>'<option '+(m===partMonth?'selected':'')+'>'+m+'</option>').join('')+'</select></div><div id="preview"></div></div>'
+ $('#root').insertAdjacentHTML('beforeend','<main class="manager">'+header+'<div class="workspace">'+sidebar+body+'</div></main>')
+ previewRows()
+}
+function selectVersion(id){previewId=id;q='';partMonth='';pg=0;render()}
+function storedFields(v,t){
+ let obj={...schema[t]}
+ if(v.rows[0]?._report&&t===2){obj.born='商城生日会员';for(let k in obj)if(k.startsWith('c'))obj[k]='商城'+obj[k].replace('消费人数','消费卡数').replace('人数','卡数')}
+ if(v.rows[0]?._report)for(let k of t===2?['mallMem','mallPaid','mallMoney','contrib','contribLY']:t===3?['capital','cuts']:[])obj[k]=allFields[k]
+ if(v.rows[0]?._report&&t===3&&!v.rows[0]._cards){delete obj.base;obj.gain='主维护新增积分';obj.used='主维护使用积分';obj.cuts='主维护全部扣减积分'}
+ return obj
+}
+function previewRows(){
+ let v=version(previewId),rows=v.rows,keys=Object.keys(storedFields(v,tab)),editable=v.id===db.active&&canEdit()&&!v.mapping,list=rows.map((r,i)=>[r,i]).filter(([r])=>(!partMonth||r.month===partMonth)&&[r.shop,r.brand,r.type,r.line].some(s=>s.toLowerCase().includes(q.trim().toLowerCase())))
+ let max=Math.max(1,Math.ceil(list.length/12));pg=Math.max(0,Math.min(max-1,pg))
+ let head=['月份','门店','顾客类型',...(editable?['操作']:[]),'品牌','管理条线','业态',...Object.values(storedFields(v,tab))]
+ let cells=list.slice(pg*12,pg*12+12).map(([r,i])=>[r.month,esc(r.shop),esc(r.customer),...(editable?[act('编辑','editRow('+i+')','link')]:[]),esc(r.brand),esc(r.line),esc(r.type),...keys.map(k=>f(r[k],r[k]%1?2:0))])
+ $('#preview').innerHTML='<div class="scroll">'+(list.length?table(head,cells):'<p class="muted">无匹配数据</p>')+'</div><div class="footbar"><small>'+list.length+' 组记录 · 横向滚动查看更多字段</small><div class="cluster"><button class="action" onclick="pg--;previewRows()" '+(pg?'':'disabled')+'>上一页</button><small>'+ (pg+1)+' / '+max+'</small><button class="action" onclick="pg++;previewRows()" '+(pg+1<max?'':'disabled')+'>下一页</button></div></div>'
+}
+function backup(id){
+ let v=version(id),book={}
+ schema.forEach((s,i)=>{let d={...common,...storedFields(v,i)};book[names[i]]=[Object.values(d),...v.rows.map(r=>Object.keys(d).map(k=>r[k]??''))]})
+ xlsx(book,v.title.replace(/[\\/:*?"<>|]/g,'-')+'_完整数据')
+}
+function removeVersion(){
+ if(!canEdit()||!previewId||previewId===db.active)return
+ if(confirm('确定删除历史版本「'+version(previewId).title+'」？此操作无法撤销。')&&save({versions:db.versions.filter(v=>v.id!==previewId)}))selectVersion(db.active)
+}
+function renameVersion(){
+ if(!canEdit()||!previewId)return
+ let value=prompt('修改数据版本名称',version(previewId).title)?.trim()
+ if(value&&save({versions:db.versions.map(v=>v.id===previewId?{...v,title:value.slice(0,40)}:v)}))render()
+}
+function switchVersion(id){
+ if(!canEdit())return
+ let v=version(id)
+ dialog('切换看板数据','<p>将从「'+esc(active().title)+'」切换至「'+esc(v.title)+'」，原版本仍然保留。</p>'+comparison(v.rows)+'<div class="dialogbuttons">'+act('取消','closeModal()')+act('确认切换','activate('+id+')','go')+'</div>')
+}
+function activate(id,records=null){
+ if(!canEdit())return
+ if(!save(records?{active:id,versions:records}:{active:id}))return
+ data=active().rows;previewId=id;partMonth=q='';pg=0;pending=null;closeModal();reset();toast('看板数据已切换至「'+active().title+'」')
+}
+function publishRows(title,rows,source){
+ let id=Date.now(),when=new Date().toLocaleString('sv-SE').slice(0,16)
+ let v={id,title:title.slice(0,40),rows,source,when,by:current().name,...(rows[0]._cards?{refs:refs()}:{})}
+ activate(id,[v,...db.versions])
+}
+function editRow(i){
+ if(!canEdit()||previewId!==db.active)return
+ let r=data[i]
+ dialog('编辑'+names[tab],'<p>'+esc([r.month,r.shop,r.customer].join(' · '))+'。保存后生成新版本，其他数据保持不变。</p><form onsubmit="event.preventDefault();saveRow(this,'+i+')"><div class="fields">'+Object.entries(storedFields(active(),tab)).map(([k,v])=>field(v,k,r[k]??'','number',r._report?'step="any"':'min="0" max="1000000000000" required step="'+(v.endsWith('(元)')?'any':'1')+'"')).join('')+'</div>'+formButtons('closeModal()','保存为新版本')+'</form>',true)
+}
+function saveRow(form,i){
+ if(!canEdit())return
+ let r={...data[i]},fd=new FormData(form)
+ for(let k of Object.keys(storedFields(active(),tab)))r[k]=r._report&&fd.get(k)===''?null:Number(fd.get(k))
+ if(r._report&&tab===0&&['sales','orders','units'].some(k=>(data[i][k]??null)!==r[k])){r.price=r.orders?r.sales/r.orders:null;r.pieces=r.orders?r.units/r.orders:null}
+ try{validate(r,'当前行');if(Object.keys(storedFields(active(),tab)).every(k=>(data[i][k]??null)===(r[k]??null)))return err('当前记录没有变化。')
+ publishRows('手动修改 · '+r.shop+' · '+r.month,data.map((a,j)=>j===i?r:a),'修改'+names[tab]+' · 原版本「'+active().title+'」')}catch(e){err(e.message)}
+}
+function comparison(rows){
+ let before=stats(data),after=stats(rows)
+ return '<div class="scroll">'+table(['数据范围','月份数','门店数','记录组数','销售额合计 / 万元'],[['当前',...before],['替换后',...after]])+'</div>'
+}
+
+const allFields={...common,closing:'期末积分',...Object.assign({},...schema),contrib:'品牌会员贡献(元)',contribLY:'同期品牌会员贡献(元)',capital:'本金消费(元)',cuts:'全部扣减积分',mallMem:'商城交易会员',mallPaid:'商城正额消费会员',mallMoney:'商城净额(元)'}
+const mkSample=()=>{
+ let pools=[
+ ['4203-新老顾客消费行为分析-区域 (1).xlsx',[['sheet1 · 东北区域',['sales','targets','prior','orders','units','big','multi']]]],
+ ['4204-新老顾客消费行为分析-门店 (17).xlsx',[['sheet1 · 消费门店',['sales','targets','prior','orders','units','big','multi']]]],
+ ['商品及会员自由查询 (42).xlsx',[['商品及会员自由查询',['ol0','ol1','q0','q1','mallMem','mallPaid','born','mallMoney',...Object.keys(schema[2]).filter(k=>k[0]==='c'&&k[2]!=='3')]]]],
+ ['新开发及消费-主维护店铺 (38).xlsx',[['新开发及消费-主维护店铺',['newc','added','contrib']]]],
+ ['新开发及消费-主维护店铺 (39).xlsx',[['新开发及消费-主维护店铺',['contribLY']]]],
+ ['朋友圈执行明细 (4).xlsx',[['Sheet0',['t0','d0']]]],
+ ['群发执行明细 (5).xlsx',[['Sheet0',['t1','d1']]]],
+ ['4302-每日会员回购统计-主维护门店 (19).xlsx',[['sheet1',['p00','p01','p02','p10','p11','p12','p20','p21','p22']]]],
+ ['充值数据仪表板-可分别单独导出 (16).xlsx',[['储值卡-充值-阶段充值数据-店铺',['charge']]]],
+ ['区域积分消化 (7).xlsx',[['区域每月积分新增1-区域每月积分新增1',['gain']],['区域每月消化-区域每月积分消化1',['used','cuts']]]],
+ ['充值消费记录查询 (71).xls',[['Sheet1',['capital']]]]]
+ return pools.map(([name,tables],i)=>({id:'report'+i,name,when:'2026 年 12 月',by:'系统',sample:true,tables:tables.map(([title,keys])=>{
+ let list=[...Object.keys(common),...keys],map=Object.fromEntries(list.map((k,j)=>[k,j]))
+ return {title,rows:[list.map(k=>allFields[k]),...(i===0?[{month:'2026-12',shop:'东北区域',sales:16341995.3,targets:28870000,prior:15449361.863,orders:4526,units:9959,big:880,multi:1881}]:demo.filter(r=>keys.some(k=>present(r[k])))).map(r=>list.map(k=>r[k]))],map}
+ })}))
+}
+let examples=mkSample(),sources=[],libTab=0,findText='',useFilter='',opened=new Set,loaded=false,storageError='',uploading=false,draft=[],rowPage=0,sourcePage=0
+const libDB=new Promise((ok,bad)=>{
+ let req=indexedDB.open(dbKey+'-originals',1)
+ req.onupgradeneeded=()=>req.result.createObjectStore('sheets',{keyPath:'id'})
+ req.onsuccess=()=>ok(req.result);req.onerror=()=>bad(req.error)
+})
+async function storage(method,key){
+ let c=await libDB
+ return new Promise((ok,bad)=>{let tr=c.transaction('sheets',method==='getAll'?'readonly':'readwrite'),req=tr.objectStore('sheets')[method](key)
+ tr.oncomplete=()=>ok(req.result);tr.onabort=()=>bad(tr.error);tr.onerror=()=>bad(tr.error)})
+}
+async function refreshFiles(){
+ try{sources=(await storage('getAll')).sort((a,b)=>b.time-a.time);storageError=''}
+ catch(e){storageError='此浏览器无法打开本地文件库。请允许站点存储并用新版 Chrome 或 Edge 打开。'}
+ loaded=true;if(n===4&&current())render()
+}
+const sourceById=id=>[...sources,...examples].find(x=>x.id===id)
+const sampleRefs=examples.flatMap(x=>x.tables.map((s,i)=>({id:x.id,i,map:s.map,header:0,count:s.rows.length-1,filter:-1,op:'eq',value:''})))
+const refs=(v=active())=>v.id?(v.refs||[]):sampleRefs
+const refsFor=(id,i)=>refs().filter(z=>z.id===id&&(i===undefined||i===z.i))
+const topicList=ref=>ref.map.contrib!=null?['线上销售','会员结构']:ref.map.contribLY!=null?['会员结构']:ref.map.capital!=null?['会员资产']:ref.dimension?['门店资料']:names.filter((s,j)=>Object.keys(schema[j]).some(k=>k in ref.map))
+const allTopics=list=>[...new Set(list.flatMap(topicList))]
+const labelSize=v=>v>=1048576?f(v/1048576,1)+' MB':Math.max(1,Math.ceil(v/1024))+' KB'
+const guessHeader=rows=>{let best=0,score=0;rows.slice(0,15).forEach((r,j)=>{let non=r.filter(v=>v!==''&&v!=null),s=non.filter(v=>isNaN(Number(v))).length+.6*non.length;if(s>score){best=j;score=s}});return best}
+function headers(r){let s=sourceById(r.id).tables[r.i],row=s.rows[r.header]||[];return Array.from({length:row.length},(_,i)=>String(row[i]||'列 '+letter(i)))}
+async function addFiles(input){
+ if(!canEdit()||uploading)return
+ let list=Array.from(input.files);if(!list.length)return
+ uploading=true;let results=[];render()
+ for(let file of list){
+ let item={id:crypto.randomUUID(),name:file.name,by:current().name,time:Date.now(),when:new Date().toLocaleString('sv-SE').slice(0,16),file,size:file.size,tables:[]}
+ try{check(/\.xls[xm]$/i.test(file.name),'旧版 .xls 已保存，请另存为 .xlsx 后重新上传以解析工作表。')
+ item.tables=(await readXlsx(file)).map(([title,rows])=>({title,rows,header:guessHeader(rows)}))
+ check(item.tables.length,'未找到可读取的工作表。')
+ }catch(e){item.problem=e.message}
+ try{await storage('put',item);results.push([file.name,item.problem?'原件已保存，暂不能解析':'已保存 · '+item.tables.length+' 张表'])}
+ catch(e){results.push([file.name,'保存失败，请检查存储空间'])}
+ }
+ uploading=false;libTab=0;findText=useFilter='';await refreshFiles()
+ if(n===4)dialog('文件入库结果','<p>上传不会改动看板。可展开文件查看各工作表或前往「组合配置」选择所需数据。</p><div class="scroll">'+table(['原始文件','处理结果'],results.map(row=>row.map(esc)))+'</div><div class="dialogbuttons">'+act('查看文件库','closeModal()','go')+'</div>')
+}
+function original(id){
+ let s=sourceById(id)
+ if(s.sample)return xlsx(Object.fromEntries(s.tables.map(t=>[t.title,t.rows])),s.name.slice(0,-5))
+ let a=document.createElement('a');a.href=URL.createObjectURL(s.file);a.download=s.name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000)
+}
+async function removeFile(id){
+ if(!canEdit()||!sources.some(x=>x.id===id))return
+ let used=db.versions.filter(v=>refs(v).some(r=>r.id===id))
+ if(used.length||draft.some(r=>r.id===id))return dialog('文件仍被引用','<p>请先移除组合草稿中的引用，或切换看板并删除引用该文件的历史方案。原文件不会被删除。</p><p>'+esc(used.map(v=>v.title).join('、'))+'</p>')
+ if(confirm('删除本机文件库中的「'+sourceById(id).name+'」和已解析的工作表？不会删除电脑上的原件。')){try{await storage('delete',id);await refreshFiles()}catch{toast('删除失败，请重试')}}
+}
+function jumpLib(i){libTab=i;render()}
+function manager(){
+ if(libTab===3){oldManager();$('.manager').insertAdjacentHTML('afterbegin',libHeader());return}
+ let s=refs().filter(r=>!r.id.startsWith('demo')),u=new Set(s.map(r=>r.id)),t=new Set(s.map(r=>r.id+':'+r.i)),total=sources.reduce((a,x)=>a+x.tables.length,0)
+ let intro='<div class="between"><div><h1>数据管理</h1><p class="muted">保存原始 Excel，按工作表追踪看板用数。上传文件不会覆盖当前看板。</p></div><div class="cluster">'+(canEdit()?act('组合数据','jumpLib(2)')+'<button class="go" onclick="$(\'#upload\').click()" '+(uploading||storageError?'disabled':'')+'>'+icon('db',17)+(uploading?'正在入库…':'上传 Excel')+'</button><input hidden id="upload" type="file" accept=".xlsx,.xlsm,.xls" multiple onchange="addFiles(this)">':'<span class="pill">仅查看</span>')+'</div></div>'
+ let tiles=[['已上传文件',sources.length,'份','仅统计用户上传的原件','db'],['已解析工作表',total,'张','可单独预览和选择','grid'],['正在使用的文件',u.size,'份',db.active?'当前方案引用':'内置实报来源','pie'],['正在使用的工作表',t.size,'张',active().title,'list']]
+ $('#root').insertAdjacentHTML('beforeend','<main class="manager library">'+intro+'<div class="sourcetiles">'+tiles.map(([l,num,z,h,ic],i)=>'<button class="box sourcetile" onclick="jumpLib('+(i>1?1:0)+')">'+c('<span>'+l+'</span>',icon(ic,19))+'<b>'+num+'</b> '+z+'<small class="name">'+esc(h)+'</small></button>').join('')+'</div>'+libHeader()+'<div id="vault">'+(storageError?'<p class="notice">'+storageError+'</p>':'')+'</div></main>')
+ if(!loaded)return $('#vault').insertAdjacentHTML('beforeend','<p>正在打开文件库…</p>')
+ if(libTab===0)filePane();else if(libTab===1)usagePane();else combination()
+}
+function libHeader(){
+ let tabs=['原始文件库','当前使用情况',...(canEdit()?['组合配置']:[]),'版本记录']
+ return '<div class="libnav">'+tabs.map((x,i)=>{let j=x==='版本记录'?3:i;return act(x,'jumpLib('+j+')','libbutton '+(j===libTab?'now':''))}).join('')+'</div>'
+}
+function filePane(){
+ $('#vault').insertAdjacentHTML('beforeend','<div class="box"><div class="previewhead"><h2>原始文件</h2><div class="cluster"><input type="search" placeholder="搜索文件或工作表" aria-label="搜索原始文件" class="search" value="'+esc(findText)+'" oninput="findText=this.value;listFiles()"><select class="action" aria-label="使用状态" onchange="useFilter=this.value;listFiles()">'+['全部状态','使用中','未使用','未解析'].map((v,i)=>'<option value="'+(i||'')+'" '+(useFilter==i?'selected':'')+'>'+v+'</option>').join('')+'</select></div></div><div id="filesView"></div></div><p class="muted" style="margin:13px 0">原件和工作表保存在当前浏览器的本地文件库中。清理站点数据或更换文件路径可能使它们不可用，请保留原始文件。</p>')
+ listFiles()
+ if(!sources.length)usagePane(true)
+}
+function listFiles(){
+ let html='',q=findText.trim().toLowerCase()
+ for(let s of sources){
+ let used=refsFor(s.id),calc=new Set(used.map(x=>x.i)).size
+ if(![s.name,...s.tables.map(t=>t.title)].some(x=>x.toLowerCase().includes(q))||useFilter&&+useFilter!==(s.problem?3:used.length?1:2))continue
+ let id="'"+s.id+"'",open=opened.has(s.id)
+ html+='<div class="filegroup"><div class="fileline"><button class="filename" onclick="toggleBook('+esc(id)+')"><span class="excel">X</span><span class="name">'+esc(s.name)+'<small class="name">'+esc(s.when)+' · '+labelSize(s.size)+' · '+esc(s.by)+'</small></span></button><span>'+s.tables.length+' 张工作表</span><div><span class="pill '+(used.length?'':'quiet')+'">'+(s.problem?'未解析':calc?'使用中 '+calc+' / '+s.tables.length:'未使用')+'</span></div><div class="cluster">'+act(open?'收起':'展开','toggleBook('+id+')','link')+act('下载原件','original('+id+')','link')+(canEdit()?act('删除','removeFile('+id+')','link danger'):'')+'</div></div>'
+ if(open)html+=s.problem?'<p class="rem">'+esc(s.problem)+'</p>':s.tables.map((t,i)=>sheetLine(s,t,i)).join('')
+ html+='</div>'
+ }
+ $('#filesView').innerHTML=html||'<div class="blank">'+icon('db',35)+'<h3>'+(sources.length?'未找到匹配的文件':'还没有上传文件')+'</h3><p class="muted">'+(sources.length?'试试其他关键词或使用状态。':'Excel 标题、列名和工作表数量均可不同。可一次上传多个文件。')+'</p>'+(canEdit()&&!sources.length?act('选择本地文件',"$('#upload').click()"):'')+'</div>'
+}
+function toggleBook(id){if(opened.has(id))opened.delete(id);else opened.add(id);listFiles()}
+function sheetLine(s,t,i){
+ let uses=refsFor(s.id,i),args="'"+s.id+"',"+i
+ return '<div class="sheetline"><span class="name">'+esc(t.title)+'</span><small>'+t.rows.length+' 个非空行</small><span class="muted">'+(uses.length?esc(allTopics(uses).join('、')):'未使用')+'</span><div class="cluster">'+act('预览','rawPreview('+args+')','link')+(canEdit()&&t.rows.length>1?t.title==='消费会员积分'?act('核对积分','previewCards('+args+')','link'):act('加入组合','mapSheet('+args+')','link'):'')+'</div></div>'
+}
+function rawPreview(id,i,page=0){
+ let x=sourceById(id),s=x.tables[i],data=s.rows.slice(page*25,page*25+25),w=Math.min(128,Math.max(0,...data.map(r=>r.length)))
+ let used=refsFor(id,i),head=['行号',...(used.length?['使用情况']:[]),...Array.from({length:w},(_,i)=>letter(i))]
+ dialog('工作表预览','<p>'+esc(x.name)+'　/　'+esc(s.title)+' · '+s.rows.length+' 个非空行</p><div class="scroll raw">'+(data.length?table(head,data.map((r,j)=>[r.rowNumber||page*25+j+1,...(used.length?[rowUsage(used,r,page*25+j)]:[]),...Array.from({length:w},(_,i)=>esc(r[i]??''))])):'空工作表')+'</div><div class="footbar"><small>按原行号展示，每页 25 行，最多预览 128 列。</small><div class="cluster">'+(page?act('上一页',"rawPreview('"+id+"',"+i+","+(page-1)+")"):'')+((page+1)*25<s.rows.length?act('下一页',"rawPreview('"+id+"',"+i+","+(page+1)+")"):'')+(canEdit()&&!x.sample&&s.rows.length>1?act('加入组合',"mapSheet('"+id+"',"+i+")",'go'):'')+'</div></div>',true)
+}
+function rowUsage(rules,row,idx){
+ if(rules.some(r=>idx===r.header))return '<span class="pill quiet">表头</span>'
+ let hit=rules.some(r=>{
+ if(idx<=r.header)return false
+ let shop=String(row[r.map.shop]??'').trim()
+ if(!shop||/^(小计|总计|合计|汇总|Grand Total)$/i.test(shop))return false
+ if(r.filter>=0){let a=String(row[r.filter]??''),b=r.value.trim();if(!({eq:a===b,ne:a!==b,has:a.includes(b),gt:a!==''&&+a>+b,lt:a!==''&&+a<+b}[r.op]))return false}
+ if(r.dimension)return data.some(d=>d.shop===shop)
+ return [...fields,'contrib','contribLY','capital'].some(k=>k in r.map&&!['','-','—'].includes(String(row[r.map[k]]??'').trim()))
+ })
+ return hit?'<span class="pill">已采用</span>':'<span class="muted">未采用</span>'
+}
+function refInfo(r,j,edit=false){
+ let src=sourceById(r.id),t=src?.tables[r.i];if(!t)return '<p class="notice">原始工作表不可用</p>'
+ let h=headers(r),list=Object.keys(r.map),targets=list.filter(k=>!['shop','month','customer'].includes(k))
+ let tag=allTopics([r]).map(x=>'<span class="pill">'+x+'</span>').join(' ')
+ let cond=r.cardSource?'按会员筛选东北正额消费，逐卡汇总':r.filter>=0?esc(h[r.filter])+' '+({eq:'等于',has:'包含',ne:'不等于',gt:'大于',lt:'小于'})[r.op]+' '+esc(r.value):'全部有效行'
+ return '<div class="refl"><div><b>'+esc(src.name)+'</b><small class="name">'+esc(t.title)+' · 表头第 '+(t.rows[r.header]?.rowNumber||r.header+1)+' 行</small></div><div>'+tag+'<small class="name">'+(r.dimension?'按门店匹配':(r.count??'待预览')+' 行')+' · '+cond+'</small></div><div class="refdetails"><details><summary>'+esc(targets.slice(0,3).map(k=>allFields[k]).join('、'))+(targets.length>3?' 等 '+targets.length+' 项':'')+'</summary>'+list.map(k=>'<small>'+esc(h[r.map[k]])+' → '+esc(allFields[k])+'</small>').join('')+(r.fixed&&r.map.month==null?'<small>固定月份 · '+esc(r.fixed)+'</small>':'')+(r.factor===10000?'<small>金额由万元换算为元</small>':'')+'</details></div><div class="cluster">'+act('预览',"rawPreview('"+r.id+"',"+r.i+")",'link')+(edit?act('配置',"mapSheet('"+r.id+"',"+r.i+","+j+")",'link')+act('移除','draft.splice('+j+',1);render()','link danger'):'')+'</div></div>'
+}
+function usagePane(short=false){
+ let v=active(),list=refs(v)
+ $('#vault').insertAdjacentHTML('beforeend','<div class="box usebox"><div class="previewhead"><h2>当前看板用数 <span class="pill">'+esc(v.title)+'</span></h2><div class="cluster">'+(short?act('查看全部来源','jumpLib(1)'):act('查看看板','navTo(0)'))+(!short&&canEdit()&&v.refs?.length&&!v.rows[0]?._cards?act('复制到组合配置','copyRefs()'):'')+'</div></div><p class="rem">'+(v.id?(list.length?'展开指标可查看来源列和字段对应关系。数据按保存时的工作表快照展示。':'此版本来自旧版快照，没有可追溯的原始工作表。'):'东北区域 · 2026 年 12 月 1—20 日。按原报表列示数据来源，预览为提取后的汇总，不含个人信息和原始文件。')+'</p>'+list.slice(0,short?2:undefined).map((r,i)=>refInfo(r,i)).join('')+'</div>')
+}
+function copyRefs(){if(!draft.length||confirm('用当前方案替换未保存的组合草稿？')){draft=structuredClone(refs());jumpLib(2)}}
+
+let editing=null,recipe=null
+function combination(){
+ let opts=sources.flatMap(s=>s.tables.map((t,i)=>t.rows.length>1?'<option value="'+s.id+'|'+i+'">'+esc(s.name+' / '+t.title)+'</option>':'')).join('')
+ $('#vault').innerHTML='<div class="box"><div class="previewhead"><h2>组合数据</h2><div class="cluster">'+act('返回文件库','jumpLib(0)')+(draft.length?act('预览组合结果','previewPlan()','go'):'')+'</div></div><p class="rem">从一个或多个工作簿选择表。每张业务表先按月份、门店汇总，再匹配其他表。若需区分顾客类型，所有业务表应一起映射该列。门店资料表可单独补充品牌、管理条线和业态。</p><div class="cluster addpick"><select id="sheetPick" class="forminput">'+(opts||'<option>请先上传含数据的工作簿</option>')+'</select>'+(opts?act('添加工作表','let [id,i]=$("#sheetPick").value.split("|");mapSheet(id,+i)','go'):'')+'</div>'+draft.map((r,i)=>refInfo(r,i,true)).join('')+(draft.length?'<div class="rem">当前为未应用草稿，刷新后清空。'+act('清空草稿','if(confirm("清空组合草稿？")){draft=[];render()}','link')+'</div>':'<div class="blank">还没有选择工作表。可以先加入销售明细，再加入目标或门店资料。</div>')+'</div>'
+}
+function mapSheet(id,i,j=-1){
+ if(!canEdit())return
+ let src=sourceById(id),t=src.tables[i]
+ editing=j>=0?structuredClone(draft[j]):{id,i,header:Math.min(t.rows.length-2,t.header||0),map:{},filter:-1,value:'',op:'eq',dimension:false,factor:1}
+ editing.j=j
+ if(j<0)guessMap()
+ mapping()
+}
+function guessMap(){
+ let r=editing,h=headers(r),norm=s=>s.trim().replace(/[\s（）()_]/g,'').replace(/万元|元$/,'')
+ r.map={};r.filter=-1;r.value=''
+ let aliases={month:['时间','日期','年月','统计时间','统计月份','业务日期','销售日期','交易日期'],shop:['门店','店铺','门店名称','店名','门店编码','门店编号','店号'],brand:['品牌名称'],line:['条线'],customer:['新老顾客','新老客'],sales:['实销','销售金额','实收金额','达成','业绩','销售','金额'],targets:['目标金额','预算','目标销售额','销售目标','目标额'],prior:['上年同期','同期销售额','去年同期'],orders:['单数','成交笔数','销售单数'],units:['件数','数量']}
+ for(let [k,v] of Object.entries(allFields)){
+ let i=h.findIndex(x=>norm(x)===norm(v));if(i<0)i=h.findIndex(x=>aliases[k]?.includes(norm(x)))
+ if(i>=0)r.map[k]=i
+ }
+ r.factor=h.some((x,i)=>x.includes('万元')&&Object.entries(r.map).some(([k,c])=>c===i&&allFields[k].includes('(元)')))?10000:1
+}
+function choice(label,opts,val,code){
+ return '<label class="field"><span>'+esc(label)+'</span><select onchange="'+esc(code)+'">'+opts.map(([k,t])=>'<option value="'+esc(k)+'" '+(String(k)===String(val)?'selected':'')+'>'+esc(t)+'</option>').join('')+'</select></label>'
+}
+function mapping(){
+ let r=editing,s=sourceById(r.id),t=s.tables[r.i],h=headers(r)
+ let col=[[-1,'不使用'],...h.map((v,i)=>[i,letter(i)+' · '+v])]
+ let pick=k=>choice(allFields[k],col,r.map[k]??-1,"setCol('"+k+"',this.value)")
+ let dim=r.dimension?['shop','line','brand','type']:Object.keys(common)
+ let opts=t.rows.slice(0,Math.min(t.rows.length-1,500)).map((row,j)=>[j,'第 '+(row.rowNumber||j+1)+' 行 · '+row.filter(Boolean).slice(0,3).join(' / ').slice(0,50)])
+ let filter=choice('筛选列',col,r.filter,'editing.filter=+this.value')+choice('筛选方式',[['eq','等于'],['ne','不等于'],['has','包含'],['gt','大于'],['lt','小于']],r.op,'editing.op=this.value')+field('筛选值','match',r.value,'text','oninput="editing.value=this.value"')
+ dialog('配置工作表','<p>'+esc(s.name+' / '+t.title)+'</p><div class="fields">'+choice('表头所在行',opts,r.header,'editing.header=+this.value;guessMap();mapping()')+choice('工作表用途',[[0,'业务数据 · 按月汇总'],[1,'门店资料 · 按店铺补充属性']],+r.dimension,'editing.dimension=!!+this.value;mapping()')+'</div><h3>关联字段</h3><p>各表请选择同一门店标识，可用名称或编码。'+(r.dimension?'资料表每个门店应对应唯一的属性值。':'月份列可使用日期。未映射月份时，请填写固定月份。')+'</p><div class="fields mapfields">'+dim.map(pick).join('')+(!r.dimension?field('固定月份（无日期列时）','fixed',r.fixed||'','month','oninput="editing.fixed=this.value"'):'')+'</div><div class="fields mapfields">'+filter+'</div>'+(!r.dimension?'<h3>指标来源</h3><p>只选本表提供的指标。表内同店同月的多行将求和，请先排除合计行和重复记录。可从不同文件拼接同一指标的不同月份或门店。</p>'+choice('本表金额单位',[[1,'元'],[10000,'万元']],r.factor,'editing.factor=+this.value')+schema.map((obj,i)=>'<details class="groupMap" '+(Object.keys(obj).some(k=>k in r.map)?'open':'')+'><summary>'+names[i]+'</summary><div class="fields mapfields">'+Object.keys(obj).map(pick).join('')+'</div></details>').join(''):'')+'<div id="error" class="notice"></div><div class="dialogbuttons">'+act('取消','closeModal()')+act('加入组合草稿','saveMapping()','go')+'</div>',true)
+}
+function setCol(key,v){if(+v===-1)delete editing.map[key];else editing.map[key]=+v}
+function saveMapping(){
+ let r=structuredClone(editing)
+ if(r.dimension)for(let k of Object.keys(r.map))if(!['shop','brand','type','line'].includes(k))delete r.map[k]
+ if(!('shop' in r.map))return err('请选择店铺名称或门店编码列。')
+ if(!r.dimension&&!('month' in r.map)&&!r.fixed)return err('请选择月份列或填写固定月份。')
+ if(r.dimension?Object.keys(r.map).length<2:!fields.some(k=>k in r.map))return err('请至少选择一个需要使用的属性或指标。')
+ if(r.filter>=0&&!r.value.trim())return err('请填写筛选值。')
+ let j=r.j;delete r.j;delete r.count
+ if(j<0)draft.push(r);else draft[j]=r
+ closeModal();jumpLib(2)
+}
+function monthOf(v){
+ let t=String(v).trim()
+ if(/^\d{5}(\.\d+)?$/.test(t))return new Date((Math.floor(+t)-25569)*86400000).toISOString().slice(0,7)
+ if(/^\d{8}$/.test(t))t=t.slice(0,6)
+ let m=t.match(/^(\d{4})[-/.年]?(\d{1,2})(?:[月./\sT-]|$)/)
+ check(m&&+m[2]>0&&+m[2]<=12,'无法识别月份「'+t+'」。')
+ return m[1]+'-'+m[2].padStart(2,'0')
+}
+function combine(plan){
+ let keys=new Map,meta=new Map,owners=new Map,seenCells=new Map,provenance=[],business=plan.filter(r=>!r.dimension)
+ check(business.length,'至少选择一张业务数据表。')
+ check(business.every(r=>('customer' in r.map)===('customer' in business[0].map)),'各业务表的顾客类型粒度不同。请统一映射顾客类型，或统一取消此列以按月和门店汇总。')
+ let dimKeys=['brand','line','type']
+ function put(o,k,v,where){if(!v)return;check(!o[k]||o[k]===v,where+' 的'+allFields[k]+'有冲突，请检查门店关联字段。');o[k]=v}
+ for(let rule of plan){
+ let s=sourceById(rule.id),t=s.tables[rule.i],loc=s.name+' / '+t.title,selectedFields=fields.filter(k=>k in rule.map),count=0,skipped=0
+ for(let k of selectedFields)owners.set(k,rule)
+ for(let row of t.rows.slice(rule.header+1)){
+ let value=k=>String(row[rule.map[k]]??'').trim()
+ if(rule.filter>=0){let a=String(row[rule.filter]??''),b=rule.value.trim();if(!({eq:a===b,ne:a!==b,has:a.includes(b),gt:a!==''&&+a>+b,lt:a!==''&&+a<+b}[rule.op]))continue}
+ let shop=value('shop');if(!shop||/^(小计|总计|合计|汇总|Grand Total)$/i.test(shop)){skipped++;continue}
+ let dest,where=loc+' 第 '+row.rowNumber+' 行'
+ if(rule.dimension){
+ if(!meta.has(shop))meta.set(shop,{})
+ dest=meta.get(shop)
+ }else{
+ let month=rule.map.month==null?rule.fixed:monthOf(value('month')),customer=value('customer')||'未区分',key=JSON.stringify([month,shop,customer])
+ if(!keys.has(key))keys.set(key,{month,shop,customer})
+ dest=keys.get(key)
+ let has=false
+ for(let k of selectedFields){
+ let v=value(k).replace(/[,，¥￥\s]/g,'')
+ if(!v||v==='-'||v==='—')continue
+ check(Number.isFinite(+v),where+' 的「'+allFields[k]+'」不是有效数值。')
+ let cell=JSON.stringify([key,k]);check(!seenCells.has(cell)||seenCells.get(cell)===rule,where+' 与其他来源在 '+month+' · '+shop+' · '+customer+' 的「'+allFields[k]+'」上重叠，请调整筛选条件避免重复计入。');seenCells.set(cell,rule)
+ dest[k]=(dest[k]??0)+(+v)*(allFields[k].includes('(元)')?rule.factor:1);has=true
+ }
+ if(!has){skipped++;continue}
+ }
+ for(let k of dimKeys)put(dest,k,value(k),where)
+ count++
+ }
+ check(count,loc+' 没有可用记录，请检查表头、字段和筛选条件。')
+ provenance.push({...rule,count,skipped})
+ }
+ let rows=[...keys.values()].filter(r=>fields.some(k=>k in r))
+ check(rows.length,'没有可展示的记录。')
+ let hits=new Set
+ for(let r of rows){
+ let m=meta.get(r.shop)
+ if(m)hits.add(r.shop)
+ for(let k of dimKeys){put(r,k,m?.[k],r.shop);if(!r[k])r[k]='未分类'}
+ }
+ if(meta.size)check(hits.size,'门店资料与业务表没有匹配的门店，请核对关联列。')
+ let mapping=[...owners.keys()],missing=rows.filter(r=>mapping.some(k=>r[k]==null)).length
+ return {rows,refs:provenance,mapping,missing,hits:hits.size,meta:meta.size}
+}
+function previewPlan(){
+ try{recipe=combine(draft)}catch(e){return dialog('请检查组合配置','<p>'+esc(e.message)+'</p>'+act('返回配置','closeModal()'))}
+ let {rows,refs:src,mapping,missing,hits,meta}=recipe,labels=['月份','门店','顾客类型','品牌',...mapping.map(k=>allFields[k])]
+ dialog('预览组合结果','<p>'+src.length+' 张来源表，按月份、门店和已配置的顾客类型匹配，得到 '+rows.length+' 组记录。'+(meta?'资料表匹配 '+hits+' / '+meta+' 家门店。':'')+'</p><div class="scroll raw">'+table(labels,rows.slice(0,15).map(r=>[r.month,esc(r.shop),esc(r.customer),esc(r.brand),...mapping.map(k=>r[k]==null?'—':f(r[k],r[k]%1?2:0))]))+'</div><p>预览前 15 组。'+(missing?'有 '+missing+' 组缺少部分指标。':'')+'未配置或缺失的值显示为横线。应用后仅展示本方案的数据，原版本可恢复。</p>'+field('方案名称','title','经营分析 '+new Date().toLocaleDateString('sv-SE'),'text','maxlength="40" id="planTitle"')+'<div id="error" class="notice"></div><div class="dialogbuttons">'+act('返回配置','closeModal()')+act('应用到看板','usePlan()','go')+'</div>',true)
+}
+function usePlan(){
+ if(!canEdit()||!recipe)return
+ let title=$('#planTitle').value.trim()
+ if(!title)return err('请填写方案名称。')
+ let {rows,refs:src,mapping}=recipe,id=Date.now(),v={id,title,rows,refs:src,mapping,by:current().name,when:new Date().toLocaleString('sv-SE').slice(0,16),source:'组合 '+src.length+' 张工作表'}
+ libTab=1;activate(id,[v,...db.versions])
+ if(db.active===id){draft=[];recipe=null;navTo(schema.findIndex(obj=>mapping.some(k=>k in obj)))}
+}
+
+function customDraw(){
+ let cfg=active(),keys=cfg.mapping.filter(k=>k in schema[n]),report=names[n]
+ let coverage=Object.keys(schema[n]).every(k=>keys.includes(k)&&scope.every(r=>r[k]!=null))
+ if(coverage&&cfg.mapping.length===fields.length&&scope.every(r=>fields.every(k=>r[k]!=null)))return draw()
+ if(!keys.length){$('#content').innerHTML='<div class="box blank">'+icon('db',35)+'<h3>本方案未接入'+report+'指标</h3><p class="muted">当前只展示已配置的数据。</p>'+act('查看数据来源','libTab=1;navTo(4)')+'</div>';return}
+ let sumK=(rs,k)=>{let a=rs.map(r=>r[k]).filter(Number.isFinite);return a.length?sum(a):NaN}
+ let metrics=keys.map(k=>({label:allFields[k],get:rs=>sumK(rs,k),key:k})),add=(a,b,l,t=0)=>{
+ if(keys.includes(a)&&keys.includes(b))metrics.push({label:l,get:rs=>{let A=sumK(rs,a),B=sumK(rs,b);return B&&rs.every(r=>r[a]!=null&&r[b]!=null)?(A/B-(t===1?1:0))*(t===2?1:100):NaN},pct:t!==2})}
+ add('sales','targets','完成率');add('sales','prior','同比',1);add('sales','orders','客单价(元)',2);add('units','orders','客单件',2);add('added','newc','企微添加率')
+ tasknames.forEach((v,i)=>add('d'+i,'t'+i,v+'执行率'))
+ let format=(x,m)=>Number.isFinite(x)?f(x,m.pct?1:x%1?2:0)+(m.pct?'%':''):'—'
+ let cards=metrics.slice(0,5).map((m,i)=>{let val=m.get(scope),has=group(scope,'shop').filter(g=>Number.isFinite(m.get(g))).length
+ return [esc(m.label),format(val,m),'','覆盖门店',has+' / '+visible.length+' 家',['rise','target','date','bag','bill'][i]]})
+ let selected=metrics.find(x=>x.label===plotMetric)||metrics[0]
+ let pick='<select aria-label="对比指标" class="switch" onchange="plotMetric=this.value;render()">'+metrics.map(m=>'<option '+(m===selected?'selected':'')+'>'+esc(m.label)+'</option>').join('')+'</select>'
+ let rank=(k)=>{let list=group(scope,k).map(rs=>[rs[0][k],selected.get(rs)]).sort((a,b)=>(Number.isFinite(b[1])?b[1]:-Infinity)-(Number.isFinite(a[1])?a[1]:-Infinity))
+ let high=Math.max(1,...list.map(a=>Math.abs(a[1])||0))
+ return '<div class="flexrank">'+list.map(([x,v])=>'<button class="rline" onclick="'+esc(k==='shop'?'detail('+visible.findIndex(z=>z.shop===x)+')':'change(mode,'+JSON.stringify(filters[k]===x?'':x)+')')+'"><span class="name">'+esc(x)+'</span>'+track(Math.abs(v||0)/high*100,v<0?O:T)+'<b>'+format(v,selected)+'</b></button>').join('')+'</div>'}
+ let charts=chart('单店对比',pick,rank('shop'))+chart('分组对比','<select class="switch" aria-label="对比维度" onchange="mode=this.value;render()">'+dims.slice(1).map((k,i)=>'<option value="'+k+'" '+(k===mode?'selected':'')+'>'+dLabels[i+1]+'</option>').join('')+'</select>',rank(mode))
+ let lookup=new Map(group(scope,'shop').map(rs=>[rs[0].shop,rs]))
+ page(n,cards,charts,['店铺名称','管理条线','品牌','业态',...metrics.map(m=>m.label)],visible.map(r=>[esc(r.shop),esc(r.line),esc(r.brand),esc(r.type),...metrics.map(m=>format(m.get(lookup.get(r.shop)),m))]),act('查看用数来源','libTab=1;navTo(4)','link'),'按有效值汇总，缺少来源的指标不参与统计。计算比率时，如对应记录不完整则显示横线。','1.18fr 1fr')
+ $('.kpis').style.gridTemplateColumns='repeat('+Math.min(5,cards.length)+',minmax(0,1fr))'
+ $('.kpis').classList.add('adaptive')
+}
+let plotMetric=''
+
+n=current()?.home||0;reset();refreshFiles()
+</script></body></html>

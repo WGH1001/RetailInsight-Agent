@@ -1,0 +1,14 @@
+pydantic>=2.10,<3.0
+PyYAML>=6.0,<7.0
+httpx>=0.28,<1.0
+tzdata>=2024.1
+pytest>=8.0
+fastapi>=0.115
+uvicorn>=0.32
+python-multipart>=0.0.18
+cryptography>=44.0
+SQLAlchemy>=2.0,<3.0
+psycopg[binary]>=3.2,<4.0
+pandas>=2.2,<4.0
+openpyxl>=3.1,<4.0
+xlrd>=2.0,<3.0
