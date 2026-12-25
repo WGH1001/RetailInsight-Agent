@@ -1420,3 +1420,203 @@ class MetricsEngine:
             },
             "daily_trend": self._build_daily_trend(ctx["daily_rows"], {store_name}),
         }
+
+    # ------------------------------------------------------------------
+    # R05 · 门店原始/生效维度清单与自助规则实时试算对比（不写库、零重读）
+    # ------------------------------------------------------------------
+    def list_store_dimensions(
+        self,
+        *,
+        version_id: str | None = None,
+        scope_supervisors: tuple[str, ...] = (),
+    ) -> dict[str, Any]:
+        ver = self._resolve_version(version_id)
+        if not self.etl.is_materialized(ver.version_id):
+            self.etl.materialize_version(ver.version_id)
+            ver = self._resolve_version(ver.version_id)
+
+        rule_id, rule_name, rule = self.rule_store.get_active_profile()
+        recon = json.loads(ver.reconciliation_json or "{}")
+        ab = recon.get("area_baselines") or {}
+        scope_set = {s.strip() for s in scope_supervisors if s and s.strip()}
+
+        with Session(self.engine) as session:
+            dims = session.execute(
+                select(DimStoreORM).where(DimStoreORM.version_id == ver.version_id)
+            ).scalars().all()
+            monthlies = session.execute(
+                select(FactStoreMonthlyORM).where(FactStoreMonthlyORM.version_id == ver.version_id)
+            ).scalars().all()
+
+        monthly_map = {m.store_name: m for m in monthlies}
+        rows: list[dict[str, Any]] = []
+        sup_set: set[str] = set()
+
+        for d in dims:
+            m = monthly_map.get(d.store_name)
+            ov = rule.store_overrides.get(d.store_name)
+            eff_sup = (ov.supervisor if ov and ov.supervisor is not None else d.supervisor) or "未分配"
+            if scope_set and eff_sup not in scope_set:
+                continue
+            raw_brand = d.brand_code or "其它"
+            eff_brand = rule.resolve_brand(ov.brand_code if ov and ov.brand_code is not None else raw_brand)
+            eff_closed = ov.is_closed if ov and ov.is_closed is not None else bool(d.is_closed)
+            if ov and ov.line_name is not None:
+                eff_line = ov.line_name.strip() or "其它"
+            elif d.line_name:
+                eff_line = d.line_name
+            elif not eff_closed and eff_brand in rule.line_brand_map:
+                eff_line = rule.line_brand_map[eff_brand]
+            else:
+                eff_line = "其它"
+            eff_biz = (ov.biz_type if ov and ov.biz_type is not None else d.biz_type) or "其它"
+
+            if eff_sup and eff_sup != "未分配":
+                sup_set.add(eff_sup)
+            if d.supervisor and d.supervisor != "未分配":
+                sup_set.add(d.supervisor)
+
+            sales_y = _d(m.sales_yuan) if m else ZERO
+            target_y = _d(m.target_yuan) if m else ZERO
+            rows.append(
+                {
+                    "store_name": d.store_name,
+                    "store_code": d.store_code,
+                    "sales_wan": _wan(sales_y),
+                    "target_wan": _wan(target_y),
+                    "raw_supervisor": d.supervisor or "未分配",
+                    "raw_line": d.line_name or "其它",
+                    "raw_brand": raw_brand,
+                    "raw_biz_type": d.biz_type or "其它",
+                    "raw_is_closed": bool(d.is_closed),
+                    "effective_supervisor": eff_sup,
+                    "effective_line": eff_line,
+                    "effective_brand": eff_brand,
+                    "effective_biz_type": eff_biz,
+                    "effective_is_closed": eff_closed,
+                    "has_override": ov is not None,
+                    "override": ov.model_dump(mode="json") if ov is not None else None,
+                }
+            )
+
+        rows.sort(key=lambda r: (r["sales_wan"], r["target_wan"], r["store_name"]), reverse=True)
+        return {
+            "version_id": ver.version_id,
+            "target_month": ver.target_month,
+            "rule_id": rule_id,
+            "rule_name": rule_name,
+            "rule_hash": rule.compute_rule_hash(),
+            "store_count": len(rows),
+            "overridden_count": sum(1 for r in rows if r["has_override"]),
+            "supervisors": sorted(sup_set),
+            "lines": list(LINE_ORDER),
+            "brands": ["K", "N", "L", "R", "E", "C", "X", "M", "其它"],
+            "biz_types": list(BIZ_TYPE_ORDER),
+            "ec_all_task_names": list(ab.get("ec_all_task_names") or DEFAULT_CORE_INVITE_TASKS),
+            "core_invite_tasks": list(DEFAULT_CORE_INVITE_TASKS),
+            "stores": rows,
+        }
+
+    def preview_rule_diff(
+        self,
+        draft_config: RuleProfileConfig,
+        *,
+        version_id: str | None = None,
+        scope_supervisors: tuple[str, ...] = (),
+    ) -> dict[str, Any]:
+        """不落库、不重读 Excel，毫秒级对比「当前生效规则」与「草稿规则」四页 KPI 与排名差异。"""
+        base_flt = DashboardFilter(version_id=version_id, scope_supervisors=scope_supervisors)
+        draft_flt = DashboardFilter(
+            version_id=version_id,
+            scope_supervisors=scope_supervisors,
+            rule_override=draft_config,
+        )
+
+        b_p1 = self.get_overview(base_flt)
+        d_p1 = self.get_overview(draft_flt)
+        b_p2 = self.get_online_sales(base_flt)
+        d_p2 = self.get_online_sales(draft_flt)
+        b_p3 = self.get_member_structure(base_flt)
+        d_p3 = self.get_member_structure(draft_flt)
+        b_p4 = self.get_member_assets(base_flt)
+        d_p4 = self.get_member_assets(draft_flt)
+
+        metric_specs: list[tuple[str, str, str, float | int | None, float | int | None, str]] = [
+            ("sales_wan", "数据概览", "销售达成", b_p1["kpis"]["sales"]["achieved_wan"], d_p1["kpis"]["sales"]["achieved_wan"], "万元"),
+            ("completion_pct", "数据概览", "目标完成率", b_p1["kpis"]["completion"]["rate_pct"], d_p1["kpis"]["completion"]["rate_pct"], "%"),
+            ("prior_sales_wan", "数据概览", "同期销售", b_p1["kpis"]["prior_sales"]["prior_wan"], d_p1["kpis"]["prior_sales"]["prior_wan"], "万元"),
+            ("sales_yoy_pct", "数据概览", "销售同比", b_p1["kpis"]["sales"]["yoy_pct"], d_p1["kpis"]["sales"]["yoy_pct"], "%"),
+            ("mall_sales_wan", "线上销售", "双商城销售额", b_p2["kpis"]["mall_sales"]["total_wan"], d_p2["kpis"]["mall_sales"]["total_wan"], "万元"),
+            ("wecom_rate_pct", "线上销售", "企微添加率(主展示)", b_p2["kpis"]["wecom"]["active_rate_pct"], d_p2["kpis"]["wecom"]["active_rate_pct"], "%"),
+            ("invite_target_cnt", "线上销售", "邀约维护目标人数", b_p2["kpis"]["invite_maintenance"]["target_cnt"], d_p2["kpis"]["invite_maintenance"]["target_cnt"], "人"),
+            ("invite_done_cnt", "线上销售", "邀约已维护人数", b_p2["kpis"]["invite_maintenance"]["done_cnt"], d_p2["kpis"]["invite_maintenance"]["done_cnt"], "人"),
+            ("invite_rate_pct", "线上销售", "邀约维护率", b_p2["kpis"]["invite_maintenance"]["rate_pct"], d_p2["kpis"]["invite_maintenance"]["rate_pct"], "%"),
+            ("birthday_cnt", "会员结构", "本月生日顾客人数", b_p3["kpis"]["birthday"]["count"], d_p3["kpis"]["birthday"]["count"], "人"),
+            ("pickup_wan", "会员资产", "提货消费金额", b_p4["kpis"]["pickup"]["amount_wan"], d_p4["kpis"]["pickup"]["amount_wan"], "万元"),
+            ("points_digestion_pct", "会员资产", "积分消化率", b_p4["kpis"]["points_digestion"]["rate_pct"], d_p4["kpis"]["points_digestion"]["rate_pct"], "%"),
+        ]
+
+        metrics_diff: list[dict[str, Any]] = []
+        for key, page_label, label, before, after, unit in metric_specs:
+            delta: float | None = None
+            if before is not None and after is not None:
+                delta = float(_q2(Decimal(str(after)) - Decimal(str(before))))
+            changed = before != after
+            metrics_diff.append(
+                {
+                    "key": key,
+                    "page": page_label,
+                    "label": label,
+                    "before": before,
+                    "after": after,
+                    "delta": delta,
+                    "unit": unit,
+                    "changed": changed,
+                }
+            )
+
+        def _diff_ranking(dim: str) -> list[dict[str, Any]]:
+            bm = {x["key"]: x for x in b_p1["rankings"][dim]}
+            dm = {x["key"]: x for x in d_p1["rankings"][dim]}
+            all_keys = list(dict.fromkeys([x["key"] for x in d_p1["rankings"][dim]] + [x["key"] for x in b_p1["rankings"][dim]]))
+            out_list: list[dict[str, Any]] = []
+            for k in all_keys:
+                bi = bm.get(k)
+                di = dm.get(k)
+                b_sales = bi["sales_wan"] if bi else 0.0
+                d_sales = di["sales_wan"] if di else 0.0
+                b_rate = bi["completion_rate_pct"] if bi else None
+                d_rate = di["completion_rate_pct"] if di else None
+                b_cnt = bi["store_count"] if bi else 0
+                d_cnt = di["store_count"] if di else 0
+                out_list.append(
+                    {
+                        "key": k,
+                        "label": (di or bi)["label"],
+                        "before_sales_wan": b_sales,
+                        "after_sales_wan": d_sales,
+                        "delta_sales_wan": float(_q2(Decimal(str(d_sales)) - Decimal(str(b_sales)))),
+                        "before_rate_pct": b_rate,
+                        "after_rate_pct": d_rate,
+                        "before_store_count": b_cnt,
+                        "after_store_count": d_cnt,
+                        "changed": (b_sales != d_sales or b_rate != d_rate or b_cnt != d_cnt),
+                    }
+                )
+            return out_list
+
+        ranking_diffs = {
+            "line": _diff_ranking("line"),
+            "supervisor": _diff_ranking("supervisor"),
+            "brand": _diff_ranking("brand"),
+        }
+
+        return {
+            "version_id": b_p1["meta"]["version_id"],
+            "active_rule_hash": b_p1["meta"]["rule_hash"],
+            "draft_rule_hash": draft_config.compute_rule_hash(),
+            "changed_metric_count": sum(1 for m in metrics_diff if m["changed"]),
+            "overridden_store_count": len(draft_config.store_overrides),
+            "metrics": metrics_diff,
+            "ranking_diffs": ranking_diffs,
+        }

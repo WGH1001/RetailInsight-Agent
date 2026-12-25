@@ -31,6 +31,7 @@ from backend.auth import (
 from backend.schemas import (
     LoginRequest,
     RecomputeSnapshotResponse,
+    RulePreviewRequest,
     RuleProfileUpdateRequest,
     SyncSnapshotResponse,
     TokenResponse,
@@ -48,7 +49,7 @@ from core.excel_reader import ExcelSecurityError
 from core.export_excel import ExportPageKind, build_dashboard_export_xlsx
 from core.metrics_engine import DashboardFilter, MetricsEngine, MetricsNotFoundError
 from core.report_catalog import EXPECTED_REPORT_COUNT, REPORT_CATALOG
-from core.rules_store import RuleStore
+from core.rules_store import RuleNotFoundError, RuleStore
 from core.settings import AppSettings
 from core.snapshot_service import (
     SnapshotConflictError,
@@ -103,7 +104,9 @@ def create_backend_app(
     app = FastAPI(title="RetailInsight-Agent", version=APP_VERSION)
     cors_raw = os.environ.get(
         "CORS_ALLOW_ORIGINS",
-        "http://localhost:5173,http://127.0.0.1:5173" if cfg.model_env.lower() != "prod" else "",
+        "http://localhost:5175,http://127.0.0.1:5175,http://localhost:5173,http://127.0.0.1:5173"
+        if cfg.model_env.lower() != "prod"
+        else "",
     ).strip()
     cors_origins = [x.strip() for x in cors_raw.split(",") if x.strip()]
     if cors_origins:
@@ -522,6 +525,57 @@ def create_backend_app(
         assert_permission(user, PERM_UPSTREAM_MANAGE)
         updated = rule_store.reset_to_default(actor_username=user.username, actor_role=user.role)
         return {"rule": updated}
+
+    @app.get("/api/v1/rules/history")
+    def list_rule_history(
+        limit: int = Query(default=20, ge=1, le=100),
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        return {"history": rule_store.list_profile_history(limit=limit)}
+
+    @app.post("/api/v1/rules/{rule_id}/activate")
+    def activate_rule_profile(
+        rule_id: int,
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_WRITE)
+        try:
+            updated = rule_store.activate_profile_by_id(
+                rule_id, actor_username=user.username, actor_role=user.role
+            )
+            return {"rule": updated}
+        except RuleNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+
+    @app.get("/api/v1/rules/stores")
+    def list_rule_stores(
+        version_id: str | None = Query(default=None),
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        try:
+            return metrics_engine.list_store_dimensions(
+                version_id=version_id or None,
+                scope_supervisors=user.scope_supervisors,
+            )
+        except MetricsNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+
+    @app.post("/api/v1/rules/preview")
+    def preview_rule_profile(
+        payload: RulePreviewRequest,
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        try:
+            return metrics_engine.preview_rule_diff(
+                payload.config,
+                version_id=payload.version_id or None,
+                scope_supervisors=user.scope_supervisors,
+            )
+        except MetricsNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
 
     @app.get("/api/v1/dashboard/filters")
     def get_dashboard_filters(

@@ -173,6 +173,10 @@
     - `GET /api/v1/dashboard/export-xlsx`（参数 `page=overview|online_sales|member_structure|member_assets` 及全量筛选条件，全角色可读并执行行级隔离，返回 3 工作表含口径说明的 `.xlsx`）
     - `GET /api/v1/auth/preferences`、`PUT /api/v1/auth/preferences`（持久化用户主题换肤偏好）
     - SPA 静态托管（当 `frontend/dist/index.html` 存在时自动挂载根路径回退，`/api/*` 严格保留 404）
+  - R05 新增路由：
+    - `GET /api/v1/rules/stores`（返回当前快照全部门店原始与生效维度及 13 类 EC 邀约任务列表，执行 `scope_supervisors` 行级过滤）
+    - `POST /api/v1/rules/preview`（纯内存实时试算草稿规则四页 KPI 与三维度排名 Diff，绝不写库）
+    - `GET /api/v1/rules/history`（历史规则版本列表）、`POST /api/v1/rules/{rule_id}/activate`（`ADMIN`/`ANALYST` 一键回滚激活历史规则）
 - 启动入口：`backend/main.py`（暴露 `app`，支持环境变量引导初始管理员账号，生产模式缺失密码 fail-closed 不设弱默认密码）
 
 ## 13. `core/rules_store.py`（R03）
@@ -187,6 +191,8 @@
   - `get_active_profile_dict() -> dict[str, Any]`
   - `update_active_profile(config, *, name=None, actor_username="system", actor_role="ANALYST") -> dict[str, Any]`
   - `reset_to_default(*, actor_username="system", actor_role="ADMIN") -> dict[str, Any]`
+  - `list_profile_history(*, limit=20) -> list[dict[str, Any]]`（R05）
+  - `activate_profile_by_id(rule_id, *, actor_username="system", actor_role="ANALYST") -> dict[str, Any]`（R05，失败抛 `RuleNotFoundError`）
 
 ## 14. `core/etl_pipeline.py`（R03）
 
@@ -209,6 +215,8 @@
   - `get_member_structure(flt: DashboardFilter) -> dict[str, Any]`（第 3 页：5 KPI 卡含 `gold_birthday_count: None` + 4 档等级含 `4113_prior` 同比 + 4 档消费时长 + 19 列二级分组单店明细）
   - `get_member_assets(flt: DashboardFilter) -> dict[str, Any]`（第 4 页：6 KPI 卡含 `积分消化率 = 消化 ÷ 新增` + 礼品核销 `4406/4407` + 金卡+礼品参考标注 + 12 列单店明细）
   - `get_store_detail(store_name: str, flt: DashboardFilter) -> dict[str, Any]`（单店四页综合详情，严格执行 `scope_supervisors` 行级权限）
+  - `list_store_dimensions(*, version_id=None, scope_supervisors=()) -> dict[str, Any]`（R05）
+  - `preview_rule_diff(draft_config: RuleProfileConfig, *, version_id=None, scope_supervisors=()) -> dict[str, Any]`（R05，零落库、零重读实时试算对比）
 
 ## 16. `core/export_excel.py`（R04）
 
@@ -221,3 +229,4 @@
 - 主题系统（`frontend/src/themes.ts`）：6 组浅色主调预设（`teal`、`azure`、`sand`、`lilac`、`rose`、`obsidian`），CSS 变量与 ECharts 色板同步联动，支持 `localStorage` 与 `/api/v1/auth/preferences` 持久化。
 - 四页固定看板与单店抽屉：`OverviewPage.vue`、`OnlineSalesPage.vue`、`MemberStructurePage.vue`、`MemberAssetsPage.vue`、`StoreDetailDrawer.vue`、`CaliberModal.vue`。
 - 数据管理与版本快照中心：`DataCenterView.vue`、`UpstreamConnModal.vue`（支持 WebOperon V1.1.1「只读 API Key（推荐）」与「账号密码 JWT」双模式配置、连通探测、一键跨机拉数、手工 ZIP/单表上传、24 表清单与只读原件下载、版本激活/重算/删除）。
+- 自助规则工作台（R05）：`RuleWorkbenchView.vue`（5 项口径开关、EC 13 类邀约白名单、门店归属覆写表、品牌合并/条线/渠道字典、红黄绿阈值联动、实时试算对比 Diff 与历史规则一键回滚）；开发默认端口锁定 Vite `5175`、代理后端 `8015`。

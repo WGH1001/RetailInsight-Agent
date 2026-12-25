@@ -32,10 +32,10 @@ export function yoyClass(val: number | null | undefined): string {
   return val >= 0 ? "up" : "down";
 }
 
-export function rateBarColor(ratePct: number | null | undefined): string {
+export function rateBarColor(ratePct: number | null | undefined, goodPct = 100, warnPct = 90): string {
   if (ratePct === null || ratePct === undefined) return "var(--muted)";
-  if (ratePct >= 100) return "var(--good)";
-  if (ratePct >= 90) return "var(--blue)";
+  if (ratePct >= goodPct) return "var(--good)";
+  if (ratePct >= warnPct) return "var(--blue)";
   return "var(--warn)";
 }
 

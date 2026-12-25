@@ -25,6 +25,7 @@ import MemberAssetsPage from "./views/MemberAssetsPage.vue";
 import MemberStructurePage from "./views/MemberStructurePage.vue";
 import OnlineSalesPage from "./views/OnlineSalesPage.vue";
 import OverviewPage from "./views/OverviewPage.vue";
+import RuleWorkbenchView from "./views/RuleWorkbenchView.vue";
 
 const PAGE_TITLES: Record<DashboardPageKey, string> = {
   overview: "区域经营数据概览",
@@ -118,7 +119,7 @@ async function loadSnapshotsAndFilters(): Promise<void> {
 }
 
 async function loadCurrentDashboardPage(): Promise<void> {
-  if (!user.value || activePage.value === "data_center") return;
+  if (!user.value || activePage.value === "data_center" || activePage.value === "rules") return;
   if (snapshots.value.length === 0) return;
   pageLoading.value = true;
   pageError.value = "";
@@ -175,7 +176,7 @@ function selectPage(page: PageKey): void {
   filterState.sort_asc = false;
   filterState.keyword = "";
   window.scrollTo(0, 0);
-  if (page !== "data_center") {
+  if (page !== "data_center" && page !== "rules") {
     void loadCurrentDashboardPage();
   }
 }
@@ -220,7 +221,7 @@ function resetFilters(): void {
 }
 
 async function handleExportXlsx(): Promise<void> {
-  if (activePage.value === "data_center") return;
+  if (activePage.value === "data_center" || activePage.value === "rules") return;
   exporting.value = true;
   try {
     await api.exportDashboardXlsx(activePage.value, { ...filterState });
@@ -290,6 +291,14 @@ onMounted(async () => {
         @open-caliber="caliberOpen = true"
       />
 
+      <RuleWorkbenchView
+        v-else-if="activePage === 'rules'"
+        :user="user"
+        :version-id="filterState.version_id"
+        @rules-applied="refreshAll"
+        @back-dashboard="selectPage('overview')"
+      />
+
       <template v-else>
         <GlobalFilterBar
           :title="PAGE_TITLES[activePage]"
@@ -318,6 +327,7 @@ onMounted(async () => {
           :data="overviewData"
           :filter-state="filterState"
           :theme="themePreset"
+          :thresholds="filterOptions?.rule.thresholds"
           :exporting="exporting"
           @toggle-dim="toggleDim"
           @update-filter="updateFilter"
@@ -332,6 +342,7 @@ onMounted(async () => {
           :data="onlineData"
           :filter-state="filterState"
           :theme="themePreset"
+          :thresholds="filterOptions?.rule.thresholds"
           :exporting="exporting"
           @update-filter="updateFilter"
           @toggle-sort="toggleSort"

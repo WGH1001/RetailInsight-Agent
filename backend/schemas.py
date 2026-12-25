@@ -91,3 +91,10 @@ class UserPreferencesUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     theme: str = Field(default="teal", min_length=1, max_length=32)
+
+
+class RulePreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version_id: str | None = Field(default=None, max_length=64)
+    config: RuleProfileConfig

@@ -66,6 +66,15 @@ onBeforeUnmount(() => document.removeEventListener("click", onDocClick));
       <button
         type="button"
         class="tbtn"
+        :class="{ on: props.activePage === 'rules' }"
+        @click="emit('select-page', 'rules')"
+      >
+        规则配置
+      </button>
+
+      <button
+        type="button"
+        class="tbtn"
         :class="{ on: props.activePage === 'data_center' }"
         @click="emit('select-page', 'data_center')"
       >

@@ -2,7 +2,7 @@
 import { computed } from "vue";
 import type { EChartsCoreOption } from "echarts";
 import type { ThemePreset } from "../themes";
-import type { FilterState, OverviewResponse, RankingItem } from "../types";
+import type { FilterState, OverviewResponse, RankingItem, RuleAlertThresholds } from "../types";
 import { clampPct, fmtNum, fmtPct, fmtSignedPct, fmtSignedWan, fmtWan, rateBarColor, yoyClass } from "../utils/format";
 import EChartBox from "../components/EChartBox.vue";
 
@@ -10,8 +10,12 @@ const props = defineProps<{
   data: OverviewResponse;
   filterState: FilterState;
   theme: ThemePreset;
+  thresholds?: RuleAlertThresholds | null;
   exporting: boolean;
 }>();
+
+const goodPct = computed(() => Number(props.thresholds?.completion_good_pct ?? 100));
+const warnPct = computed(() => Number(props.thresholds?.completion_warn_pct ?? 90));
 
 const emit = defineEmits<{
   (e: "toggle-dim", dim: "line" | "supervisor" | "brand" | "biz_type", key: string): void;
@@ -288,7 +292,7 @@ function printPage(): void {
                 <span class="ri-idx">{{ item.rank }}</span>
                 {{ item.label }}
               </span>
-              <span :style="{ fontWeight: 700, color: rateBarColor(item.completion_rate_pct) }">
+              <span :style="{ fontWeight: 700, color: rateBarColor(item.completion_rate_pct, goodPct, warnPct) }">
                 {{ fmtPct(item.completion_rate_pct) }}
               </span>
             </div>
@@ -296,7 +300,7 @@ function printPage(): void {
               <i
                 :style="{
                   width: `${clampPct(item.completion_rate_pct)}%`,
-                  background: rateBarColor(item.completion_rate_pct)
+                  background: rateBarColor(item.completion_rate_pct, goodPct, warnPct)
                 }"
               />
             </div>
@@ -392,7 +396,7 @@ function printPage(): void {
               <td>
                 <span v-if="r.completion_rate_pct !== null" class="mini-bar">
                   <span class="track">
-                    <i :style="{ width: `${clampPct(r.completion_rate_pct)}%`, background: rateBarColor(r.completion_rate_pct) }" />
+                    <i :style="{ width: `${clampPct(r.completion_rate_pct)}%`, background: rateBarColor(r.completion_rate_pct, goodPct, warnPct) }" />
                   </span>
                   <b>{{ fmtPct(r.completion_rate_pct) }}</b>
                 </span>

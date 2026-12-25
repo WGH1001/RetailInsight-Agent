@@ -2,7 +2,7 @@
 import { computed } from "vue";
 import type { EChartsCoreOption } from "echarts";
 import type { ThemePreset } from "../themes";
-import type { FilterState, OnlineSalesResponse } from "../types";
+import type { FilterState, OnlineSalesResponse, RuleAlertThresholds } from "../types";
 import { clampPct, fmtNum, fmtPct, fmtSignedPct, fmtWan, rateBarColor, yoyClass } from "../utils/format";
 import EChartBox from "../components/EChartBox.vue";
 
@@ -10,8 +10,15 @@ const props = defineProps<{
   data: OnlineSalesResponse;
   filterState: FilterState;
   theme: ThemePreset;
+  thresholds?: RuleAlertThresholds | null;
   exporting: boolean;
 }>();
+
+function taskBarColor(taskKey: string, ratePct: number | null): string {
+  const warn = taskKey === "invite" ? Number(props.thresholds?.invite_warn_pct ?? 70) : Number(props.thresholds?.task_exec_warn_pct ?? 80);
+  const good = Math.min(100, warn + 15);
+  return rateBarColor(ratePct, good, warn);
+}
 
 const emit = defineEmits<{
   (e: "update-filter", patch: Partial<FilterState>): void;
@@ -196,7 +203,7 @@ function sortArrow(col: string): string {
                 <td>
                   <span v-if="tp.rate_pct !== null" class="mini-bar">
                     <span class="track">
-                      <i :style="{ width: `${clampPct(tp.rate_pct)}%`, background: rateBarColor(tp.rate_pct) }" />
+                      <i :style="{ width: `${clampPct(tp.rate_pct)}%`, background: taskBarColor(tp.key, tp.rate_pct) }" />
                     </span>
                     <b>{{ fmtPct(tp.rate_pct) }}</b>
                   </span>

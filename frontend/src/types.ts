@@ -1,4 +1,10 @@
-export type PageKey = "overview" | "online_sales" | "member_structure" | "member_assets" | "data_center";
+export type PageKey =
+  | "overview"
+  | "online_sales"
+  | "member_structure"
+  | "member_assets"
+  | "data_center"
+  | "rules";
 export type DashboardPageKey = "overview" | "online_sales" | "member_structure" | "member_assets";
 export type UserRole = "ADMIN" | "ANALYST" | "VIEWER";
 
@@ -127,8 +133,8 @@ export interface FilterOptionsResponse {
     id: number;
     name: string;
     rule_hash: string;
-    caliber: Record<string, unknown>;
-    thresholds: Record<string, unknown>;
+    caliber: RuleCaliberSwitches;
+    thresholds: RuleAlertThresholds;
     brand_labels: Record<string, string>;
   };
   options: {
@@ -492,4 +498,126 @@ export interface StoreDetailResponse {
     gift_driven_sales_wan: number;
   };
   daily_trend: DailyTrendPoint[];
+}
+
+export interface StoreOverrideRule {
+  supervisor?: string | null;
+  line_name?: string | null;
+  brand_code?: string | null;
+  biz_type?: string | null;
+  is_closed?: boolean | null;
+}
+
+export interface RuleCaliberSwitches {
+  prior_sales_source: "2101" | "4204";
+  wecom_mode: "cumulative" | "period_new";
+  birthday_source: "4104_all" | "4302_active_dormant";
+  recharge_pickup_source: "pos_principal" | "cs_card";
+  points_digestion_mode: "used_over_gain" | "total_deduct_over_gain";
+  ec_invite_task_names: string[];
+}
+
+export interface RuleAlertThresholds {
+  completion_good_pct: number | string;
+  completion_warn_pct: number | string;
+  yoy_warn_pct: number | string;
+  wecom_warn_pct: number | string;
+  task_exec_warn_pct: number | string;
+  invite_warn_pct: number | string;
+}
+
+export interface RuleProfileConfig {
+  brand_merge_map: Record<string, string>;
+  line_brand_map: Record<string, string>;
+  brand_labels: Record<string, string>;
+  channel_rules: Record<string, string[]>;
+  store_overrides: Record<string, StoreOverrideRule>;
+  caliber: RuleCaliberSwitches;
+  thresholds: RuleAlertThresholds;
+}
+
+export interface RuleProfileRecord {
+  id: number;
+  rule_type: string;
+  name: string;
+  rule_hash: string;
+  is_active: boolean;
+  updated_by: string;
+  updated_at: string;
+  store_override_count?: number;
+  config: RuleProfileConfig;
+}
+
+export interface RuleStoreDimItem {
+  store_name: string;
+  store_code: string;
+  sales_wan: number;
+  target_wan: number;
+  raw_supervisor: string;
+  raw_line: string;
+  raw_brand: string;
+  raw_biz_type: string;
+  raw_is_closed: boolean;
+  effective_supervisor: string;
+  effective_line: string;
+  effective_brand: string;
+  effective_biz_type: string;
+  effective_is_closed: boolean;
+  has_override: boolean;
+  override: StoreOverrideRule | null;
+}
+
+export interface RuleStoresResponse {
+  version_id: string;
+  target_month: string;
+  rule_id: number;
+  rule_name: string;
+  rule_hash: string;
+  store_count: number;
+  overridden_count: number;
+  supervisors: string[];
+  lines: string[];
+  brands: string[];
+  biz_types: string[];
+  ec_all_task_names: string[];
+  core_invite_tasks: string[];
+  stores: RuleStoreDimItem[];
+}
+
+export interface RulePreviewMetricDiff {
+  key: string;
+  page: string;
+  label: string;
+  before: number | null;
+  after: number | null;
+  delta: number | null;
+  unit: string;
+  changed: boolean;
+}
+
+export interface RulePreviewRankingDiffItem {
+  key: string;
+  label: string;
+  before_sales_wan: number;
+  after_sales_wan: number;
+  delta_sales_wan: number;
+  before_rate_pct: number | null;
+  after_rate_pct: number | null;
+  before_store_count: number;
+  after_store_count: number;
+  changed: boolean;
+}
+
+export interface RulePreviewResponse {
+  version_id: string;
+  active_rule_hash: string;
+  draft_rule_hash: string;
+  changed_metric_count: number;
+  overridden_store_count: number;
+  metrics: RulePreviewMetricDiff[];
+  ranking_diffs: {
+    line: RulePreviewRankingDiffItem[];
+    supervisor: RulePreviewRankingDiffItem[];
+    brand: RulePreviewRankingDiffItem[];
+  };
 }

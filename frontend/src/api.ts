@@ -7,6 +7,10 @@ import type {
   OnlineSalesResponse,
   OverviewResponse,
   ReportCatalogItem,
+  RulePreviewResponse,
+  RuleProfileConfig,
+  RuleProfileRecord,
+  RuleStoresResponse,
   SnapshotVersion,
   StoreDetailResponse,
   TokenResponse,
@@ -264,5 +268,32 @@ export const api = {
     const base = buildFilterQuery(flt);
     const sep = base ? "&" : "?";
     return downloadBinary(`/api/v1/dashboard/export-xlsx${base}${sep}page=${encodeURIComponent(page)}`, `看板导出_${page}.xlsx`);
-  }
+  },
+
+  getActiveRules: () => requestJson<{ rule: RuleProfileRecord }>("/api/v1/rules/active"),
+
+  updateActiveRules: (config: RuleProfileConfig, name?: string) =>
+    requestJson<{ rule: RuleProfileRecord }>("/api/v1/rules/active", {
+      method: "PUT",
+      body: JSON.stringify({ name: name || undefined, config })
+    }),
+
+  resetActiveRules: () => requestJson<{ rule: RuleProfileRecord }>("/api/v1/rules/reset", { method: "POST" }),
+
+  listRuleHistory: (limit = 20) =>
+    requestJson<{ history: RuleProfileRecord[] }>(`/api/v1/rules/history?limit=${limit}`),
+
+  activateRuleProfile: (ruleId: number) =>
+    requestJson<{ rule: RuleProfileRecord }>(`/api/v1/rules/${ruleId}/activate`, { method: "POST" }),
+
+  listRuleStores: (versionId?: string) =>
+    requestJson<RuleStoresResponse>(
+      `/api/v1/rules/stores${versionId ? `?version_id=${encodeURIComponent(versionId)}` : ""}`
+    ),
+
+  previewRuleDiff: (config: RuleProfileConfig, versionId?: string) =>
+    requestJson<RulePreviewResponse>("/api/v1/rules/preview", {
+      method: "POST",
+      body: JSON.stringify({ version_id: versionId || null, config })
+    })
 };

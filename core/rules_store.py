@@ -127,6 +127,10 @@ def default_rule_config() -> RuleProfileConfig:
     return RuleProfileConfig()
 
 
+class RuleNotFoundError(LookupError):
+    """指定规则版本不存在。"""
+
+
 class RuleStore:
     """规则档案持久化服务（与 RuleProfileORM 及操作审计联动）。"""
 
@@ -248,6 +252,62 @@ class RuleStore:
             actor_username=actor_username,
             actor_role=actor_role,
         )
+
+    def list_profile_history(self, *, limit: int = 20) -> list[dict[str, Any]]:
+        self.ensure_default_profile()
+        with Session(self.engine) as session:
+            rows = session.execute(
+                select(RuleProfileORM)
+                .where(RuleProfileORM.rule_type == DEFAULT_RULE_TYPE)
+                .order_by(RuleProfileORM.id.desc())
+                .limit(max(1, min(limit, 100)))
+            ).scalars().all()
+            out: list[dict[str, Any]] = []
+            for row in rows:
+                d = self._orm_to_dict(row)
+                d["store_override_count"] = len(d["config"].get("store_overrides") or {})
+                out.append(d)
+            return out
+
+    def activate_profile_by_id(
+        self,
+        rule_id: int,
+        *,
+        actor_username: str = "system",
+        actor_role: str = "ANALYST",
+    ) -> dict[str, Any]:
+        with Session(self.engine) as session:
+            target = session.execute(
+                select(RuleProfileORM).where(
+                    RuleProfileORM.id == rule_id,
+                    RuleProfileORM.rule_type == DEFAULT_RULE_TYPE,
+                )
+            ).scalar_one_or_none()
+            if target is None:
+                raise RuleNotFoundError(f"Rule profile not found: {rule_id}")
+            session.execute(
+                update(RuleProfileORM)
+                .where(RuleProfileORM.rule_type == DEFAULT_RULE_TYPE, RuleProfileORM.is_active.is_(True))
+                .values(is_active=False)
+            )
+            target.is_active = True
+            cfg = RuleProfileConfig.model_validate_json(target.config_json)
+            session.add(
+                AuditLogORM(
+                    actor_username=actor_username,
+                    actor_role=actor_role,
+                    action="RULE_PROFILE_ROLLBACK",
+                    target_type="rule_profile",
+                    target_id=str(target.id),
+                    detail_json=json.dumps(
+                        {"name": target.name, "rule_hash": cfg.compute_rule_hash()},
+                        ensure_ascii=False,
+                    ),
+                )
+            )
+            session.commit()
+            session.refresh(target)
+            return self._orm_to_dict(target)
 
     def _orm_to_dict(self, row: RuleProfileORM) -> dict[str, Any]:
         cfg = RuleProfileConfig.model_validate_json(row.config_json)
