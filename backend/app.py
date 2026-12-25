@@ -26,6 +26,8 @@ from backend.auth import (
 )
 from backend.schemas import (
     LoginRequest,
+    RecomputeSnapshotResponse,
+    RuleProfileUpdateRequest,
     SyncSnapshotResponse,
     TokenResponse,
     UpstreamConnectionProbeRequest,
@@ -36,8 +38,11 @@ from backend.schemas import (
 from backend.version import APP_VERSION
 from core.db_engine import create_db_engine
 from core.db_models import init_database
+from core.etl_pipeline import EtlError, RetailEtlPipeline
 from core.excel_reader import ExcelSecurityError
+from core.metrics_engine import DashboardFilter, MetricsEngine, MetricsNotFoundError
 from core.report_catalog import EXPECTED_REPORT_COUNT, REPORT_CATALOG
+from core.rules_store import RuleStore
 from core.settings import AppSettings
 from core.snapshot_service import (
     SnapshotConflictError,
@@ -79,12 +84,24 @@ def create_backend_app(
         master_key=master_key,
         transport_factory=transport_factory,
     )
+    rule_store = RuleStore(engine=db_engine)
+    rule_store.ensure_default_profile()
+    etl_pipeline = RetailEtlPipeline(engine=db_engine, settings=cfg)
+    metrics_engine = MetricsEngine(
+        engine=db_engine,
+        settings=cfg,
+        rule_store=rule_store,
+        etl_pipeline=etl_pipeline,
+    )
 
     app = FastAPI(title="RetailInsight-Agent", version=APP_VERSION)
     app.state.settings = cfg
     app.state.engine = db_engine
     app.state.auth_service = auth_service
     app.state.snapshot_service = snap_service
+    app.state.rule_store = rule_store
+    app.state.etl_pipeline = etl_pipeline
+    app.state.metrics_engine = metrics_engine
 
     # ------------------------------------------------------------------
     # 健康检查
@@ -388,5 +405,229 @@ def create_backend_app(
     ) -> dict[str, Any]:
         assert_permission(user, PERM_AUDIT_READ)
         return {"logs": snap_service.list_audit_logs(limit=limit)}
+
+    # ------------------------------------------------------------------
+    # R03 · 快照物化、基础规则配置与四页确定性看板 REST API
+    # ------------------------------------------------------------------
+    def _build_dashboard_filter(
+        user: AuthenticatedUser,
+        *,
+        version_id: str | None = None,
+        line: str | None = None,
+        supervisor: str | None = None,
+        brand: str | None = None,
+        biz_type: str | None = None,
+        hide_closed_zero: bool = True,
+        keyword: str = "",
+        sort_by: str | None = None,
+        sort_asc: bool = False,
+    ) -> DashboardFilter:
+        return DashboardFilter(
+            version_id=version_id or None,
+            line=line or None,
+            supervisor=supervisor or None,
+            brand=brand or None,
+            biz_type=biz_type or None,
+            hide_closed_zero=hide_closed_zero,
+            keyword=keyword or "",
+            sort_by=sort_by or None,
+            sort_asc=sort_asc,
+            scope_supervisors=user.scope_supervisors,
+        )
+
+    @app.post("/api/v1/snapshots/{version_id}/recompute", response_model=RecomputeSnapshotResponse)
+    def recompute_snapshot(
+        version_id: str,
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> RecomputeSnapshotResponse:
+        assert_permission(user, PERM_SNAPSHOT_WRITE)
+        try:
+            res = etl_pipeline.materialize_version(version_id, force=True)
+            return RecomputeSnapshotResponse(
+                version_id=res.version_id,
+                store_count=res.store_count,
+                daily_row_count=res.daily_row_count,
+                segment_row_count=res.segment_row_count,
+                parsed_report_count=res.parsed_report_count,
+                already_materialized=res.already_materialized,
+            )
+        except EtlError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+
+    @app.get("/api/v1/rules/active")
+    def get_active_rules(user: AuthenticatedUser = Depends(authenticate_bearer)) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        return {"rule": rule_store.get_active_profile_dict()}
+
+    @app.put("/api/v1/rules/active")
+    def update_active_rules(
+        payload: RuleProfileUpdateRequest,
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_WRITE)
+        updated = rule_store.update_active_profile(
+            payload.config,
+            name=payload.name,
+            actor_username=user.username,
+            actor_role=user.role,
+        )
+        return {"rule": updated}
+
+    @app.post("/api/v1/rules/reset")
+    def reset_active_rules(user: AuthenticatedUser = Depends(authenticate_bearer)) -> dict[str, Any]:
+        assert_permission(user, PERM_UPSTREAM_MANAGE)
+        updated = rule_store.reset_to_default(actor_username=user.username, actor_role=user.role)
+        return {"rule": updated}
+
+    @app.get("/api/v1/dashboard/filters")
+    def get_dashboard_filters(
+        version_id: str | None = Query(default=None),
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        try:
+            return metrics_engine.get_filter_options(
+                version_id=version_id or None,
+                scope_supervisors=user.scope_supervisors,
+            )
+        except MetricsNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+
+    @app.get("/api/v1/dashboard/overview")
+    def get_dashboard_overview(
+        version_id: str | None = Query(default=None),
+        line: str | None = Query(default=None),
+        supervisor: str | None = Query(default=None),
+        brand: str | None = Query(default=None),
+        biz_type: str | None = Query(default=None),
+        hide_closed_zero: bool = Query(default=True),
+        keyword: str = Query(default=""),
+        sort_by: str | None = Query(default=None),
+        sort_asc: bool = Query(default=False),
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        flt = _build_dashboard_filter(
+            user,
+            version_id=version_id,
+            line=line,
+            supervisor=supervisor,
+            brand=brand,
+            biz_type=biz_type,
+            hide_closed_zero=hide_closed_zero,
+            keyword=keyword,
+            sort_by=sort_by,
+            sort_asc=sort_asc,
+        )
+        try:
+            return metrics_engine.get_overview(flt)
+        except MetricsNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+
+    @app.get("/api/v1/dashboard/online-sales")
+    def get_dashboard_online_sales(
+        version_id: str | None = Query(default=None),
+        line: str | None = Query(default=None),
+        supervisor: str | None = Query(default=None),
+        brand: str | None = Query(default=None),
+        biz_type: str | None = Query(default=None),
+        hide_closed_zero: bool = Query(default=True),
+        keyword: str = Query(default=""),
+        sort_by: str | None = Query(default=None),
+        sort_asc: bool = Query(default=False),
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        flt = _build_dashboard_filter(
+            user,
+            version_id=version_id,
+            line=line,
+            supervisor=supervisor,
+            brand=brand,
+            biz_type=biz_type,
+            hide_closed_zero=hide_closed_zero,
+            keyword=keyword,
+            sort_by=sort_by,
+            sort_asc=sort_asc,
+        )
+        try:
+            return metrics_engine.get_online_sales(flt)
+        except MetricsNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+
+    @app.get("/api/v1/dashboard/member-structure")
+    def get_dashboard_member_structure(
+        version_id: str | None = Query(default=None),
+        line: str | None = Query(default=None),
+        supervisor: str | None = Query(default=None),
+        brand: str | None = Query(default=None),
+        biz_type: str | None = Query(default=None),
+        hide_closed_zero: bool = Query(default=True),
+        keyword: str = Query(default=""),
+        sort_by: str | None = Query(default=None),
+        sort_asc: bool = Query(default=False),
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        flt = _build_dashboard_filter(
+            user,
+            version_id=version_id,
+            line=line,
+            supervisor=supervisor,
+            brand=brand,
+            biz_type=biz_type,
+            hide_closed_zero=hide_closed_zero,
+            keyword=keyword,
+            sort_by=sort_by,
+            sort_asc=sort_asc,
+        )
+        try:
+            return metrics_engine.get_member_structure(flt)
+        except MetricsNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+
+    @app.get("/api/v1/dashboard/member-assets")
+    def get_dashboard_member_assets(
+        version_id: str | None = Query(default=None),
+        line: str | None = Query(default=None),
+        supervisor: str | None = Query(default=None),
+        brand: str | None = Query(default=None),
+        biz_type: str | None = Query(default=None),
+        hide_closed_zero: bool = Query(default=True),
+        keyword: str = Query(default=""),
+        sort_by: str | None = Query(default=None),
+        sort_asc: bool = Query(default=False),
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        flt = _build_dashboard_filter(
+            user,
+            version_id=version_id,
+            line=line,
+            supervisor=supervisor,
+            brand=brand,
+            biz_type=biz_type,
+            hide_closed_zero=hide_closed_zero,
+            keyword=keyword,
+            sort_by=sort_by,
+            sort_asc=sort_asc,
+        )
+        try:
+            return metrics_engine.get_member_assets(flt)
+        except MetricsNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+
+    @app.get("/api/v1/dashboard/stores/{store_name}")
+    def get_dashboard_store_detail(
+        store_name: str,
+        version_id: str | None = Query(default=None),
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        flt = _build_dashboard_filter(user, version_id=version_id)
+        try:
+            return metrics_engine.get_store_detail(store_name, flt)
+        except MetricsNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
 
     return app

@@ -1,0 +1,1422 @@
+# -*- coding: utf-8 -*-
+"""R03 · 确定性四页经营指标核算引擎（100% Decimal 精算、汇总后再算比率、分母为 0 返回 None）。"""
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+from decimal import Decimal, ROUND_HALF_UP
+import json
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
+
+from core.db_models import (
+    DatasetVersionORM,
+    DimStoreORM,
+    FactMemberSegmentORM,
+    FactStoreDailySalesORM,
+    FactStoreMonthlyORM,
+)
+from core.etl_pipeline import CARD_TIERS, DURATION_KEYS, RetailEtlPipeline
+from core.parsers.models import WAN_TO_YUAN
+from core.rules_store import DEFAULT_CORE_INVITE_TASKS, RuleProfileConfig, RuleStore
+from core.settings import AppSettings
+
+ZERO = Decimal("0")
+HUNDRED = Decimal("100")
+Q2 = Decimal("0.01")
+Q6 = Decimal("0.000001")
+
+DURATION_LABELS: dict[str, str] = {
+    "6A": "6A (90天内)",
+    "6B": "6B (91–180天)",
+    "6C": "6C (181–400天)",
+    "invalid_400plus": "无效 (400天以上)",
+}
+
+LINE_ORDER = ("KR", "N", "XCEM", "其它")
+BIZ_TYPE_ORDER = ("购物中心", "百货", "奥特莱斯", "其它")
+
+
+class MetricsError(RuntimeError):
+    """指标引擎通用错误。"""
+
+
+class MetricsNotFoundError(MetricsError):
+    """目标版本或门店不存在（或不在权限范围内）。"""
+
+
+@dataclass(frozen=True)
+class DashboardFilter:
+    version_id: str | None = None
+    line: str | None = None
+    supervisor: str | None = None
+    brand: str | None = None
+    biz_type: str | None = None
+    hide_closed_zero: bool = True
+    keyword: str = ""
+    sort_by: str | None = None
+    sort_asc: bool = False
+    scope_supervisors: tuple[str, ...] = ()
+    rule_override: RuleProfileConfig | None = None
+
+
+@dataclass
+class _ResolvedStore:
+    store_name: str
+    store_code: str
+    supervisor: str
+    line: str
+    brand: str
+    biz_type: str
+    store_level: str
+    combo_type: str
+    is_closed: bool
+    # Monthly facts (Decimal yuan / int)
+    target_yuan: Decimal
+    sales_yuan: Decimal
+    prior_2101_yuan: Decimal
+    prior_4204_yuan: Decimal
+    orders_cnt: int
+    prior_orders_cnt: int
+    units_cnt: int
+    prior_units_cnt: int
+    big_order_cnt: int
+    prior_big_order_cnt: int
+    four_plus_order_cnt: int
+    prior_four_plus_order_cnt: int
+    new_cust_sales_yuan: Decimal
+    prior_new_cust_sales_yuan: Decimal
+    old_cust_sales_yuan: Decimal
+    prior_old_cust_sales_yuan: Decimal
+    eeka_mall_sales_yuan: Decimal
+    eeka_mall_qty: int
+    brand_mall_sales_yuan: Decimal
+    brand_mall_qty: int
+    prior_mall_sales_yuan: Decimal
+    new_member_paid_cnt: int
+    wecom_added_cum_cnt: int
+    wecom_added_period_cnt: int
+    ec_moment_target_cnt: int
+    ec_moment_done_cnt: int
+    ec_chat_target_cnt: int
+    ec_chat_done_cnt: int
+    ec_invite_target_cnt: int
+    ec_invite_done_cnt: int
+    recharge_principal_yuan: Decimal
+    recharge_prior_yuan: Decimal
+    pickup_pos_yuan: Decimal
+    pickup_cs_yuan: Decimal
+    stored_balance_yuan: Decimal
+    points_gain: int
+    points_used: int
+    points_total_deduct: int
+    gift_opening_stock: int
+    gift_closing_stock: int
+    gift_redeemed_cnt: int
+    gift_order_cnt: int
+    gift_driven_sales_yuan: Decimal
+
+
+def _d(val: Any) -> Decimal:
+    if val is None or val == "":
+        return ZERO
+    if isinstance(val, Decimal):
+        return val
+    return Decimal(str(val))
+
+
+def _q2(val: Decimal) -> Decimal:
+    return val.quantize(Q2, rounding=ROUND_HALF_UP)
+
+
+def _q2_float(val: Decimal) -> float:
+    return float(_q2(val))
+
+
+def _q2_str(val: Decimal) -> str:
+    return str(_q2(val))
+
+
+def _wan(yuan: Decimal) -> float:
+    return float(_q2(yuan / WAN_TO_YUAN))
+
+
+def _wan_exact_str(yuan: Decimal) -> str:
+    return str((yuan / WAN_TO_YUAN).quantize(Q6, rounding=ROUND_HALF_UP))
+
+
+def _pts_wan(points: int) -> float:
+    return float(_q2(Decimal(points) / WAN_TO_YUAN))
+
+
+def _pct(num: Decimal | int, den: Decimal | int) -> float | None:
+    d_den = Decimal(den)
+    if d_den == ZERO:
+        return None
+    return float(_q2(Decimal(num) / d_den * HUNDRED))
+
+
+def _yoy_pct(cur: Decimal | int | None, prior: Decimal | int | None) -> float | None:
+    if cur is None or prior is None:
+        return None
+    d_pri = Decimal(prior)
+    if d_pri <= ZERO:
+        return None
+    return float(_q2((Decimal(cur) - d_pri) / d_pri * HUNDRED))
+
+
+def _ratio_2(num: Decimal | int, den: Decimal | int) -> float | None:
+    d_den = Decimal(den)
+    if d_den == ZERO:
+        return None
+    return float(_q2(Decimal(num) / d_den))
+
+
+def _sort_rows(rows: list[dict[str, Any]], sort_by: str | None, sort_asc: bool, default_key: str) -> list[dict[str, Any]]:
+    key = sort_by or default_key
+    asc = sort_asc if sort_by else False
+
+    def _sort_tuple(item: dict[str, Any]) -> tuple[int, Any]:
+        val = item.get(key)
+        if val is None:
+            return (1, "")
+        if isinstance(val, str):
+            return (0, val)
+        return (0, val)
+
+    # None 始终排在末尾
+    non_null = [r for r in rows if r.get(key) is not None]
+    nulls = [r for r in rows if r.get(key) is None]
+    non_null.sort(key=lambda r: _sort_tuple(r)[1], reverse=not asc)
+    return non_null + nulls
+
+
+class MetricsEngine:
+    """零售经营四页确定性指标核算引擎（全量聚合现算比率、零浮点漂移）。"""
+
+    def __init__(
+        self,
+        *,
+        engine: Engine,
+        settings: AppSettings,
+        rule_store: RuleStore | None = None,
+        etl_pipeline: RetailEtlPipeline | None = None,
+    ) -> None:
+        self.engine = engine
+        self.settings = settings
+        self.rule_store = rule_store or RuleStore(engine=engine)
+        self.etl = etl_pipeline or RetailEtlPipeline(engine=engine, settings=settings)
+
+    # ------------------------------------------------------------------
+    # 内部上下文加载（版本解析 + 规则应用 + 行级运营负责人隔离 + 切片筛选）
+    # ------------------------------------------------------------------
+    def _resolve_version(self, version_id: str | None) -> DatasetVersionORM:
+        with Session(self.engine) as session:
+            if version_id:
+                ver = session.execute(
+                    select(DatasetVersionORM).where(DatasetVersionORM.version_id == version_id)
+                ).scalar_one_or_none()
+            else:
+                ver = session.execute(
+                    select(DatasetVersionORM)
+                    .where(DatasetVersionORM.is_active.is_(True), DatasetVersionORM.status == "ready")
+                    .order_by(DatasetVersionORM.created_at.desc())
+                ).scalars().first()
+                if ver is None:
+                    ver = session.execute(
+                        select(DatasetVersionORM)
+                        .where(DatasetVersionORM.status == "ready")
+                        .order_by(DatasetVersionORM.created_at.desc())
+                    ).scalars().first()
+            if ver is None:
+                raise MetricsNotFoundError(
+                    f"Dataset version not found: {version_id}" if version_id else "No ready dataset version available"
+                )
+            session.expunge(ver)
+            return ver
+
+    def _load_context(
+        self,
+        flt: DashboardFilter,
+        *,
+        load_daily: bool = False,
+        load_segments: bool = False,
+    ) -> dict[str, Any]:
+        ver = self._resolve_version(flt.version_id)
+        if not self.etl.is_materialized(ver.version_id):
+            self.etl.materialize_version(ver.version_id)
+            ver = self._resolve_version(ver.version_id)
+
+        if flt.rule_override is not None:
+            rule_id, rule_name, rule = 0, "试算预览规则", flt.rule_override
+        else:
+            rule_id, rule_name, rule = self.rule_store.get_active_profile()
+
+        with Session(self.engine) as session:
+            dims = session.execute(
+                select(DimStoreORM).where(DimStoreORM.version_id == ver.version_id)
+            ).scalars().all()
+            monthlies = session.execute(
+                select(FactStoreMonthlyORM).where(FactStoreMonthlyORM.version_id == ver.version_id)
+            ).scalars().all()
+            daily_rows = (
+                session.execute(
+                    select(FactStoreDailySalesORM).where(FactStoreDailySalesORM.version_id == ver.version_id)
+                ).scalars().all()
+                if load_daily
+                else []
+            )
+            seg_rows = (
+                session.execute(
+                    select(FactMemberSegmentORM).where(FactMemberSegmentORM.version_id == ver.version_id)
+                ).scalars().all()
+                if load_segments
+                else []
+            )
+
+        monthly_map = {m.store_name: m for m in monthlies}
+        scope_set = {s.strip() for s in flt.scope_supervisors if s and s.strip()}
+
+        # 构建全部（已按规则覆写 + 行级权限过滤）门店列表
+        scoped_stores: list[_ResolvedStore] = []
+        for d in dims:
+            m = monthly_map.get(d.store_name)
+            ov = rule.store_overrides.get(d.store_name)
+            sup = (ov.supervisor if ov and ov.supervisor is not None else d.supervisor) or "未分配"
+            if scope_set and sup not in scope_set:
+                continue
+            raw_brand = ov.brand_code if ov and ov.brand_code is not None else d.brand_code
+            brand = rule.resolve_brand(raw_brand)
+            is_closed = ov.is_closed if ov and ov.is_closed is not None else bool(d.is_closed)
+            if ov and ov.line_name is not None:
+                line = ov.line_name.strip() or "其它"
+            elif d.line_name:
+                line = d.line_name
+            elif not is_closed and brand in rule.line_brand_map:
+                line = rule.line_brand_map[brand]
+            else:
+                line = "其它"
+            biz_type = (ov.biz_type if ov and ov.biz_type is not None else d.biz_type) or "其它"
+
+            scoped_stores.append(
+                _ResolvedStore(
+                    store_name=d.store_name,
+                    store_code=d.store_code,
+                    supervisor=sup,
+                    line=line,
+                    brand=brand,
+                    biz_type=biz_type,
+                    store_level=d.store_level,
+                    combo_type=d.combo_type,
+                    is_closed=is_closed,
+                    target_yuan=_d(m.target_yuan) if m else ZERO,
+                    sales_yuan=_d(m.sales_yuan) if m else ZERO,
+                    prior_2101_yuan=_d(m.prior_2101_yuan) if m else ZERO,
+                    prior_4204_yuan=_d(m.prior_4204_yuan) if m else ZERO,
+                    orders_cnt=int(m.orders_cnt or 0) if m else 0,
+                    prior_orders_cnt=int(m.prior_orders_cnt or 0) if m else 0,
+                    units_cnt=int(m.units_cnt or 0) if m else 0,
+                    prior_units_cnt=int(m.prior_units_cnt or 0) if m else 0,
+                    big_order_cnt=int(m.big_order_cnt or 0) if m else 0,
+                    prior_big_order_cnt=int(m.prior_big_order_cnt or 0) if m else 0,
+                    four_plus_order_cnt=int(m.four_plus_order_cnt or 0) if m else 0,
+                    prior_four_plus_order_cnt=int(m.prior_four_plus_order_cnt or 0) if m else 0,
+                    new_cust_sales_yuan=_d(m.new_cust_sales_yuan) if m else ZERO,
+                    prior_new_cust_sales_yuan=_d(m.prior_new_cust_sales_yuan) if m else ZERO,
+                    old_cust_sales_yuan=_d(m.old_cust_sales_yuan) if m else ZERO,
+                    prior_old_cust_sales_yuan=_d(m.prior_old_cust_sales_yuan) if m else ZERO,
+                    eeka_mall_sales_yuan=_d(m.eeka_mall_sales_yuan) if m else ZERO,
+                    eeka_mall_qty=int(m.eeka_mall_qty or 0) if m else 0,
+                    brand_mall_sales_yuan=_d(m.brand_mall_sales_yuan) if m else ZERO,
+                    brand_mall_qty=int(m.brand_mall_qty or 0) if m else 0,
+                    prior_mall_sales_yuan=_d(m.prior_mall_sales_yuan) if m else ZERO,
+                    new_member_paid_cnt=int(m.new_member_paid_cnt or 0) if m else 0,
+                    wecom_added_cum_cnt=int(m.wecom_added_cum_cnt or 0) if m else 0,
+                    wecom_added_period_cnt=int(m.wecom_added_period_cnt or 0) if m else 0,
+                    ec_moment_target_cnt=int(m.ec_moment_target_cnt or 0) if m else 0,
+                    ec_moment_done_cnt=int(m.ec_moment_done_cnt or 0) if m else 0,
+                    ec_chat_target_cnt=int(m.ec_chat_target_cnt or 0) if m else 0,
+                    ec_chat_done_cnt=int(m.ec_chat_done_cnt or 0) if m else 0,
+                    ec_invite_target_cnt=int(m.ec_invite_target_cnt or 0) if m else 0,
+                    ec_invite_done_cnt=int(m.ec_invite_done_cnt or 0) if m else 0,
+                    recharge_principal_yuan=_d(m.recharge_principal_yuan) if m else ZERO,
+                    recharge_prior_yuan=_d(m.recharge_prior_yuan) if m else ZERO,
+                    pickup_pos_yuan=_d(m.pickup_pos_yuan) if m else ZERO,
+                    pickup_cs_yuan=_d(m.pickup_cs_yuan) if m else ZERO,
+                    stored_balance_yuan=_d(m.stored_balance_yuan) if m else ZERO,
+                    points_gain=int(m.points_gain or 0) if m else 0,
+                    points_used=int(m.points_used or 0) if m else 0,
+                    points_total_deduct=int(m.points_total_deduct or 0) if m else 0,
+                    gift_opening_stock=int(m.gift_opening_stock or 0) if m else 0,
+                    gift_closing_stock=int(m.gift_closing_stock or 0) if m else 0,
+                    gift_redeemed_cnt=int(m.gift_redeemed_cnt or 0) if m else 0,
+                    gift_order_cnt=int(m.gift_order_cnt or 0) if m else 0,
+                    gift_driven_sales_yuan=_d(m.gift_driven_sales_yuan) if m else ZERO,
+                )
+            )
+
+        # 维度筛选
+        f_line = (flt.line or "").strip()
+        f_sup = (flt.supervisor or "").strip()
+        f_brand = (flt.brand or "").strip().upper()
+        f_biz = (flt.biz_type or "").strip()
+
+        filtered = [
+            s
+            for s in scoped_stores
+            if (not f_line or s.line == f_line)
+            and (not f_sup or s.supervisor == f_sup)
+            and (not f_brand or s.brand == f_brand)
+            and (not f_biz or s.biz_type == f_biz)
+        ]
+
+        kw = (flt.keyword or "").strip().lower()
+        table_stores = [
+            s
+            for s in filtered
+            if not (flt.hide_closed_zero and s.is_closed and s.sales_yuan == ZERO and s.target_yuan == ZERO)
+            and (not kw or kw in s.store_name.lower() or kw in s.supervisor.lower())
+        ]
+
+        recon = json.loads(ver.reconciliation_json or "{}")
+        area_baselines = recon.get("area_baselines") or {}
+        is_full_region = (
+            not f_line and not f_sup and not f_brand and not f_biz and not scope_set
+        )
+
+        # 索引切片记录：store_name -> (segment_type, segment_key) -> FactMemberSegmentORM
+        seg_by_store: dict[str, dict[tuple[str, str], FactMemberSegmentORM]] = defaultdict(dict)
+        for sg in seg_rows:
+            seg_by_store[sg.store_name][(sg.segment_type, sg.segment_key)] = sg
+
+        meta = {
+            "version_id": ver.version_id,
+            "title": ver.title,
+            "region": area_baselines.get("target_region") or self.settings.default_region_name,
+            "target_month": ver.target_month,
+            "period_start": ver.period_start,
+            "period_end": ver.period_end,
+            "area_code": ver.area_code,
+            "upstream_job_id": ver.upstream_job_id,
+            "rule_id": rule_id,
+            "rule_name": rule_name,
+            "rule_hash": rule.compute_rule_hash(),
+            "reconciliation_passed": bool(recon.get("all_passed")),
+            "matched_store_count": len(filtered),
+            "table_row_count": len(table_stores),
+            "is_full_region": is_full_region,
+            "filters": {
+                "line": f_line or None,
+                "supervisor": f_sup or None,
+                "brand": f_brand or None,
+                "biz_type": f_biz or None,
+                "hide_closed_zero": bool(flt.hide_closed_zero),
+                "keyword": flt.keyword,
+            },
+        }
+        return {
+            "ver": ver,
+            "rule": rule,
+            "recon": recon,
+            "area_baselines": area_baselines,
+            "scoped_stores": scoped_stores,
+            "filtered": filtered,
+            "table_stores": table_stores,
+            "daily_rows": daily_rows,
+            "seg_by_store": seg_by_store,
+            "is_full_region": is_full_region,
+            "meta": meta,
+        }
+
+    def _prior_sales_of(self, s: _ResolvedStore, rule: RuleProfileConfig) -> Decimal:
+        if rule.caliber.prior_sales_source == "4204":
+            return s.prior_4204_yuan
+        return s.prior_2101_yuan
+
+    def _pickup_of(self, s: _ResolvedStore, rule: RuleProfileConfig) -> Decimal:
+        if rule.caliber.recharge_pickup_source == "cs_card":
+            return s.pickup_cs_yuan
+        return s.pickup_pos_yuan
+
+    def _ec_invite_of(
+        self,
+        store_name: str,
+        s: _ResolvedStore,
+        seg_by_store: dict[str, dict[tuple[str, str], FactMemberSegmentORM]],
+        rule: RuleProfileConfig,
+    ) -> tuple[int, int]:
+        """按规则白名单动态汇总单店 EC 邀约维护（空列表 = 全部任务；默认核心 5 类）。"""
+        store_segs = seg_by_store.get(store_name, {})
+        task_rows = [sg for (st, _sk), sg in store_segs.items() if st == "ec_invite_task"]
+        if not task_rows:
+            return s.ec_invite_target_cnt, s.ec_invite_done_cnt
+        selected = set(rule.caliber.ec_invite_task_names or [])
+        if not selected:
+            return (
+                sum(int(sg.member_cnt) for sg in task_rows),
+                sum(int(sg.buyer_cnt) for sg in task_rows),
+            )
+        return (
+            sum(int(sg.member_cnt) for sg in task_rows if sg.segment_key in selected),
+            sum(int(sg.buyer_cnt) for sg in task_rows if sg.segment_key in selected),
+        )
+
+    # ------------------------------------------------------------------
+    # 筛选选项与版本元信息
+    # ------------------------------------------------------------------
+    def get_filter_options(
+        self,
+        *,
+        version_id: str | None = None,
+        scope_supervisors: tuple[str, ...] = (),
+        rule_override: RuleProfileConfig | None = None,
+    ) -> dict[str, Any]:
+        ctx = self._load_context(
+            DashboardFilter(
+                version_id=version_id,
+                scope_supervisors=scope_supervisors,
+                rule_override=rule_override,
+            ),
+            load_daily=False,
+            load_segments=False,
+        )
+        rule: RuleProfileConfig = ctx["rule"]
+        stores: list[_ResolvedStore] = ctx["scoped_stores"]
+        recon = ctx["recon"]
+        ab = ctx["area_baselines"]
+
+        lines_seen = {s.line for s in stores if s.line}
+        lines = [x for x in LINE_ORDER if x in lines_seen] + sorted(lines_seen - set(LINE_ORDER))
+        sups = sorted({s.supervisor for s in stores if s.supervisor and s.supervisor != "未分配"})
+        if any(s.supervisor == "未分配" for s in stores):
+            sups.append("未分配")
+        brand_order = ("K", "N", "R", "E", "C", "X", "M", "其它")
+        brands_seen = {s.brand for s in stores if s.brand}
+        brands_ordered = [b for b in brand_order if b in brands_seen] + sorted(brands_seen - set(brand_order))
+        biz_seen = {s.biz_type for s in stores if s.biz_type}
+        biz_types = [b for b in BIZ_TYPE_ORDER if b in biz_seen] + sorted(biz_seen - set(BIZ_TYPE_ORDER))
+
+        four_way_src = (recon.get("four_way_sales_wan") or {}).get("sources") or {}
+        four_way_val = next((v for v in four_way_src.values() if v is not None), None)
+
+        return {
+            "version": {
+                **ctx["meta"],
+                "four_way_sales_wan": four_way_val,
+            },
+            "rule": {
+                "id": ctx["meta"]["rule_id"],
+                "name": ctx["meta"]["rule_name"],
+                "rule_hash": ctx["meta"]["rule_hash"],
+                "caliber": rule.caliber.model_dump(mode="json"),
+                "thresholds": rule.thresholds.model_dump(mode="json"),
+                "brand_labels": rule.brand_labels,
+            },
+            "options": {
+                "lines": lines,
+                "supervisors": sups,
+                "brands": [{"code": b, "label": rule.brand_labels.get(b, b)} for b in brands_ordered],
+                "biz_types": biz_types,
+                "ec_all_task_names": list(ab.get("ec_all_task_names") or DEFAULT_CORE_INVITE_TASKS),
+            },
+            "total_store_count": len(stores),
+            "active_store_count": sum(1 for s in stores if not s.is_closed),
+        }
+
+    # ------------------------------------------------------------------
+    # 第 1 页 · 数据概览
+    # ------------------------------------------------------------------
+    def get_overview(self, flt: DashboardFilter) -> dict[str, Any]:
+        ctx = self._load_context(flt, load_daily=True, load_segments=False)
+        rule: RuleProfileConfig = ctx["rule"]
+        stores: list[_ResolvedStore] = ctx["filtered"]
+        table_stores: list[_ResolvedStore] = ctx["table_stores"]
+        is_full: bool = ctx["is_full_region"]
+        ab = ctx["area_baselines"]
+        area_4203 = ab.get("area_4203") or {}
+
+        sales_yuan = sum((s.sales_yuan for s in stores), ZERO)
+        target_yuan = sum((s.target_yuan for s in stores), ZERO)
+        prior_yuan = sum((self._prior_sales_of(s, rule) for s in stores), ZERO)
+
+        orders_cnt = sum(s.orders_cnt for s in stores)
+        p_orders_cnt = sum(s.prior_orders_cnt for s in stores)
+        units_cnt = sum(s.units_cnt for s in stores)
+        p_units_cnt = sum(s.prior_units_cnt for s in stores)
+        prior_4204_total = sum((s.prior_4204_yuan for s in stores), ZERO)
+
+        if is_full and area_4203:
+            atv_d = _d(area_4203.get("atv_yuan")) if area_4203.get("atv_yuan") is not None else None
+            p_atv_d = _d(area_4203.get("prior_atv_yuan")) if area_4203.get("prior_atv_yuan") is not None else None
+            upt_d = _d(area_4203.get("upt")) if area_4203.get("upt") is not None else None
+            p_upt_d = _d(area_4203.get("prior_upt")) if area_4203.get("prior_upt") is not None else None
+            big_cnt = int(area_4203.get("big_order_cnt") or 0)
+            p_big_cnt = int(area_4203.get("prior_big_order_cnt") or 0)
+            four_pct_d = _d(area_4203.get("four_plus_rate_pct"))
+            p_four_pct_d = _d(area_4203.get("prior_four_plus_rate_pct"))
+            new_sales_yuan = _d(area_4203.get("new_cust_sales_yuan"))
+            p_new_sales_yuan = _d(area_4203.get("prior_new_cust_sales_yuan"))
+            old_sales_yuan = _d(area_4203.get("old_cust_sales_yuan"))
+            p_old_sales_yuan = _d(area_4203.get("prior_old_cust_sales_yuan"))
+        else:
+            atv_d = _q2(sales_yuan / Decimal(orders_cnt)) if orders_cnt > 0 else None
+            p_atv_d = _q2(prior_4204_total / Decimal(p_orders_cnt)) if p_orders_cnt > 0 else None
+            upt_d = _q2(Decimal(units_cnt) / Decimal(orders_cnt)) if orders_cnt > 0 else None
+            p_upt_d = _q2(Decimal(p_units_cnt) / Decimal(p_orders_cnt)) if p_orders_cnt > 0 else None
+            big_cnt = sum(s.big_order_cnt for s in stores)
+            p_big_cnt = sum(s.prior_big_order_cnt for s in stores)
+            four_cnt = sum(s.four_plus_order_cnt for s in stores)
+            p_four_cnt = sum(s.prior_four_plus_order_cnt for s in stores)
+            four_pct_d = _q2(Decimal(four_cnt) / Decimal(orders_cnt) * HUNDRED) if orders_cnt > 0 else None
+            p_four_pct_d = _q2(Decimal(p_four_cnt) / Decimal(p_orders_cnt) * HUNDRED) if p_orders_cnt > 0 else None
+            new_sales_yuan = sum((s.new_cust_sales_yuan for s in stores), ZERO)
+            p_new_sales_yuan = sum((s.prior_new_cust_sales_yuan for s in stores), ZERO)
+            old_sales_yuan = sum((s.old_cust_sales_yuan for s in stores), ZERO)
+            p_old_sales_yuan = sum((s.prior_old_cust_sales_yuan for s in stores), ZERO)
+
+        cust_total = new_sales_yuan + old_sales_yuan
+        delta_yuan = sales_yuan - prior_yuan
+
+        kpis = {
+            "sales": {
+                "achieved_wan": _wan(sales_yuan),
+                "achieved_wan_exact": _wan_exact_str(sales_yuan),
+                "achieved_yuan": _q2_str(sales_yuan),
+                "yoy_pct": _yoy_pct(sales_yuan, prior_yuan),
+                "four_way_reconciled": bool((ctx["recon"].get("four_way_sales_wan") or {}).get("exact_match")),
+            },
+            "completion": {
+                "rate_pct": _pct(sales_yuan, target_yuan),
+                "target_wan": _wan(target_yuan),
+                "target_yuan": _q2_str(target_yuan),
+            },
+            "prior_sales": {
+                "prior_wan": _wan(prior_yuan),
+                "prior_yuan": _q2_str(prior_yuan),
+                "delta_wan": _wan(delta_yuan),
+                "delta_yuan": _q2_str(delta_yuan),
+                "source": rule.caliber.prior_sales_source,
+            },
+            "basket": {
+                "atv_yuan": _q2_float(atv_d) if atv_d is not None else None,
+                "prior_atv_yuan": _q2_float(p_atv_d) if p_atv_d is not None else None,
+                "atv_yoy_pct": _yoy_pct(atv_d, p_atv_d),
+                "upt": _q2_float(upt_d) if upt_d is not None else None,
+                "prior_upt": _q2_float(p_upt_d) if p_upt_d is not None else None,
+                "upt_yoy_pct": _yoy_pct(upt_d, p_upt_d),
+            },
+            "orders_quality": {
+                "big_order_cnt": big_cnt,
+                "prior_big_order_cnt": p_big_cnt,
+                "big_order_yoy_pct": _yoy_pct(big_cnt, p_big_cnt),
+                "four_plus_rate_pct": _q2_float(four_pct_d) if four_pct_d is not None else None,
+                "prior_four_plus_rate_pct": _q2_float(p_four_pct_d) if p_four_pct_d is not None else None,
+                "four_plus_yoy_pct": _yoy_pct(four_pct_d, p_four_pct_d),
+            },
+            "new_customer": {
+                "sales_wan": _wan(new_sales_yuan),
+                "prior_sales_wan": _wan(p_new_sales_yuan),
+                "yoy_pct": _yoy_pct(new_sales_yuan, p_new_sales_yuan),
+                "share_pct": _pct(new_sales_yuan, cust_total),
+            },
+            "old_customer": {
+                "sales_wan": _wan(old_sales_yuan),
+                "prior_sales_wan": _wan(p_old_sales_yuan),
+                "yoy_pct": _yoy_pct(old_sales_yuan, p_old_sales_yuan),
+                "share_pct": _pct(old_sales_yuan, cust_total),
+            },
+        }
+
+        rankings = {
+            "line": self._build_ranking(stores, "line", sales_yuan, rule),
+            "supervisor": self._build_ranking(stores, "supervisor", sales_yuan, rule),
+            "brand": self._build_ranking(stores, "brand", sales_yuan, rule),
+            "biz_type": self._build_ranking(stores, "biz_type", sales_yuan, rule),
+        }
+
+        # 每日全渠道与同期对照趋势（按 MM-DD 对齐）
+        filtered_names = {s.store_name for s in stores}
+        daily_trend = self._build_daily_trend(ctx["daily_rows"], filtered_names)
+
+        # 13 列单店明细
+        store_rows: list[dict[str, Any]] = []
+        for s in table_stores:
+            spri = self._prior_sales_of(s, rule)
+            s_atv = _q2(s.sales_yuan / Decimal(s.orders_cnt)) if s.orders_cnt > 0 else None
+            sp_atv = _q2(s.prior_4204_yuan / Decimal(s.prior_orders_cnt)) if s.prior_orders_cnt > 0 else None
+            s_upt = _q2(Decimal(s.units_cnt) / Decimal(s.orders_cnt)) if s.orders_cnt > 0 else None
+            sp_upt = _q2(Decimal(s.prior_units_cnt) / Decimal(s.prior_orders_cnt)) if s.prior_orders_cnt > 0 else None
+            s_four = _pct(s.four_plus_order_cnt, s.orders_cnt)
+            sp_four = _pct(s.prior_four_plus_order_cnt, s.prior_orders_cnt)
+            store_rows.append(
+                {
+                    "store_name": s.store_name,
+                    "supervisor": s.supervisor,
+                    "brand": s.brand,
+                    "line": s.line,
+                    "biz_type": s.biz_type,
+                    "is_closed": s.is_closed,
+                    "target_wan": _wan(s.target_yuan),
+                    "sales_wan": _wan(s.sales_yuan),
+                    "completion_rate_pct": _pct(s.sales_yuan, s.target_yuan),
+                    "prior_wan": _wan(spri),
+                    "yoy_pct": _yoy_pct(s.sales_yuan, spri),
+                    "atv_yuan": _q2_float(s_atv) if s_atv is not None else None,
+                    "atv_yoy_pct": _yoy_pct(s_atv, sp_atv),
+                    "upt": _q2_float(s_upt) if s_upt is not None else None,
+                    "upt_yoy_pct": _yoy_pct(s_upt, sp_upt),
+                    "big_order_cnt": s.big_order_cnt,
+                    "big_order_yoy_pct": _yoy_pct(s.big_order_cnt, s.prior_big_order_cnt),
+                    "four_plus_rate_pct": s_four,
+                    "four_plus_yoy_pct": _yoy_pct(
+                        Decimal(str(s_four)) if s_four is not None else None,
+                        Decimal(str(sp_four)) if sp_four is not None else None,
+                    ),
+                }
+            )
+
+        store_rows = _sort_rows(store_rows, flt.sort_by, flt.sort_asc, default_key="sales_wan")
+
+        return {
+            "meta": ctx["meta"],
+            "kpis": kpis,
+            "rankings": rankings,
+            "daily_trend": daily_trend,
+            "store_rows": store_rows,
+            "caliber_notes": [
+                f"门店同期当前采用 {rule.caliber.prior_sales_source} 口径（默认 2101 店铺明细，与区域总计 100% 勾稽）。",
+                "品牌 L 已按规则并入 N 品牌，管理条线统一为 KR / N / XCEM；全站统一称谓「运营负责人」。",
+                "四维排名卡统一按目标完成率降序（无目标排末尾），并附业绩占比与同比。",
+                "每日销售趋势统计全渠道整体业绩（2106_current），对照去年同期（2106_prior）。",
+            ],
+        }
+
+    def _build_ranking(
+        self,
+        stores: list[_ResolvedStore],
+        dim_attr: str,
+        total_sales_yuan: Decimal,
+        rule: RuleProfileConfig,
+    ) -> list[dict[str, Any]]:
+        buckets: dict[str, dict[str, Any]] = {}
+        for s in stores:
+            k = getattr(s, dim_attr) or "其它"
+            if k not in buckets:
+                buckets[k] = {"sales": ZERO, "target": ZERO, "prior": ZERO, "cnt": 0}
+            b = buckets[k]
+            b["sales"] += s.sales_yuan
+            b["target"] += s.target_yuan
+            b["prior"] += self._prior_sales_of(s, rule)
+            b["cnt"] += 1
+
+        items: list[dict[str, Any]] = []
+        for k, b in buckets.items():
+            if b["sales"] == ZERO and b["target"] == ZERO:
+                continue
+            rate = _pct(b["sales"], b["target"])
+            label = rule.brand_labels.get(k, k) if dim_attr == "brand" else k
+            items.append(
+                {
+                    "key": k,
+                    "label": label,
+                    "sales_wan": _wan(b["sales"]),
+                    "target_wan": _wan(b["target"]),
+                    "prior_wan": _wan(b["prior"]),
+                    "completion_rate_pct": rate,
+                    "sales_share_pct": _pct(b["sales"], total_sales_yuan),
+                    "yoy_pct": _yoy_pct(b["sales"], b["prior"]),
+                    "store_count": b["cnt"],
+                    "_sort_rate": Decimal(str(rate)) if rate is not None else Decimal("-1"),
+                    "_sort_sales": b["sales"],
+                }
+            )
+        items.sort(key=lambda x: (x["_sort_rate"], x["_sort_sales"]), reverse=True)
+        for idx, it in enumerate(items, start=1):
+            it["rank"] = idx
+            it.pop("_sort_rate", None)
+            it.pop("_sort_sales", None)
+        return items
+
+    def _build_daily_trend(
+        self,
+        daily_rows: list[FactStoreDailySalesORM],
+        allowed_stores: set[str],
+    ) -> list[dict[str, Any]]:
+        cur_total: dict[str, Decimal] = defaultdict(lambda: ZERO)
+        cur_mall: dict[str, Decimal] = defaultdict(lambda: ZERO)
+        cur_date_map: dict[str, str] = {}
+        pri_total: dict[str, Decimal] = defaultdict(lambda: ZERO)
+        pri_date_map: dict[str, str] = {}
+
+        for row in daily_rows:
+            if row.store_name not in allowed_stores:
+                continue
+            dt = row.sale_date or ""
+            if len(dt) < 10:
+                continue
+            md = dt[5:10]  # MM-DD
+            amt = _d(row.sales_yuan)
+            if row.period_type == "current":
+                cur_total[md] += amt
+                cur_date_map[md] = dt
+                if row.channel_group in ("eeka_mall", "brand_mall"):
+                    cur_mall[md] += amt
+            elif row.period_type == "prior":
+                pri_total[md] += amt
+                pri_date_map[md] = dt
+
+        all_days = sorted(set(cur_total.keys()) | set(pri_total.keys()))
+        out: list[dict[str, Any]] = []
+        for md in all_days:
+            c_amt = cur_total[md]
+            p_amt = pri_total[md]
+            m_amt = cur_mall[md]
+            out.append(
+                {
+                    "day_label": md.replace("-", "/"),
+                    "sale_date": cur_date_map.get(md),
+                    "prior_date": pri_date_map.get(md),
+                    "sales_wan": _wan(c_amt),
+                    "prior_sales_wan": _wan(p_amt),
+                    "mall_sales_wan": _wan(m_amt),
+                    "yoy_pct": _yoy_pct(c_amt, p_amt),
+                }
+            )
+        return out
+
+    # ------------------------------------------------------------------
+    # 第 2 页 · 线上销售
+    # ------------------------------------------------------------------
+    def get_online_sales(self, flt: DashboardFilter) -> dict[str, Any]:
+        ctx = self._load_context(flt, load_daily=False, load_segments=True)
+        rule: RuleProfileConfig = ctx["rule"]
+        stores: list[_ResolvedStore] = ctx["filtered"]
+        table_stores: list[_ResolvedStore] = ctx["table_stores"]
+        seg_by_store = ctx["seg_by_store"]
+
+        total_sales_yuan = sum((s.sales_yuan for s in stores), ZERO)
+        eeka_yuan = sum((s.eeka_mall_sales_yuan for s in stores), ZERO)
+        eeka_qty = sum(s.eeka_mall_qty for s in stores)
+        brand_mall_yuan = sum((s.brand_mall_sales_yuan for s in stores), ZERO)
+        brand_mall_qty = sum(s.brand_mall_qty for s in stores)
+        mall_total_yuan = eeka_yuan + brand_mall_yuan
+        mall_total_qty = eeka_qty + brand_mall_qty
+        prior_mall_yuan = sum((s.prior_mall_sales_yuan for s in stores), ZERO)
+
+        new_paid = sum(s.new_member_paid_cnt for s in stores)
+        wx_cum = sum(s.wecom_added_cum_cnt for s in stores)
+        wx_per = sum(s.wecom_added_period_cnt for s in stores)
+        wx_cum_rate = _pct(wx_cum, new_paid)
+        wx_per_rate = _pct(wx_per, new_paid)
+        wx_active_rate = wx_per_rate if rule.caliber.wecom_mode == "period_new" else wx_cum_rate
+
+        mom_t = sum(s.ec_moment_target_cnt for s in stores)
+        mom_d = sum(s.ec_moment_done_cnt for s in stores)
+        chat_t = sum(s.ec_chat_target_cnt for s in stores)
+        chat_d = sum(s.ec_chat_done_cnt for s in stores)
+        exec_t = mom_t + chat_t
+        exec_d = mom_d + chat_d
+
+        inv_t = 0
+        inv_d = 0
+        for s in stores:
+            st_t, st_d = self._ec_invite_of(s.store_name, s, seg_by_store, rule)
+            inv_t += st_t
+            inv_d += st_d
+
+        sel_tasks = rule.caliber.ec_invite_task_names
+        if not sel_tasks:
+            task_scope_label = "全部邀约任务"
+        elif set(sel_tasks) == set(DEFAULT_CORE_INVITE_TASKS):
+            task_scope_label = "核心5类"
+        else:
+            task_scope_label = f"自定义{len(sel_tasks)}类"
+
+        kpis = {
+            "mall_sales": {
+                "total_wan": _wan(mall_total_yuan),
+                "total_yuan": _q2_str(mall_total_yuan),
+                "total_qty": mall_total_qty,
+                "share_of_total_sales_pct": _pct(mall_total_yuan, total_sales_yuan),
+                "prior_mall_wan": _wan(prior_mall_yuan),
+                "yoy_pct": _yoy_pct(mall_total_yuan, prior_mall_yuan),
+            },
+            "wecom": {
+                "active_mode": rule.caliber.wecom_mode,
+                "active_rate_pct": wx_active_rate,
+                "cumulative_rate_pct": wx_cum_rate,
+                "period_rate_pct": wx_per_rate,
+                "new_member_paid_cnt": new_paid,
+                "added_cum_cnt": wx_cum,
+                "added_period_cnt": wx_per,
+                "unadded_cum_cnt": max(0, new_paid - wx_cum),
+                "unadded_period_cnt": max(0, new_paid - wx_per),
+            },
+            "task_exec": {
+                "rate_pct": _pct(exec_d, exec_t),
+                "target_cnt": exec_t,
+                "done_cnt": exec_d,
+                "pending_cnt": max(0, exec_t - exec_d),
+            },
+            "invite_maintenance": {
+                "rate_pct": _pct(inv_d, inv_t),
+                "target_cnt": inv_t,
+                "done_cnt": inv_d,
+                "pending_cnt": max(0, inv_t - inv_d),
+                "task_scope_label": task_scope_label,
+                "selected_task_names": list(sel_tasks),
+            },
+        }
+
+        mall_breakdown = {
+            "channels": [
+                {
+                    "key": "eeka_mall",
+                    "label": "EEKA 商城",
+                    "qty": eeka_qty,
+                    "sales_wan": _wan(eeka_yuan),
+                    "sales_yuan": _q2_str(eeka_yuan),
+                    "mall_share_pct": _pct(eeka_yuan, mall_total_yuan),
+                    "total_sales_share_pct": _pct(eeka_yuan, total_sales_yuan),
+                },
+                {
+                    "key": "brand_mall",
+                    "label": "品牌商城小程序",
+                    "qty": brand_mall_qty,
+                    "sales_wan": _wan(brand_mall_yuan),
+                    "sales_yuan": _q2_str(brand_mall_yuan),
+                    "mall_share_pct": _pct(brand_mall_yuan, mall_total_yuan),
+                    "total_sales_share_pct": _pct(brand_mall_yuan, total_sales_yuan),
+                },
+            ],
+            "total": {
+                "qty": mall_total_qty,
+                "sales_wan": _wan(mall_total_yuan),
+                "sales_yuan": _q2_str(mall_total_yuan),
+                "mall_share_pct": 100.0 if mall_total_yuan != ZERO else None,
+                "total_sales_share_pct": _pct(mall_total_yuan, total_sales_yuan),
+            },
+        }
+
+        task_progress = [
+            {"key": "moment", "label": "朋友圈", "target_cnt": mom_t, "done_cnt": mom_d, "rate_pct": _pct(mom_d, mom_t)},
+            {"key": "chat", "label": "群发", "target_cnt": chat_t, "done_cnt": chat_d, "rate_pct": _pct(chat_d, chat_t)},
+            {
+                "key": "invite",
+                "label": f"邀约维护（{task_scope_label}）",
+                "target_cnt": inv_t,
+                "done_cnt": inv_d,
+                "rate_pct": _pct(inv_d, inv_t),
+            },
+        ]
+
+        store_rows: list[dict[str, Any]] = []
+        for s in table_stores:
+            e_t = s.ec_moment_target_cnt + s.ec_chat_target_cnt
+            e_d = s.ec_moment_done_cnt + s.ec_chat_done_cnt
+            i_t, i_d = self._ec_invite_of(s.store_name, s, seg_by_store, rule)
+            wx_num = s.wecom_added_period_cnt if rule.caliber.wecom_mode == "period_new" else s.wecom_added_cum_cnt
+            store_rows.append(
+                {
+                    "store_name": s.store_name,
+                    "supervisor": s.supervisor,
+                    "total_sales_wan": _wan(s.sales_yuan),
+                    "eeka_mall_qty": s.eeka_mall_qty,
+                    "eeka_mall_sales_wan": _wan(s.eeka_mall_sales_yuan),
+                    "eeka_mall_share_pct": _pct(s.eeka_mall_sales_yuan, s.sales_yuan),
+                    "brand_mall_qty": s.brand_mall_qty,
+                    "brand_mall_sales_wan": _wan(s.brand_mall_sales_yuan),
+                    "brand_mall_share_pct": _pct(s.brand_mall_sales_yuan, s.sales_yuan),
+                    "new_member_paid_cnt": s.new_member_paid_cnt,
+                    "wecom_added_cum_cnt": s.wecom_added_cum_cnt,
+                    "wecom_added_period_cnt": s.wecom_added_period_cnt,
+                    "wecom_rate_pct": _pct(wx_num, s.new_member_paid_cnt),
+                    "exec_target_cnt": e_t,
+                    "exec_done_cnt": e_d,
+                    "exec_rate_pct": _pct(e_d, e_t),
+                    "invite_target_cnt": i_t,
+                    "invite_done_cnt": i_d,
+                    "invite_rate_pct": _pct(i_d, i_t),
+                }
+            )
+
+        store_rows = _sort_rows(store_rows, flt.sort_by, flt.sort_asc, default_key="total_sales_wan")
+
+        return {
+            "meta": ctx["meta"],
+            "kpis": kpis,
+            "mall_breakdown": mall_breakdown,
+            "task_progress": task_progress,
+            "store_rows": store_rows,
+            "caliber_notes": [
+                "商城销售额取 2106 全品牌明细拆分「EEKA 商城」与「品牌商城小程序」，同比对照 2106_prior。",
+                "企微添加率同时返回「累计已加」与「期间新加」两组口径，可在规则配置自由切换主展示口径。",
+                "EC 朋友圈与群发已剔除「无需发送」与「创建失败」；邀约维护默认统计核心 5 类并支持自由勾选全部 13 类。",
+            ],
+        }
+
+    # ------------------------------------------------------------------
+    # 第 3 页 · 会员结构
+    # ------------------------------------------------------------------
+    def get_member_structure(self, flt: DashboardFilter) -> dict[str, Any]:
+        ctx = self._load_context(flt, load_daily=False, load_segments=True)
+        rule: RuleProfileConfig = ctx["rule"]
+        stores: list[_ResolvedStore] = ctx["filtered"]
+        table_stores: list[_ResolvedStore] = ctx["table_stores"]
+        seg_by_store = ctx["seg_by_store"]
+
+        tier_mem = {t: 0 for t in CARD_TIERS}
+        tier_buy = {t: 0 for t in CARD_TIERS}
+        tier_amt = {t: ZERO for t in CARD_TIERS}
+        tier_pbuy = {t: 0 for t in CARD_TIERS}
+        tier_pamt = {t: ZERO for t in CARD_TIERS}
+
+        dur_base = {d: 0 for d in DURATION_KEYS}
+        dur_buy = {d: 0 for d in DURATION_KEYS}
+        dur_amt = {d: ZERO for d in DURATION_KEYS}
+        dur_pamt = {d: ZERO for d in DURATION_KEYS}
+
+        bday_4104_cnt = 0
+        bd_4302_base = 0
+        bd_4302_buy = 0
+        bd_4302_pbase = 0
+        bd_4302_pbuy = 0
+
+        for s in stores:
+            smap = seg_by_store.get(s.store_name, {})
+            for t in CARD_TIERS:
+                sg = smap.get(("card_tier", t))
+                if sg is not None:
+                    tier_mem[t] += int(sg.member_cnt)
+                    tier_buy[t] += int(sg.buyer_cnt)
+                    tier_amt[t] += _d(sg.contrib_yuan)
+                    tier_pbuy[t] += int(sg.prior_buyer_cnt)
+                    tier_pamt[t] += _d(sg.prior_contrib_yuan)
+            for dk in DURATION_KEYS:
+                sg = smap.get(("duration", dk))
+                if sg is not None:
+                    dur_base[dk] += int(sg.member_cnt)
+                    dur_buy[dk] += int(sg.buyer_cnt)
+                    dur_amt[dk] += _d(sg.contrib_yuan)
+                    dur_pamt[dk] += _d(sg.prior_contrib_yuan)
+            sb_all = smap.get(("birthday", "4104_all"))
+            if sb_all is not None:
+                bday_4104_cnt += int(sb_all.member_cnt)
+            sb_4302 = smap.get(("birthday", "4302_active_dormant"))
+            if sb_4302 is not None:
+                bd_4302_base += int(sb_4302.member_cnt)
+                bd_4302_buy += int(sb_4302.buyer_cnt)
+                bd_4302_pbase += int(sb_4302.prior_member_cnt)
+                bd_4302_pbuy += int(sb_4302.prior_buyer_cnt)
+
+        tot_mem = sum(tier_mem.values())
+        tot_buy = sum(tier_buy.values())
+        tot_pbuy = sum(tier_pbuy.values())
+        tot_amt = sum(tier_amt.values(), ZERO)
+        tot_pamt = sum(tier_pamt.values(), ZERO)
+
+        avg_contrib = _q2(tot_amt / Decimal(tot_buy)) if tot_buy > 0 else None
+        p_avg_contrib = _q2(tot_pamt / Decimal(tot_pbuy)) if tot_pbuy > 0 else None
+
+        bday_display_cnt = (
+            bd_4302_base if rule.caliber.birthday_source == "4302_active_dormant" else bday_4104_cnt
+        )
+        bd_rate = _pct(bd_4302_buy, bd_4302_base)
+        bd_prate = _pct(bd_4302_pbuy, bd_4302_pbase)
+
+        kpis = {
+            "total_members": {
+                "count": tot_mem,
+                "buyer_ratio_pct": _pct(tot_buy, tot_mem),
+                "source": "4104",
+            },
+            "purchasing_members": {
+                "count": tot_buy,
+                "prior_count": tot_pbuy,
+                "yoy_pct": _yoy_pct(tot_buy, tot_pbuy),
+                "source": "4113",
+            },
+            "member_sales": {
+                "sales_wan": _wan(tot_amt),
+                "sales_yuan": _q2_str(tot_amt),
+                "prior_sales_wan": _wan(tot_pamt),
+                "yoy_pct": _yoy_pct(tot_amt, tot_pamt),
+                "source": "4113",
+            },
+            "avg_contrib": {
+                "per_buyer_yuan": _q2_float(avg_contrib) if avg_contrib is not None else None,
+                "prior_per_buyer_yuan": _q2_float(p_avg_contrib) if p_avg_contrib is not None else None,
+                "yoy_pct": _yoy_pct(avg_contrib, p_avg_contrib),
+            },
+            "birthday": {
+                "source": rule.caliber.birthday_source,
+                "count": bday_display_cnt,
+                "count_4104_all": bday_4104_cnt,
+                "count_4302_active_dormant": bd_4302_base,
+                "repurchase_buyer_cnt": bd_4302_buy,
+                "repurchase_rate_pct": bd_rate,
+                "prior_repurchase_rate_pct": bd_prate,
+                "repurchase_rate_yoy_pct": _yoy_pct(
+                    Decimal(str(bd_rate)) if bd_rate is not None else None,
+                    Decimal(str(bd_prate)) if bd_prate is not None else None,
+                ),
+                "gold_birthday_count": None,
+                "gold_birthday_note": "BI 暂无卡级×生日独立交叉数据源，按规范透明留空（严禁倒推编造）",
+            },
+        }
+
+        tier_distribution = [
+            {
+                "tier": t,
+                "member_cnt": tier_mem[t],
+                "member_share_pct": _pct(tier_mem[t], tot_mem),
+                "buyer_cnt": tier_buy[t],
+                "contrib_wan": _wan(tier_amt[t]),
+                "prior_contrib_wan": _wan(tier_pamt[t]),
+                "yoy_pct": _yoy_pct(tier_amt[t], tier_pamt[t]),
+            }
+            for t in CARD_TIERS
+        ]
+
+        tot_dur_base = sum(dur_base.values())
+        duration_distribution = [
+            {
+                "bucket": dk,
+                "label": DURATION_LABELS[dk],
+                "member_cnt": dur_base[dk],
+                "member_share_pct": _pct(dur_base[dk], tot_dur_base),
+                "buyer_cnt": dur_buy[dk],
+                "contrib_wan": _wan(dur_amt[dk]),
+                "prior_contrib_wan": _wan(dur_pamt[dk]),
+                "yoy_pct": _yoy_pct(dur_amt[dk], dur_pamt[dk]),
+            }
+            for dk in DURATION_KEYS
+        ]
+
+        # 19 列二级分组单店明细
+        store_rows: list[dict[str, Any]] = []
+        for s in table_stores:
+            smap = seg_by_store.get(s.store_name, {})
+            tm = [int(smap[("card_tier", t)].member_cnt) if ("card_tier", t) in smap else 0 for t in CARD_TIERS]
+            gp = smap.get(("gold_plus", "all"))
+            bd = smap.get(("birthday", "4302_active_dormant"))
+            d6a = smap.get(("duration", "6A"))
+            gp_base = int(gp.member_cnt) if gp else 0
+            gp_buy = int(gp.buyer_cnt) if gp else 0
+            gp_amt = _d(gp.contrib_yuan) if gp else ZERO
+            bd_base = int(bd.member_cnt) if bd else 0
+            bd_buy = int(bd.buyer_cnt) if bd else 0
+            bd_amt = _d(bd.contrib_yuan) if bd else ZERO
+            s6a_base = int(d6a.member_cnt) if d6a else 0
+            s6a_buy = int(d6a.buyer_cnt) if d6a else 0
+            s6a_amt = _d(d6a.contrib_yuan) if d6a else ZERO
+            store_rows.append(
+                {
+                    "store_name": s.store_name,
+                    "supervisor": s.supervisor,
+                    "member_total": sum(tm),
+                    "tier_black_gold": tm[0],
+                    "tier_gold": tm[1],
+                    "tier_silver": tm[2],
+                    "tier_points": tm[3],
+                    "gold_plus_cnt": gp_base,
+                    "gold_plus_buy_cnt": gp_buy,
+                    "gold_plus_repurchase_rate_pct": _pct(gp_buy, gp_base),
+                    "gold_plus_contrib_wan": _wan(gp_amt),
+                    "birthday_cnt": bd_base,
+                    "birthday_buy_cnt": bd_buy,
+                    "birthday_repurchase_rate_pct": _pct(bd_buy, bd_base),
+                    "birthday_contrib_wan": _wan(bd_amt),
+                    "seg_6a_cnt": s6a_base,
+                    "seg_6a_buy_cnt": s6a_buy,
+                    "seg_6a_repurchase_rate_pct": _pct(s6a_buy, s6a_base),
+                    "seg_6a_contrib_wan": _wan(s6a_amt),
+                }
+            )
+
+        store_rows = _sort_rows(store_rows, flt.sort_by, flt.sort_asc, default_key="member_total")
+
+        return {
+            "meta": ctx["meta"],
+            "kpis": kpis,
+            "tier_distribution": tier_distribution,
+            "duration_distribution": duration_distribution,
+            "store_rows": store_rows,
+            "caliber_notes": [
+                "会员总量取 4104 全量会员（已剥离合计行防翻倍），消费与卡级同比取 4113 当/同期。",
+                "消费时长按客户拍板将 400 天以上合并为一类「无效 (400天以上)」（与 4302 100% 同源）。",
+                "「金卡生日顾客人数」经实机核实 BI 暂无独立交叉数据源，返回 None（前端显示 —），严禁倒推编造。",
+            ],
+        }
+
+    # ------------------------------------------------------------------
+    # 第 4 页 · 会员资产
+    # ------------------------------------------------------------------
+    def get_member_assets(self, flt: DashboardFilter) -> dict[str, Any]:
+        ctx = self._load_context(flt, load_daily=False, load_segments=True)
+        rule: RuleProfileConfig = ctx["rule"]
+        stores: list[_ResolvedStore] = ctx["filtered"]
+        table_stores: list[_ResolvedStore] = ctx["table_stores"]
+        seg_by_store = ctx["seg_by_store"]
+        is_full: bool = ctx["is_full_region"]
+        ab = ctx["area_baselines"]
+
+        recharge_yuan = sum((s.recharge_principal_yuan for s in stores), ZERO)
+        if is_full and ab.get("area_recharge_prior_yuan") is not None:
+            recharge_prior_yuan = _d(ab["area_recharge_prior_yuan"])
+        else:
+            recharge_prior_yuan = sum((s.recharge_prior_yuan for s in stores), ZERO)
+
+        pickup_yuan = sum((self._pickup_of(s, rule) for s in stores), ZERO)
+
+        if is_full and ab.get("area_balance_principal_yuan") is not None:
+            balance_yuan = _d(ab["area_balance_principal_yuan"])
+        else:
+            balance_yuan = sum((s.stored_balance_yuan for s in stores), ZERO)
+
+        pts_gain = sum(s.points_gain for s in stores)
+        pts_used = sum(s.points_used for s in stores)
+        pts_total_deduct = sum(s.points_total_deduct for s in stores)
+        pts_num = pts_total_deduct if rule.caliber.points_digestion_mode == "total_deduct_over_gain" else pts_used
+
+        gift_open = sum(s.gift_opening_stock for s in stores)
+        gift_close = sum(s.gift_closing_stock for s in stores)
+        gift_redeemed = sum(s.gift_redeemed_cnt for s in stores)
+        gift_orders = sum(s.gift_order_cnt for s in stores)
+        gift_driven_4406 = sum((s.gift_driven_sales_yuan for s in stores), ZERO)
+
+        gift_net_orders = 0
+        g4407_all_rec = 0
+        g4407_all_buy = 0
+        g4407_all_drv = ZERO
+        g4407_gp_rec = 0
+        g4407_gp_buy = 0
+        g4407_gp_drv = ZERO
+
+        for s in stores:
+            smap = seg_by_store.get(s.store_name, {})
+            ga = smap.get(("gift_4407", "all"))
+            if ga is not None:
+                g4407_all_rec += int(ga.member_cnt)
+                g4407_all_buy += int(ga.buyer_cnt)
+                g4407_all_drv += _d(ga.contrib_yuan)
+                gift_net_orders += int(ga.prior_member_cnt)
+            gg = smap.get(("gift_4407", "gold_plus"))
+            if gg is not None:
+                g4407_gp_rec += int(gg.member_cnt)
+                g4407_gp_buy += int(gg.buyer_cnt)
+                g4407_gp_drv += _d(gg.contrib_yuan)
+
+        kpis = {
+            "recharge": {
+                "amount_wan": _wan(recharge_yuan),
+                "amount_yuan": _q2_str(recharge_yuan),
+                "prior_amount_wan": _wan(recharge_prior_yuan),
+                "yoy_pct": _yoy_pct(recharge_yuan, recharge_prior_yuan),
+                "source": "4404_principal",
+            },
+            "pickup": {
+                "amount_wan": _wan(pickup_yuan),
+                "amount_yuan": _q2_str(pickup_yuan),
+                "ratio_to_recharge_pct": _pct(pickup_yuan, recharge_yuan),
+                "source": rule.caliber.recharge_pickup_source,
+            },
+            "stored_balance": {
+                "amount_wan": _wan(balance_yuan),
+                "amount_yuan": _q2_str(balance_yuan),
+                "net_recharge_minus_pickup_wan": _wan(recharge_yuan - pickup_yuan),
+                "source": "4404_principal",
+            },
+            "points_gain": {
+                "points": pts_gain,
+                "points_wan": _pts_wan(pts_gain),
+            },
+            "points_used": {
+                "points": pts_used,
+                "points_wan": _pts_wan(pts_used),
+                "total_deduct_points": pts_total_deduct,
+                "total_deduct_wan": _pts_wan(pts_total_deduct),
+            },
+            "points_digestion": {
+                "rate_pct": _pct(pts_num, pts_gain),
+                "mode": rule.caliber.points_digestion_mode,
+                "formula_note": "消化积分 ÷ 新增积分（客户已拍板取消期初积分口径）",
+            },
+        }
+
+        gift_redemption = {
+            "opening_stock": gift_open,
+            "closing_stock": gift_close,
+            "redeemed_cnt": gift_redeemed,
+            "gift_order_cnt": gift_orders,
+            "store_net_order_cnt": gift_net_orders,
+            "gift_order_rate_pct": _pct(gift_orders, gift_net_orders),
+            "recipient_cnt": g4407_all_rec,
+            "buyer_cnt": g4407_all_buy,
+            "conversion_rate_pct": _pct(g4407_all_buy, g4407_all_rec),
+            "driven_sales_wan": _wan(gift_driven_4406 if gift_driven_4406 != ZERO else g4407_all_drv),
+            "source": "4406/4407",
+        }
+
+        gold_birthday_gift = {
+            "is_reference_caliber": True,
+            "reference_label": "金卡+礼品参考（BI 暂无单独生日礼品维度）",
+            "recipient_cnt": g4407_gp_rec,
+            "buyer_cnt": g4407_gp_buy,
+            "conversion_rate_pct": _pct(g4407_gp_buy, g4407_gp_rec),
+            "driven_sales_wan": _wan(g4407_gp_drv),
+            "source": "4407_gold_plus",
+        }
+
+        store_rows: list[dict[str, Any]] = []
+        for s in table_stores:
+            smap = seg_by_store.get(s.store_name, {})
+            ga = smap.get(("gift_4407", "all"))
+            net_ord = int(ga.prior_member_cnt) if ga is not None else 0
+            p_num = s.points_total_deduct if rule.caliber.points_digestion_mode == "total_deduct_over_gain" else s.points_used
+            store_rows.append(
+                {
+                    "store_name": s.store_name,
+                    "supervisor": s.supervisor,
+                    "recharge_wan": _wan(s.recharge_principal_yuan),
+                    "pickup_wan": _wan(self._pickup_of(s, rule)),
+                    "stored_balance_wan": _wan(s.stored_balance_yuan),
+                    "points_gain_wan": _pts_wan(s.points_gain),
+                    "points_used_wan": _pts_wan(s.points_used),
+                    "points_digestion_rate_pct": _pct(p_num, s.points_gain),
+                    "gift_opening_stock": s.gift_opening_stock,
+                    "gift_closing_stock": s.gift_closing_stock,
+                    "gift_redeemed_cnt": s.gift_redeemed_cnt,
+                    "gift_usage_rate_pct": _pct(s.gift_order_cnt, net_ord),
+                    "gift_driven_sales_wan": _wan(s.gift_driven_sales_yuan),
+                }
+            )
+
+        store_rows = _sort_rows(store_rows, flt.sort_by, flt.sort_asc, default_key="recharge_wan")
+
+        return {
+            "meta": ctx["meta"],
+            "kpis": kpis,
+            "gift_redemption": gift_redemption,
+            "gold_birthday_gift": gold_birthday_gift,
+            "store_rows": store_rows,
+            "caliber_notes": [
+                "储值充值取 4404 本金账户，提货消费默认取 POS 本金消费（支持切换 CS 卡），储值余额取 4404 余额表。",
+                "积分消化率按客户拍板统一执行「消化积分 ÷ 新增积分」（不再使用期初积分）。",
+                "礼品核销取 4406/4407（已物理剥离「整体 - 汇总」末行防翻倍）；金卡生日礼品板块明确标注为金卡+整体领礼参考口径。",
+            ],
+        }
+
+    # ------------------------------------------------------------------
+    # 单店四页综合详情（支持单店抽屉与下钻）
+    # ------------------------------------------------------------------
+    def get_store_detail(self, store_name: str, flt: DashboardFilter) -> dict[str, Any]:
+        ctx = self._load_context(
+            DashboardFilter(
+                version_id=flt.version_id,
+                scope_supervisors=flt.scope_supervisors,
+                rule_override=flt.rule_override,
+            ),
+            load_daily=True,
+            load_segments=True,
+        )
+        rule: RuleProfileConfig = ctx["rule"]
+        target = next((s for s in ctx["scoped_stores"] if s.store_name == store_name), None)
+        if target is None:
+            raise MetricsNotFoundError(f"Store not found or out of scope: {store_name}")
+
+        smap = ctx["seg_by_store"].get(store_name, {})
+        spri = self._prior_sales_of(target, rule)
+        mall_total = target.eeka_mall_sales_yuan + target.brand_mall_sales_yuan
+        inv_t, inv_d = self._ec_invite_of(store_name, target, ctx["seg_by_store"], rule)
+        exec_t = target.ec_moment_target_cnt + target.ec_chat_target_cnt
+        exec_d = target.ec_moment_done_cnt + target.ec_chat_done_cnt
+        ga = smap.get(("gift_4407", "all"))
+        net_ord = int(ga.prior_member_cnt) if ga else 0
+
+        tiers = []
+        tot_mem = 0
+        for t in CARD_TIERS:
+            sg = smap.get(("card_tier", t))
+            mc = int(sg.member_cnt) if sg else 0
+            tot_mem += mc
+            tiers.append(
+                {
+                    "tier": t,
+                    "member_cnt": mc,
+                    "buyer_cnt": int(sg.buyer_cnt) if sg else 0,
+                    "contrib_wan": _wan(_d(sg.contrib_yuan)) if sg else 0.0,
+                    "yoy_pct": _yoy_pct(_d(sg.contrib_yuan), _d(sg.prior_contrib_yuan)) if sg else None,
+                }
+            )
+
+        durations = []
+        for dk in DURATION_KEYS:
+            sg = smap.get(("duration", dk))
+            durations.append(
+                {
+                    "bucket": dk,
+                    "label": DURATION_LABELS[dk],
+                    "member_cnt": int(sg.member_cnt) if sg else 0,
+                    "buyer_cnt": int(sg.buyer_cnt) if sg else 0,
+                    "contrib_wan": _wan(_d(sg.contrib_yuan)) if sg else 0.0,
+                }
+            )
+
+        return {
+            "meta": ctx["meta"],
+            "profile": {
+                "store_name": target.store_name,
+                "store_code": target.store_code,
+                "supervisor": target.supervisor,
+                "line": target.line,
+                "brand": target.brand,
+                "brand_label": rule.brand_labels.get(target.brand, target.brand),
+                "biz_type": target.biz_type,
+                "store_level": target.store_level,
+                "is_closed": target.is_closed,
+            },
+            "overview": {
+                "sales_wan": _wan(target.sales_yuan),
+                "target_wan": _wan(target.target_yuan),
+                "completion_rate_pct": _pct(target.sales_yuan, target.target_yuan),
+                "prior_wan": _wan(spri),
+                "yoy_pct": _yoy_pct(target.sales_yuan, spri),
+                "atv_yuan": _ratio_2(target.sales_yuan, target.orders_cnt),
+                "upt": _ratio_2(target.units_cnt, target.orders_cnt),
+                "big_order_cnt": target.big_order_cnt,
+                "four_plus_rate_pct": _pct(target.four_plus_order_cnt, target.orders_cnt),
+            },
+            "online": {
+                "mall_total_wan": _wan(mall_total),
+                "mall_share_pct": _pct(mall_total, target.sales_yuan),
+                "eeka_mall_wan": _wan(target.eeka_mall_sales_yuan),
+                "brand_mall_wan": _wan(target.brand_mall_sales_yuan),
+                "new_member_paid_cnt": target.new_member_paid_cnt,
+                "wecom_added_cum_cnt": target.wecom_added_cum_cnt,
+                "wecom_added_period_cnt": target.wecom_added_period_cnt,
+                "wecom_cum_rate_pct": _pct(target.wecom_added_cum_cnt, target.new_member_paid_cnt),
+                "exec_rate_pct": _pct(exec_d, exec_t),
+                "invite_rate_pct": _pct(inv_d, inv_t),
+            },
+            "members": {
+                "total_members": tot_mem,
+                "tiers": tiers,
+                "durations": durations,
+            },
+            "assets": {
+                "recharge_wan": _wan(target.recharge_principal_yuan),
+                "pickup_wan": _wan(self._pickup_of(target, rule)),
+                "stored_balance_wan": _wan(target.stored_balance_yuan),
+                "points_gain_wan": _pts_wan(target.points_gain),
+                "points_used_wan": _pts_wan(target.points_used),
+                "points_digestion_rate_pct": _pct(target.points_used, target.points_gain),
+                "gift_redeemed_cnt": target.gift_redeemed_cnt,
+                "gift_usage_rate_pct": _pct(target.gift_order_cnt, net_ord),
+                "gift_driven_sales_wan": _wan(target.gift_driven_sales_yuan),
+            },
+            "daily_trend": self._build_daily_trend(ctx["daily_rows"], {store_name}),
+        }

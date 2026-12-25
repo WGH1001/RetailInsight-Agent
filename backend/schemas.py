@@ -6,6 +6,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from core.rules_store import RuleProfileConfig
+
 
 class LoginRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -64,3 +66,19 @@ class SyncSnapshotResponse(BaseModel):
     idempotent_reused: bool
     fallback_keys: list[str] = Field(default_factory=list)
     version: dict[str, Any]
+
+
+class RuleProfileUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, max_length=96)
+    config: RuleProfileConfig
+
+
+class RecomputeSnapshotResponse(BaseModel):
+    version_id: str
+    store_count: int
+    daily_row_count: int
+    segment_row_count: int
+    parsed_report_count: int
+    already_materialized: bool

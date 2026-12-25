@@ -163,3 +163,42 @@
   - `GET /api/v1/snapshots`、`GET /api/v1/snapshots/{version_id}`、`GET /api/v1/snapshots/{version_id}/files/{report_key}`（全角色）
   - `POST /api/v1/snapshots/{version_id}/activate`、`DELETE /api/v1/snapshots/{version_id}`（`ADMIN`/`ANALYST`）
   - `GET /api/v1/audit/logs`（`ADMIN`/`ANALYST`）
+  - R03 新增路由：
+    - `POST /api/v1/snapshots/{version_id}/recompute`（`ADMIN`/`ANALYST`，强制重跑 24 表物化流水线）
+    - `GET /api/v1/rules/active`（全角色）、`PUT /api/v1/rules/active`（`ADMIN`/`ANALYST`）、`POST /api/v1/rules/reset`（仅 `ADMIN`）
+    - `GET /api/v1/dashboard/filters`、`GET /api/v1/dashboard/overview`、`GET /api/v1/dashboard/online-sales`、`GET /api/v1/dashboard/member-structure`、`GET /api/v1/dashboard/member-assets`、`GET /api/v1/dashboard/stores/{store_name}`（全角色，内置 `user.scope_supervisors` 行级数据隔离）
+
+## 13. `core/rules_store.py`（R03）
+
+- 常量：`DEFAULT_RULE_TYPE = "dashboard_bundle"`、`DEFAULT_CORE_INVITE_TASKS`、`DEFAULT_BRAND_MERGE_MAP`、`DEFAULT_LINE_BRAND_MAP`、`DEFAULT_BRAND_LABELS`、`DEFAULT_CHANNEL_RULES`
+- Pydantic v2 模型（全量 `extra="forbid"`）：
+  - `StoreOverrideRule`、`CaliberSwitches`、`AlertThresholds`、`RuleProfileConfig`（含 `to_canonical_json()`、`compute_rule_hash()`、`resolve_brand()`、`resolve_line()`）
+- `default_rule_config() -> RuleProfileConfig`
+- `class RuleStore`:
+  - `ensure_default_profile() -> dict[str, Any]`
+  - `get_active_profile() -> tuple[int, str, RuleProfileConfig]`
+  - `get_active_profile_dict() -> dict[str, Any]`
+  - `update_active_profile(config, *, name=None, actor_username="system", actor_role="ANALYST") -> dict[str, Any]`
+  - `reset_to_default(*, actor_username="system", actor_role="ADMIN") -> dict[str, Any]`
+
+## 14. `core/etl_pipeline.py`（R03）
+
+- 异常：`EtlError(RuntimeError)`
+- `@dataclass(frozen=True) class MaterializeResult`:
+  `version_id: str`, `store_count: int`, `daily_row_count: int`, `segment_row_count: int`, `parsed_report_count: int`, `already_materialized: bool`
+- `class RetailEtlPipeline`:
+  - `is_materialized(version_id: str) -> bool`
+  - `materialize_version(version_id: str, *, parsed_reports=None, force=False) -> MaterializeResult`（将不可变原件经 R01 24 表解析内核物化为纯 `Decimal` 元与整型基础分子/分母事实，原子写入 `dim_stores`、`fact_store_monthly`、`fact_store_daily_sales`、`fact_member_segments`，并持久化 `4203`/`4404` 区域基准与全部 EC 邀约任务列表）
+
+## 15. `core/metrics_engine.py`（R03）
+
+- 异常：`MetricsError(RuntimeError)`、`MetricsNotFoundError(MetricsError)`
+- `@dataclass(frozen=True) class DashboardFilter`:
+  `version_id`, `line`, `supervisor`, `brand`, `biz_type`, `hide_closed_zero`, `keyword`, `sort_by`, `sort_asc`, `scope_supervisors`, `rule_override`
+- `class MetricsEngine`:
+  - `get_filter_options(*, version_id=None, scope_supervisors=(), rule_override=None) -> dict[str, Any]`
+  - `get_overview(flt: DashboardFilter) -> dict[str, Any]`（第 1 页：7 KPI 卡 + 四维按完成率降序排名 + 每日全渠道/同期趋势 + 13 列单店明细）
+  - `get_online_sales(flt: DashboardFilter) -> dict[str, Any]`（第 2 页：4 KPI 卡 + 双商城拆分构成 + EC 朋友圈/群发/邀约进度 + 13 列单店明细）
+  - `get_member_structure(flt: DashboardFilter) -> dict[str, Any]`（第 3 页：5 KPI 卡含 `gold_birthday_count: None` + 4 档等级含 `4113_prior` 同比 + 4 档消费时长 + 19 列二级分组单店明细）
+  - `get_member_assets(flt: DashboardFilter) -> dict[str, Any]`（第 4 页：6 KPI 卡含 `积分消化率 = 消化 ÷ 新增` + 礼品核销 `4406/4407` + 金卡+礼品参考标注 + 12 列单店明细）
+  - `get_store_detail(store_name: str, flt: DashboardFilter) -> dict[str, Any]`（单店四页综合详情，严格执行 `scope_supervisors` 行级权限）
