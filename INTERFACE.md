@@ -113,12 +113,14 @@
   - `decrypt_secret(ciphertext: bytes, nonce: bytes, *, key_bytes: bytes, aad: str) -> str`
   - `mask_secret_preview(value: str | None) -> str`（返回 `"********"` 或 `""`，零明文回显）
 
-## 10. `core/weboperon_client.py`（R02）
+## 10. `core/weboperon_client.py`（R02 / R02.1）
 
 - 异常：`WebOperonClientError(RuntimeError)`、`WebOperonAuthError(WebOperonClientError)`、`IntegrityMismatchError(WebOperonClientError)`
 - `@dataclass(frozen=True) class PulledBatchResult`:
   `job_id: str`, `target_month: str`, `area_code: str`, `manifest: dict[str, Any]`, `downloaded_files: dict[str, Path]`, `fallback_keys: tuple[str, ...]`, `skipped_keys: tuple[str, ...]`
 - `class WebOperonClient`:
+  - 构造入参新增可选 `api_key: str | None = None`；只读属性 `auth_mode -> Literal["api_key", "jwt"]`
+  - 鉴权优先级：配置 `api_key` 时直接发送 `X-API-Key` 请求头访问 WebOperon V1.1.1 全部 6 个只读接口（免走 `/api/v1/auth/login` 规避登录图形验证码），401/403 直接 fail-closed 抛 `WebOperonAuthError`；未配置 `api_key` 时回退 `username/password` Bearer JWT 流程
   - `login() -> str`（调用 `POST /api/v1/auth/login`，入参 `{tenant_id, username, password}`）
   - `get_latest_job(*, target_month: str | None = None, area_code: str | None = None) -> dict[str, Any]`
   - `list_jobs(*, limit: int = 20) -> list[dict[str, Any]]`
@@ -128,15 +130,15 @@
   - `download_report_file(job_id: str, report_key: str) -> bytes`
   - `pull_batch_to_dir(dest_dir: Path, *, job_id: str | None = None, target_month: str | None = None, area_code: str | None = None) -> PulledBatchResult`（ZIP 路径穿越与 Zip Bomb 防护 + 逐文件 SHA-256 校验 + 缺件/校验异常自动降级 `/files/{report_key}` 补拉 + 仍不匹配 fail-closed）
 
-## 11. `core/snapshot_service.py`（R02）
+## 11. `core/snapshot_service.py`（R02 / R02.1）
 
 - 异常：`SnapshotError(RuntimeError)`、`SnapshotNotFoundError(SnapshotError)`、`SnapshotConflictError(SnapshotError)`
 - `@dataclass(frozen=True) class SyncOutcome`: `version: dict[str, Any]`, `idempotent_reused: bool`, `fallback_keys: tuple[str, ...]`
 - 工具函数：`infer_report_key_from_filename(filename: str) -> str | None`
 - `class SnapshotService`:
-  - `upsert_upstream_connection(...) -> dict[str, Any]`（密码 AES-256-GCM 静态加密，零明文返回）
+  - `upsert_upstream_connection(..., username="", password=None, api_key=None, clear_api_key=False, clear_password=False, ...) -> dict[str, Any]`（采用版本化凭证信封经 AES-256-GCM 静态加密，不改动 `UpstreamConnectionORM` 表结构且 100% 向后兼容旧版纯密码密文；支持纯 `api_key`、纯账号密码及切换清除；响应仅返回 `auth_mode`/`has_api_key`/`api_key_masked`/`has_password`/`password_masked`，零明文回显）
   - `list_upstream_connections() -> list[dict[str, Any]]`
-  - `probe_upstream_connection(*, connection_name: str | None = None) -> dict[str, Any]`
+  - `probe_upstream_connection(*, connection_name: str | None = None) -> dict[str, Any]`（`api_key` 模式跳过 `login()` 直连 `/jobs` 并返回 `auth_mode`）
   - `sync_from_weboperon(*, connection_name=None, job_id=None, target_month=None, area_code=None, title=None, activate=True, force_resync=False, actor_username="system", actor_role="ANALYST") -> SyncOutcome`（同 `upstream_job_id` + SHA-256 清单一致幂等复用；原件只读锁死；入库同步执行 R01 解析与四方勾稽）
   - `ingest_uploaded_zip(*, zip_bytes, filename, target_month="", area_code="", title=None, activate=True, actor_username="system", actor_role="ANALYST") -> dict[str, Any]`
   - `ingest_uploaded_files(*, files, target_month="", area_code="", title=None, activate=True, actor_username="system", actor_role="ANALYST") -> dict[str, Any]`

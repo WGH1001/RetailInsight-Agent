@@ -63,6 +63,7 @@ class WebOperonClient:
         tenant_id: str = "tenant_a",
         username: str = "",
         password: str = "",
+        api_key: str | None = None,
         bearer_token: str | None = None,
         timeout_sec: float = 60.0,
         max_zip_uncompressed_bytes: int = 256 * 1024 * 1024,
@@ -72,6 +73,7 @@ class WebOperonClient:
         self.tenant_id = tenant_id
         self.username = username
         self._password = password
+        self._api_key = (api_key or "").strip()
         self._token = (bearer_token or "").strip()
         self.timeout_sec = timeout_sec
         self.max_zip_uncompressed_bytes = max_zip_uncompressed_bytes
@@ -81,6 +83,11 @@ class WebOperonClient:
             transport=transport,
             follow_redirects=False,
         )
+
+    @property
+    def auth_mode(self) -> str:
+        """当前生效的鉴权方式：配置只读 api_key 时优先走 X-API-Key，否则走 JWT。"""
+        return "api_key" if self._api_key else "jwt"
 
     def close(self) -> None:
         self._client.close()
@@ -92,6 +99,8 @@ class WebOperonClient:
         self.close()
 
     def _auth_headers(self) -> dict[str, str]:
+        if self._api_key:
+            return {"X-API-Key": self._api_key}
         if not self._token:
             self.login()
         return {"Authorization": f"Bearer {self._token}"}
@@ -127,6 +136,14 @@ class WebOperonClient:
             resp = self._client.request(method, url, headers=headers, **kwargs)
         except httpx.HTTPError as exc:
             raise WebOperonClientError(f"WebOperon request error ({method} {url}): {exc}") from exc
+        if self._api_key:
+            if resp.status_code in (401, 403):
+                raise WebOperonAuthError(
+                    f"WebOperon X-API-Key authentication failed ({method} {url}, HTTP {resp.status_code})"
+                )
+            if resp.status_code >= 400:
+                raise WebOperonClientError(f"WebOperon HTTP {resp.status_code} on {url}: {resp.text[:200]}")
+            return resp
         if resp.status_code == 401 and self.username and self._password:
             self.login()
             headers["Authorization"] = f"Bearer {self._token}"

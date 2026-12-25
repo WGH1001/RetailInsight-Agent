@@ -37,8 +37,11 @@ class UpstreamConnectionUpsertRequest(BaseModel):
     name: str = Field(min_length=1, max_length=64)
     base_url: str = Field(min_length=8, max_length=256)
     tenant_id: str = Field(default="tenant_a", min_length=1, max_length=64)
-    username: str = Field(min_length=1, max_length=64)
+    username: str = Field(default="", max_length=64)
     password: str | None = Field(default=None, max_length=256)
+    api_key: str | None = Field(default=None, max_length=512)
+    clear_api_key: bool = False
+    clear_password: bool = False
     default_area_code: str = Field(default="QY1201", min_length=1, max_length=32)
     is_default: bool = True
     is_enabled: bool = True

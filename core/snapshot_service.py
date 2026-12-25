@@ -156,6 +156,30 @@ def _extract_period_bounds(parsed: Mapping[str, Any]) -> tuple[str, str]:
     return "", ""
 
 
+_CRED_ENVELOPE_MARKER = "__ri_cred_v2__"
+
+
+def _encode_connection_secret(*, password: str, api_key: str) -> str:
+    """将密码与只读 API Key 打包为版本化 JSON 凭证信封后再交由 AES-256-GCM 静态加密。"""
+    return json.dumps(
+        {_CRED_ENVELOPE_MARKER: 1, "password": password, "api_key": api_key},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+def _decode_connection_secret(decrypted: str) -> tuple[str, str]:
+    """解析加密凭证信封，同时 100% 向后兼容 R02 旧版纯密码密文。"""
+    if decrypted.startswith('{"__ri_cred_v2__":'):
+        try:
+            obj = json.loads(decrypted)
+            if isinstance(obj, dict) and obj.get(_CRED_ENVELOPE_MARKER) == 1:
+                return str(obj.get("password") or ""), str(obj.get("api_key") or "")
+        except ValueError:
+            pass
+    return decrypted, ""
+
+
 class SnapshotService:
     """版本快照与上游连接核心服务（原件只读不可变，全量操作落审计）。"""
 
@@ -197,16 +221,24 @@ class SnapshotService:
         )
 
     # ------------------------------------------------------------------
-    # 上游 WebOperon 连接管理（密码 AES-256-GCM 静态加密，零明文回显）
+    # 上游 WebOperon 连接管理（密码 / X-API-Key AES-256-GCM 静态加密，零明文回显）
     # ------------------------------------------------------------------
+    def _decrypt_row_credentials(self, row: UpstreamConnectionORM) -> tuple[str, str]:
+        aad = f"retailinsight-upstream-v1|{row.name}|{row.tenant_id}"
+        plain = decrypt_secret(row.password_ciphertext, row.password_nonce, key_bytes=self._key_bytes, aad=aad)
+        return _decode_connection_secret(plain)
+
     def upsert_upstream_connection(
         self,
         *,
         name: str,
         base_url: str,
         tenant_id: str,
-        username: str,
-        password: str | None,
+        username: str = "",
+        password: str | None = None,
+        api_key: str | None = None,
+        clear_api_key: bool = False,
+        clear_password: bool = False,
         default_area_code: str = "QY1201",
         is_default: bool = True,
         is_enabled: bool = True,
@@ -215,9 +247,11 @@ class SnapshotService:
     ) -> dict[str, Any]:
         clean_name = name.strip()
         clean_url = base_url.strip().rstrip("/")
+        clean_tenant = tenant_id.strip() or "tenant_a"
+        clean_user = (username or "").strip()
         if not clean_name or not clean_url.startswith(("http://", "https://")):
             raise SnapshotError("Invalid connection name or base_url")
-        aad = f"retailinsight-upstream-v1|{clean_name}|{tenant_id}"
+        aad = f"retailinsight-upstream-v1|{clean_name}|{clean_tenant}"
 
         with Session(self.engine) as session:
             existing = session.execute(
@@ -226,15 +260,29 @@ class SnapshotService:
             if is_default:
                 session.execute(update(UpstreamConnectionORM).values(is_default=False))
 
+            prev_pwd = ""
+            prev_api_key = ""
+            if existing is not None:
+                prev_pwd, prev_api_key = self._decrypt_row_credentials(existing)
+
+            eff_pwd = "" if clear_password else (password if password else prev_pwd)
+            eff_api_key = "" if clear_api_key else (api_key.strip() if api_key else prev_api_key)
+            eff_user = clean_user if clean_user else (existing.username if existing is not None else "")
+
+            has_key = bool(eff_api_key)
+            has_pwd_auth = bool(eff_user and eff_pwd)
+            if not has_key and not has_pwd_auth:
+                raise SnapshotError("Either api_key or username+password is required for an upstream connection")
+
+            envelope = _encode_connection_secret(password=eff_pwd, api_key=eff_api_key)
+            ct, nonce = encrypt_secret(envelope, key_bytes=self._key_bytes, aad=aad)
+
             if existing is None:
-                if not password:
-                    raise SnapshotError("Password is required when creating an upstream connection")
-                ct, nonce = encrypt_secret(password, key_bytes=self._key_bytes, aad=aad)
                 row = UpstreamConnectionORM(
                     name=clean_name,
                     base_url=clean_url,
-                    tenant_id=tenant_id.strip() or "tenant_a",
-                    username=username.strip(),
+                    tenant_id=clean_tenant,
+                    username=eff_user,
                     password_ciphertext=ct,
                     password_nonce=nonce,
                     default_area_code=default_area_code.strip() or self.settings.default_area_code,
@@ -245,17 +293,16 @@ class SnapshotService:
                 session.flush()
             else:
                 existing.base_url = clean_url
-                existing.tenant_id = tenant_id.strip() or existing.tenant_id
-                existing.username = username.strip() or existing.username
-                if password:
-                    ct, nonce = encrypt_secret(password, key_bytes=self._key_bytes, aad=aad)
-                    existing.password_ciphertext = ct
-                    existing.password_nonce = nonce
+                existing.tenant_id = clean_tenant
+                existing.username = eff_user
+                existing.password_ciphertext = ct
+                existing.password_nonce = nonce
                 existing.default_area_code = default_area_code.strip() or existing.default_area_code
                 existing.is_default = is_default
                 existing.is_enabled = is_enabled
                 row = existing
 
+            auth_mode = "api_key" if has_key else "password"
             self._audit(
                 session,
                 actor_username=actor_username,
@@ -263,7 +310,14 @@ class SnapshotService:
                 action="UPSTREAM_CONNECTION_UPSERT",
                 target_type="upstream_connection",
                 target_id=clean_name,
-                detail={"base_url": clean_url, "tenant_id": row.tenant_id, "username": row.username},
+                detail={
+                    "base_url": clean_url,
+                    "tenant_id": row.tenant_id,
+                    "username": row.username,
+                    "auth_mode": auth_mode,
+                    "has_api_key": has_key,
+                    "has_password": bool(eff_pwd),
+                },
             )
             session.commit()
             return self._conn_to_dict(row)
@@ -276,13 +330,20 @@ class SnapshotService:
             return [self._conn_to_dict(r) for r in rows]
 
     def _conn_to_dict(self, row: UpstreamConnectionORM) -> dict[str, Any]:
+        pwd, api_key = self._decrypt_row_credentials(row)
+        has_pwd = bool(pwd)
+        has_key = bool(api_key)
         return {
             "id": row.id,
             "name": row.name,
             "base_url": row.base_url,
             "tenant_id": row.tenant_id,
             "username": row.username,
-            "password_masked": mask_secret_preview("set"),
+            "auth_mode": "api_key" if has_key else "password",
+            "has_api_key": has_key,
+            "api_key_masked": mask_secret_preview("set") if has_key else "",
+            "has_password": has_pwd,
+            "password_masked": mask_secret_preview("set") if has_pwd else "",
             "default_area_code": row.default_area_code,
             "is_default": bool(row.is_default),
             "is_enabled": bool(row.is_enabled),
@@ -305,14 +366,14 @@ class SnapshotService:
                 raise SnapshotNotFoundError("No enabled WebOperon upstream connection configured")
             if not row.is_enabled:
                 raise SnapshotError(f"Upstream connection {row.name!r} is disabled")
-            aad = f"retailinsight-upstream-v1|{row.name}|{row.tenant_id}"
-            pwd = decrypt_secret(row.password_ciphertext, row.password_nonce, key_bytes=self._key_bytes, aad=aad)
+            pwd, api_key = self._decrypt_row_credentials(row)
             transport = self._transport_factory(row.base_url) if self._transport_factory else None
             client = WebOperonClient(
                 base_url=row.base_url,
                 tenant_id=row.tenant_id,
                 username=row.username,
                 password=pwd,
+                api_key=api_key or None,
                 max_zip_uncompressed_bytes=self.settings.max_zip_uncompressed_mb * 1024 * 1024,
                 transport=transport,
             )
@@ -321,10 +382,12 @@ class SnapshotService:
     def probe_upstream_connection(self, *, connection_name: str | None = None) -> dict[str, Any]:
         client, default_area = self._build_client_for_connection(connection_name)
         with client:
-            client.login()
+            if client.auth_mode != "api_key":
+                client.login()
             jobs = client.list_jobs(limit=5)
         return {
             "ok": True,
+            "auth_mode": client.auth_mode,
             "base_url": client.base_url,
             "tenant_id": client.tenant_id,
             "default_area_code": default_area,

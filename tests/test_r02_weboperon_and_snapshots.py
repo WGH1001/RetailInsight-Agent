@@ -365,3 +365,192 @@ def test_manual_zip_and_single_files_upload_and_version_switching(tmp_path: Path
     r_del = client.delete(f"/api/v1/snapshots/{v_zip['version_id']}", headers=hdr)
     assert r_del.status_code == 200
     assert r_del.json()["deleted"] is True
+
+
+def test_weboperon_x_api_key_probe_sync_invalid_401_and_zero_plaintext(tmp_path: Path) -> None:
+    """R02.1 · 验证 WebOperon V1.1.1 只读 X-API-Key 探测、拉数、单文件补拉、错误 Key 401 拒收与零明文回显。"""
+    from sqlalchemy import select
+    from sqlalchemy.orm import Session
+
+    from core.db_models import UpstreamConnectionORM
+    from core.snapshot_service import _decode_connection_secret
+    from core.weboperon_client import WebOperonAuthError, WebOperonClient
+
+    files_map = _build_synthetic_four_way_files()
+    job_id = "bc_20261225_apikey01"
+    valid_key = "wo_ro_live_9f8e7d6c5b4a3210_secret"
+    wrong_key = "wo_ro_wrong_key_00000000_invalid"
+    login_calls = 0
+
+    reports = [
+        {
+            "report_key": key,
+            "filename": fname,
+            "sha256": _sha256_bytes(raw),
+            "size_bytes": len(raw),
+            "status": "success",
+        }
+        for key, (fname, raw) in files_map.items()
+    ]
+    manifest = {
+        "schema_version": "w35.manifest.v1",
+        "job_id": job_id,
+        "tenant_id": "tenant_a",
+        "target_month": "2026-12",
+        "area_code": "QY1201",
+        "summary": {"total": len(reports), "success": len(reports), "failed": 0, "pending": 0},
+        "reports": reports,
+    }
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False))
+        for key, (fname, raw) in files_map.items():
+            if key != "bi_4406_current":  # 故意缺 1 件验证 X-API-Key 降级单文件补拉
+                zf.writestr(fname, raw)
+    zip_bytes = zip_buf.getvalue()
+
+    def _v111_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal login_calls
+        path = request.url.path
+        if path == "/api/v1/auth/login":
+            login_calls += 1
+            # 生产环境登录含图形验证码：若误走登录必拦截
+            return httpx.Response(403, json={"detail": "CAPTCHA required on /auth/login"})
+
+        key_hdr = request.headers.get("X-API-Key")
+        if key_hdr != valid_key:
+            return httpx.Response(401, json={"detail": "Invalid or missing X-API-Key"})
+
+        if path == "/api/v1/bulk-collect/latest":
+            return httpx.Response(200, json={"job_id": job_id, "target_month": "2026-12", "area_code": "QY1201"})
+        if path == "/api/v1/bulk-collect/jobs":
+            return httpx.Response(200, json={"jobs": [{"job_id": job_id, "status": "completed"}]})
+        if path == f"/api/v1/bulk-collect/jobs/{job_id}":
+            return httpx.Response(200, json={"job_id": job_id, "status": "completed"})
+        if path == f"/api/v1/bulk-collect/jobs/{job_id}/manifest":
+            return httpx.Response(200, json=manifest)
+        if path == f"/api/v1/bulk-collect/jobs/{job_id}/archive.zip":
+            return httpx.Response(200, content=zip_bytes, headers={"content-type": "application/zip"})
+        if path.startswith(f"/api/v1/bulk-collect/jobs/{job_id}/files/"):
+            rk = path.rsplit("/", 1)[-1]
+            if rk in files_map:
+                return httpx.Response(200, content=files_map[rk][1])
+            return httpx.Response(404, json={"detail": "not found"})
+        return httpx.Response(404, json={"detail": f"unhandled {path}"})
+
+    transport = httpx.MockTransport(_v111_handler)
+    client, tokens = _setup_app(tmp_path, transport)
+    h_admin = {"Authorization": f"Bearer {tokens['admin']}"}
+    h_analyst = {"Authorization": f"Bearer {tokens['analyst']}"}
+
+    # 0. 旧版 R02 纯密码解码兼容核验
+    assert _decode_connection_secret("LegacyPlainPwd#1") == ("LegacyPlainPwd#1", "")
+
+    # 1. 配置纯 X-API-Key 上游连接（免填 username/password）
+    r_conn = client.put(
+        "/api/v1/upstream/connections",
+        json={
+            "name": "weboperon-103-ro",
+            "base_url": "http://10.0.2.103:8080",
+            "tenant_id": "tenant_a",
+            "api_key": valid_key,
+            "default_area_code": "QY1201",
+        },
+        headers=h_admin,
+    )
+    assert r_conn.status_code == 200
+    assert valid_key not in r_conn.text
+    conn_obj = r_conn.json()["connection"]
+    assert conn_obj["auth_mode"] == "api_key"
+    assert conn_obj["has_api_key"] is True
+    assert conn_obj["api_key_masked"] == "********"
+    assert conn_obj["has_password"] is False
+    assert conn_obj["password_masked"] == ""
+
+    # 验证落库密文不含明文 API Key
+    with Session(client.app.state.engine) as session:
+        row = session.execute(
+            select(UpstreamConnectionORM).where(UpstreamConnectionORM.name == "weboperon-103-ro")
+        ).scalar_one()
+        assert valid_key.encode("utf-8") not in row.password_ciphertext
+
+    # 2. 列表接口零明文回显
+    r_list = client.get("/api/v1/upstream/connections", headers=h_analyst)
+    assert r_list.status_code == 200
+    assert valid_key not in r_list.text
+    assert r_list.json()["connections"][0]["auth_mode"] == "api_key"
+
+    # 3. X-API-Key 连通探测（零 /auth/login 调用）
+    r_probe = client.post("/api/v1/upstream/connections/probe", json={}, headers=h_analyst)
+    assert r_probe.status_code == 200
+    assert r_probe.json()["ok"] is True
+    assert r_probe.json()["auth_mode"] == "api_key"
+    assert r_probe.json()["latest_job_id"] == job_id
+    assert login_calls == 0
+
+    # 4. X-API-Key 拉数 + 单文件降级补拉 + 四方勾稽通过（零 /auth/login 调用）
+    r_sync = client.post("/api/v1/snapshots/sync", json={"target_month": "2026-12"}, headers=h_analyst)
+    assert r_sync.status_code == 201
+    assert r_sync.json()["fallback_keys"] == ["bi_4406_current"]
+    assert r_sync.json()["version"]["reconciliation"]["all_passed"] is True
+    assert login_calls == 0
+
+    # 5. 错误 X-API-Key：客户端直接抛 WebOperonAuthError(HTTP 401)，REST 探测/拉数返回 502 且零明文泄露
+    with WebOperonClient(
+        base_url="http://10.0.2.103:8080",
+        api_key=wrong_key,
+        transport=transport,
+    ) as bad_cli:
+        assert bad_cli.auth_mode == "api_key"
+        with pytest.raises(WebOperonAuthError, match="HTTP 401"):
+            bad_cli.list_jobs()
+    assert login_calls == 0
+
+    r_bad_save = client.put(
+        "/api/v1/upstream/connections",
+        json={
+            "name": "weboperon-103-ro",
+            "base_url": "http://10.0.2.103:8080",
+            "tenant_id": "tenant_a",
+            "api_key": wrong_key,
+        },
+        headers=h_admin,
+    )
+    assert r_bad_save.status_code == 200
+    assert wrong_key not in r_bad_save.text
+
+    r_bad_probe = client.post("/api/v1/upstream/connections/probe", json={}, headers=h_analyst)
+    assert r_bad_probe.status_code == 502
+    assert "HTTP 401" in r_bad_probe.json()["detail"]
+    assert wrong_key not in r_bad_probe.text
+
+    r_bad_sync = client.post("/api/v1/snapshots/sync", json={}, headers=h_analyst)
+    assert r_bad_sync.status_code == 502
+    assert "HTTP 401" in r_bad_sync.json()["detail"]
+    assert wrong_key not in r_bad_sync.text
+    assert login_calls == 0
+
+    # 6. 审计日志零明文回显
+    r_audit = client.get("/api/v1/audit/logs", headers=h_admin)
+    assert r_audit.status_code == 200
+    assert valid_key not in r_audit.text
+    assert wrong_key not in r_audit.text
+
+    # 7. clear_api_key=True + 账号密码可平滑切回 JWT 模式
+    r_switch = client.put(
+        "/api/v1/upstream/connections",
+        json={
+            "name": "weboperon-103-ro",
+            "base_url": "http://10.0.2.103:8080",
+            "tenant_id": "tenant_a",
+            "username": "sync_bot",
+            "password": "FallbackPwd#2026",
+            "clear_api_key": True,
+        },
+        headers=h_admin,
+    )
+    assert r_switch.status_code == 200
+    assert "FallbackPwd#2026" not in r_switch.text
+    assert r_switch.json()["connection"]["auth_mode"] == "password"
+    assert r_switch.json()["connection"]["has_api_key"] is False
+    assert r_switch.json()["connection"]["has_password"] is True
