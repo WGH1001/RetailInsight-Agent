@@ -21,17 +21,19 @@ import GlobalFilterBar from "./components/GlobalFilterBar.vue";
 import LoginView from "./components/LoginView.vue";
 import StoreDetailDrawer from "./components/StoreDetailDrawer.vue";
 import DataCenterView from "./views/DataCenterView.vue";
+import AiBriefView from "./views/AiBriefView.vue";
 import MemberAssetsPage from "./views/MemberAssetsPage.vue";
 import MemberStructurePage from "./views/MemberStructurePage.vue";
 import OnlineSalesPage from "./views/OnlineSalesPage.vue";
 import OverviewPage from "./views/OverviewPage.vue";
 import RuleWorkbenchView from "./views/RuleWorkbenchView.vue";
 
-const PAGE_TITLES: Record<DashboardPageKey, string> = {
+const PAGE_TITLES: Record<DashboardPageKey | "ai_brief", string> = {
   overview: "区域经营数据概览",
   online_sales: "线上销售与运营执行",
   member_structure: "全量会员结构分析",
-  member_assets: "会员资产与礼品核销"
+  member_assets: "会员资产与礼品核销",
+  ai_brief: "经营简报与重点关注清单"
 };
 
 const appVersion = ref("0.1.0");
@@ -55,6 +57,7 @@ const memberAssetsData = ref<MemberAssetsResponse | null>(null);
 const pageLoading = ref(false);
 const pageError = ref("");
 const exporting = ref(false);
+const aiBriefMatchedCount = ref<number | null>(null);
 
 const filterState = reactive<FilterState>({
   version_id: "",
@@ -73,6 +76,7 @@ const matchedStoreCount = computed(() => {
   if (activePage.value === "online_sales" && onlineData.value) return onlineData.value.meta.matched_store_count;
   if (activePage.value === "member_structure" && memberStructData.value) return memberStructData.value.meta.matched_store_count;
   if (activePage.value === "member_assets" && memberAssetsData.value) return memberAssetsData.value.meta.matched_store_count;
+  if (activePage.value === "ai_brief" && aiBriefMatchedCount.value !== null) return aiBriefMatchedCount.value;
   return filterOptions.value?.total_store_count || 0;
 });
 
@@ -119,7 +123,7 @@ async function loadSnapshotsAndFilters(): Promise<void> {
 }
 
 async function loadCurrentDashboardPage(): Promise<void> {
-  if (!user.value || activePage.value === "data_center" || activePage.value === "rules") return;
+  if (!user.value || activePage.value === "data_center" || activePage.value === "rules" || activePage.value === "ai_brief") return;
   if (snapshots.value.length === 0) return;
   pageLoading.value = true;
   pageError.value = "";
@@ -232,7 +236,7 @@ function resetFilters(): void {
 }
 
 async function handleExportXlsx(): Promise<void> {
-  if (activePage.value === "data_center" || activePage.value === "rules") return;
+  if (activePage.value === "data_center" || activePage.value === "rules" || activePage.value === "ai_brief") return;
   exporting.value = true;
   try {
     await api.exportDashboardXlsx(activePage.value, { ...filterState });
@@ -328,6 +332,15 @@ onMounted(async () => {
           <p>请前往「数据管理」一键同步行者采集（WebOperon）24 表或手动上传 ZIP/Excel 报表。</p>
           <button type="button" class="btn primary" @click="selectPage('data_center')">进入数据管理中心</button>
         </div>
+
+        <AiBriefView
+          v-else-if="activePage === 'ai_brief'"
+          :user="user"
+          :filter-state="filterState"
+          @open-store="(s) => (activeStoreDrawer = s)"
+          @open-rules="selectPage('rules')"
+          @matched-count="(n) => (aiBriefMatchedCount = n)"
+        />
 
         <div v-else-if="pageLoading && !overviewData && !onlineData && !memberStructData && !memberAssetsData" class="box empty-state">
           正在加载经营数据...

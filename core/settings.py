@@ -36,10 +36,25 @@ class AppSettings(BaseModel):
     default_area_code: str = "QY1201"
     default_region_name: str = "东北区域"
     live_batch_dir: str = ""
+    llm_config_path: str = "config/models.yaml"
+    llm_model: str = ""
+    llm_base_url: str = ""
+    llm_api_key: str = ""
+    siliconflow_api_key: str = ""
+    siliconflow_base_url: str = ""
+    private_api_key: str = ""
+    private_base_url: str = ""
+    inner_llm_host_whitelist: str = ""
+    llm_timeout_sec: float = Field(default=60.0, gt=1.0, le=300.0)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "AppSettings":
         src = env if env is not None else os.environ
+        timeout_raw = src.get("LLM_TIMEOUT_SEC", "60").strip()
+        try:
+            timeout_val = float(timeout_raw) if timeout_raw else 60.0
+        except ValueError:
+            timeout_val = 60.0
         return cls(
             model_env=src.get("MODEL_ENV", "demo").strip() or "demo",
             strict_inner_model_only=_parse_bool(src.get("STRICT_INNER_MODEL_ONLY"), False),
@@ -58,4 +73,14 @@ class AppSettings(BaseModel):
             default_area_code=src.get("DEFAULT_AREA_CODE", "QY1201").strip() or "QY1201",
             default_region_name=src.get("DEFAULT_REGION_NAME", "东北区域").strip() or "东北区域",
             live_batch_dir=src.get("RETAILINSIGHT_LIVE_BATCH_DIR", "").strip(),
+            llm_config_path=src.get("LLM_CONFIG_PATH", "config/models.yaml").strip() or "config/models.yaml",
+            llm_model=src.get("LLM_MODEL", "").strip(),
+            llm_base_url=src.get("LLM_BASE_URL", "").strip(),
+            llm_api_key=src.get("LLM_API_KEY", "").strip(),
+            siliconflow_api_key=src.get("SILICONFLOW_API_KEY", "").strip(),
+            siliconflow_base_url=src.get("SILICONFLOW_BASE_URL", "").strip(),
+            private_api_key=src.get("PRIVATE_API_KEY", "").strip(),
+            private_base_url=src.get("PRIVATE_BASE_URL", "").strip(),
+            inner_llm_host_whitelist=src.get("INNER_LLM_HOST_WHITELIST", "").strip(),
+            llm_timeout_sec=max(5.0, min(timeout_val, 300.0)),
         )

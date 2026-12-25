@@ -1,6 +1,6 @@
 # HANDOVER · RetailInsight-Agent 项目交接与进度基线
 
-> 最后更新：2026-12-25（R01 `e9b2e23`、R02 `952babd`、V3.0 补齐 `f04b517`、R03 `a746fdb`、R02.1 `4c234fe`、R04 `f8d179a`、R05 `b07682d`、R05.1 已验收封卡；准备推进 R06）
+> 最后更新：2026-12-25（R01 `e9b2e23`、R02 `952babd`、V3.0 补齐 `f04b517`、R03 `a746fdb`、R02.1 `4c234fe`、R04 `f8d179a`、R05 `b07682d`、R05.1 `51e0437`、一期收官卡 R06 已验收封卡；准备推进二期 R07）
 > 全量规划见 `docs/cards/00-全量串行任务卡总览.md`；工程红线见 `AGENTS.md`；接口契约见 `INTERFACE.md`。
 
 ---
@@ -46,8 +46,8 @@
 | **R03** | 确定性指标核算引擎（4 页全指标）与基础规则层 | 已完成（`a746fdb`） | `pytest tests/ -v` `17 passed, 0 failed, 0 skipped`（195.75s）；合成与 24 表真机 4 页 REST API 全部通过，四方 `1757.377213` 万、双商城 `54.05/15.88` 万、全量会员 `437,236`、储值/积分消化率 `79.40%`、礼品 `2231/950.60` 万精确对齐，零明文 PII；`BOM=0 CRLF=0 NO_NL=0 CORE_PRINTS=0` |
 | **R04** | Vue 3 + ECharts 四页固定交互看板与数据版本中心 | 已完成（`f8d179a`） | `vue-tsc --noEmit` 0 错误、`vite build` 零告警打包通过（6.02s）；`pytest tests/ -v` `20 passed, 0 failed, 0 skipped`（141.78s）；含 6 组浅色主调换肤、4 页交互看板、单店详情抽屉、3 工作表带口径 `.xlsx` 导出、数据管理中心（支持 WebOperon V1.1.1 只读 `X-API-Key` / 账号密码双模式配置、跨机拉数、ZIP/单表上传、24 表清单与原件下载）；`BOM=0 CRLF=0 NO_NL=0 CORE_PRINTS=0` |
 | **R05** | 自助规则工作台（门店归属、口径开关、预警阈值） | 已完成（`b07682d`） | `vue-tsc --noEmit && vite build` 0 错误 0 告警（6.34s）；`pytest tests/ -v` `21 passed, 0 failed, 0 skipped`（186.01s）；交付 5 项口径开关、EC 13 类白名单、门店归属覆写、品牌/条线/渠道字典、红黄绿阈值联动、零落库实时试算对比 Diff、规则历史一键回滚，并同步落盘五项目端口基线（后端 `8015` / Vite `5175`）；`BOM=0 CRLF=0 NO_NL=0 CORE_PRINTS=0` |
-| **R05.1** | 勾稽分级展示、三态排序复位与全站中文化精修 | 已完成 | `vue-tsc --noEmit && vite build` 0 错误 0 告警（6.39s）；`pytest tests/ -v` `23 passed, 0 failed, 0 skipped`（156.63s）；完成核心四方销售勾稽分级（`4406` 刷新时差作为参考项独立提示 + 可点击多源核对明细弹窗）、顶栏版本简称与默认标题精简、四页单店表三态排序与「恢复默认排序」一键复位、全站业务中文化精修、上游连接默认 `http://10.0.2.103` 与末尾 `/collect` 自动清理；不改 12 表结构、不升版本号；`BOM=0 CRLF=0 NO_NL=0 CORE_PRINTS=0` |
-| **R06** | LLM 网关、确定性异常扫描与 AI 经营简报/关注清单 | 待实施 | 依赖 R05 / R05.1 |
+| **R05.1** | 勾稽分级展示、三态排序复位与全站中文化精修 | 已完成（`51e0437`） | `vue-tsc --noEmit && vite build` 0 错误 0 告警（6.39s）；`pytest tests/ -v` `23 passed, 0 failed, 0 skipped`（156.63s）；完成核心四方销售勾稽分级（`4406` 刷新时差作为参考项独立提示 + 可点击多源核对明细弹窗）、顶栏版本简称与默认标题精简、四页单店表三态排序与「恢复默认排序」一键复位、全站业务中文化精修、上游连接默认 `http://10.0.2.103` 与末尾 `/collect` 自动清理；不改 12 表结构、不升版本号；`BOM=0 CRLF=0 NO_NL=0 CORE_PRINTS=0` |
+| **R06** | LLM 网关、确定性异常扫描与 AI 经营简报/关注清单 | 已完成 | `vue-tsc --noEmit && vite build` 0 错误 0 告警（6.47s）；`pytest tests/ -v` `27 passed, 0 failed, 0 skipped`（268.56s）；交付全站东八区北京时间修复（`core/time_utils.py` + `frontend/src/utils/format.ts` 兼容历史无时区 UTC 字符串）、R10 单 `docker-compose.yml` + `.env` 规划更新、`core/llm_gateway.py`（双通道 `demo` 硅基流动 / `prod` 内网网关、严格内网隔离、统一脱敏、元/百万 Tokens `Decimal` 计价、结构化自愈与无 Key 优雅降级）、`core/anomaly_detector.py`（纯确定性红黄绿异常扫描与零 PII `FactBundle`）、`core/ai_brief_service.py`（`fact_id` 确定性数值核验、缓存、审计、Markdown 导出）与前端「经营简报」视图；不改 12 表结构、不升版本号；`BOM=0 CRLF=0 NO_NL=0 CORE_PRINTS=0` |
 | **R07** | AI 自然语言驱动分析视图（NL → ViewPatchSpec）与常用视角 | 待实施 | 依赖 R06 |
 | **R08** | 自助报表微调（自定义列、安全派生指标与扩展分析） | 待实施 | 依赖 R05 |
 | **R09** | 运营负责人数据权限隔离、定时自动拉数与多月趋势对比 | 待实施 | 依赖 R04, R06 |
@@ -65,7 +65,7 @@
 
 - **已占用端口**：合同 `8079` / PG `15431`；标书 `8000` / PG `15432`；行者 WebOperon `8080` / PG `15433`（裸跑 `8010`）；策衡 `8084` / PG `15434`。
 - **全局禁用端口**：`80`（Windows 本机 HTTP.sys，仅限独立 Linux 生产包）、`8081`（VMware NAT，严禁分配）。
-- **RetailInsight-Agent 专属锁定端口**：
+- **RetailInsight-Agent 专属端口与单编排规范**：
   - 本地裸跑开发默认：后端 `uvicorn` **`8015`**、前端 Vite **`5175`**（代理默认指向 `http://127.0.0.1:8015`）；
-  - 本地 Docker 开发编排（R10 `docker-compose.yml`）：Nginx **`8085:80`**、PostgreSQL **`15435:5432`**；
-  - 独立 Linux 生产离线包（R10 `docker-compose.prod.yml`）：标准 **`80:80`**，PostgreSQL 仅容器内网不映射宿主机端口。
+  - R10 容器化统一采用**单个 `docker-compose.yml` + `.env`**（不再拆分 `docker-compose.prod.yml`），通过 `.env` 与 `install.sh` 区分本机与服务器环境；
+  - 本机默认 `NGINX_HTTP_PORT=8085`、`POSTGRES_PORT=15435`，支持脚本探测占用自动顺序递增避让并强制跳过禁用端口 `8081`；PostgreSQL 仅绑定 `127.0.0.1:${POSTGRES_PORT:-15435}:5432`；服务器运行 `./install.sh` 时自动将入口端口写为 `80`。

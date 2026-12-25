@@ -29,6 +29,7 @@ from backend.auth import (
     authenticate_bearer,
 )
 from backend.schemas import (
+    AiBriefGenerateRequest,
     LoginRequest,
     RecomputeSnapshotResponse,
     RulePreviewRequest,
@@ -42,11 +43,13 @@ from backend.schemas import (
     WebOperonSyncRequest,
 )
 from backend.version import APP_VERSION
+from core.ai_brief_service import AiBriefNotFoundError, AiBriefService
 from core.db_engine import create_db_engine
 from core.db_models import UserORM, init_database
 from core.etl_pipeline import EtlError, RetailEtlPipeline
 from core.excel_reader import ExcelSecurityError
 from core.export_excel import ExportPageKind, build_dashboard_export_xlsx
+from core.llm_gateway import LLMGateway
 from core.metrics_engine import DashboardFilter, MetricsEngine, MetricsNotFoundError
 from core.report_catalog import EXPECTED_REPORT_COUNT, REPORT_CATALOG
 from core.rules_store import RuleNotFoundError, RuleStore
@@ -76,6 +79,7 @@ def create_backend_app(
     settings: AppSettings | None = None,
     engine: Engine | None = None,
     snapshot_service: SnapshotService | None = None,
+    llm_gateway: LLMGateway | None = None,
     master_key: str | None = None,
     jwt_secret: str | None = None,
     transport_factory: Callable[[str], httpx.BaseTransport | None] | None = None,
@@ -99,6 +103,13 @@ def create_backend_app(
         settings=cfg,
         rule_store=rule_store,
         etl_pipeline=etl_pipeline,
+    )
+    gateway = llm_gateway or LLMGateway(settings=cfg)
+    ai_brief_service = AiBriefService(
+        engine=db_engine,
+        metrics_engine=metrics_engine,
+        rule_store=rule_store,
+        llm_gateway=gateway,
     )
 
     app = FastAPI(title="RetailInsight-Agent", version=APP_VERSION)
@@ -124,6 +135,8 @@ def create_backend_app(
     app.state.rule_store = rule_store
     app.state.etl_pipeline = etl_pipeline
     app.state.metrics_engine = metrics_engine
+    app.state.llm_gateway = gateway
+    app.state.ai_brief_service = ai_brief_service
 
     # ------------------------------------------------------------------
     # 健康检查
@@ -771,6 +784,112 @@ def create_backend_app(
         return Response(
             content=xlsx_bytes,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": _attachment_disposition(filename)},
+        )
+
+    # ------------------------------------------------------------------
+    # R06 · LLM 状态、确定性异常扫描与 AI 经营简报/重点关注清单
+    # ------------------------------------------------------------------
+    @app.get("/api/v1/ai/status")
+    def get_ai_status(user: AuthenticatedUser = Depends(authenticate_bearer)) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        return {"llm": ai_brief_service.get_llm_status()}
+
+    @app.get("/api/v1/ai/brief/current")
+    def get_current_ai_brief(
+        version_id: str | None = Query(default=None),
+        line: str | None = Query(default=None),
+        supervisor: str | None = Query(default=None),
+        brand: str | None = Query(default=None),
+        biz_type: str | None = Query(default=None),
+        hide_closed_zero: bool = Query(default=True),
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        flt = _build_dashboard_filter(
+            user,
+            version_id=version_id,
+            line=line,
+            supervisor=supervisor,
+            brand=brand,
+            biz_type=biz_type,
+            hide_closed_zero=hide_closed_zero,
+        )
+        try:
+            return ai_brief_service.get_current_brief_or_scan(flt)
+        except MetricsNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+
+    @app.post("/api/v1/ai/brief/generate", status_code=status.HTTP_201_CREATED)
+    def generate_ai_brief(
+        payload: AiBriefGenerateRequest = Body(default_factory=AiBriefGenerateRequest),
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        if payload.force_deterministic:
+            assert_permission(user, PERM_SNAPSHOT_READ)
+        else:
+            assert_permission(user, PERM_SNAPSHOT_WRITE)
+        flt = _build_dashboard_filter(
+            user,
+            version_id=payload.version_id,
+            line=payload.line,
+            supervisor=payload.supervisor,
+            brand=payload.brand,
+            biz_type=payload.biz_type,
+            hide_closed_zero=payload.hide_closed_zero,
+        )
+        try:
+            return ai_brief_service.generate_brief(
+                flt,
+                force_refresh=payload.force_refresh,
+                force_deterministic=payload.force_deterministic,
+                actor_username=user.username,
+                actor_role=user.role,
+            )
+        except MetricsNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+
+    @app.get("/api/v1/ai/brief/history")
+    def list_ai_brief_history(
+        version_id: str | None = Query(default=None),
+        limit: int = Query(default=20, ge=1, le=100),
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        return {
+            "reports": ai_brief_service.list_history(
+                version_id=version_id or None,
+                scope_supervisors=user.scope_supervisors,
+                limit=limit,
+            )
+        }
+
+    @app.get("/api/v1/ai/brief/{report_id}")
+    def get_ai_brief_detail(
+        report_id: int,
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        try:
+            return {"report": ai_brief_service.get_report(report_id, scope_supervisors=user.scope_supervisors)}
+        except AiBriefNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+
+    @app.get("/api/v1/ai/brief/{report_id}/export")
+    def export_ai_brief_markdown(
+        report_id: int,
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> Response:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        try:
+            filename, md_bytes = ai_brief_service.export_report_markdown(
+                report_id, scope_supervisors=user.scope_supervisors
+            )
+        except AiBriefNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+        return Response(
+            content=md_bytes,
+            media_type="text/markdown; charset=utf-8",
             headers={"Content-Disposition": _attachment_disposition(filename)},
         )
 

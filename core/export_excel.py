@@ -2,13 +2,14 @@
 """R04 · 确定性看板 Excel 导出（含单店明细、汇总与结构、指标口径与勾稽说明三张工作表，零明文 PII）。"""
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import io
 from typing import Any, Literal, Sequence
 
 import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
+
+from core.time_utils import format_cn_display, now_cn
 
 ExportPageKind = Literal["overview", "online_sales", "member_structure", "member_assets"]
 
@@ -247,7 +248,7 @@ def build_dashboard_export_xlsx(page: ExportPageKind, data: dict[str, Any]) -> t
     ws_notes.append(["项目", "说明"])
     note_rows = [
         ["导出页面", PAGE_LABELS[page]],
-        ["导出时间(UTC)", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")],
+        ["导出时间(北京时间)", format_cn_display(now_cn())],
         ["数据版本 ID", meta.get("version_id") or ""],
         ["数据周期", f"{meta.get('target_month') or ''} ({meta.get('period_start') or ''} ~ {meta.get('period_end') or ''})"],
         ["上游采集批次", meta.get("upstream_job_id") or "手工上传"],

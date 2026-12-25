@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import type { FilterOptionsResponse, FilterState, SnapshotVersion } from "../types";
+import { fmtShortTimeCn } from "../utils/format";
 
 const props = defineProps<{
   title: string;
@@ -20,24 +21,13 @@ function onSelect(field: keyof FilterState, ev: Event): void {
   emit("update-filter", { [field]: val, sort_by: "" });
 }
 
-function formatShortTime(iso: string): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso.slice(5, 16).replace("T", " ");
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const dd = String(d.getDate()).padStart(2, "0");
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mi = String(d.getMinutes()).padStart(2, "0");
-  return `${mm}-${dd} ${hh}:${mi}`;
-}
-
 function formatVersionLabel(v: SnapshotVersion): string {
   const month = v.target_month || (v.period_start ? v.period_start.slice(0, 7) : "未标月");
   const period =
     v.period_start && v.period_end && v.period_start.length >= 10 && v.period_end.length >= 10
       ? `${v.period_start.slice(5).replace("-", ".")}~${v.period_end.slice(5).replace("-", ".")}`
       : "";
-  const stamp = formatShortTime(v.created_at);
+  const stamp = fmtShortTimeCn(v.created_at);
   const srcPrefix = v.source_type === "weboperon" ? "" : "手工上传 ";
   const innerParts = [period, stamp ? `${srcPrefix}${stamp}` : srcPrefix.trim()].filter(Boolean);
   const suffix = v.is_active ? " · 当前" : "";

@@ -50,3 +50,44 @@ export function fmtSize(bytes: number): string {
   if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${bytes} B`;
 }
+
+interface BeijingTimeParts {
+  yyyy: string;
+  mm: string;
+  dd: string;
+  hh: string;
+  mi: string;
+  ss: string;
+}
+
+function toBeijingParts(iso: string | null | undefined): BeijingTimeParts | null {
+  if (!iso || !iso.trim()) return null;
+  let normalized = iso.trim().replace(" ", "T");
+  // 兼容历史 SQLite 丢失时区后缀的 UTC 字符串：无 Z 或 ±HH:MM 时自动补 Z 再转东八区
+  if (!/(Z|[+-]\d{2}:?\d{2})$/i.test(normalized)) {
+    normalized += "Z";
+  }
+  const parsed = new Date(normalized);
+  if (Number.isNaN(parsed.getTime())) return null;
+  const bj = new Date(parsed.getTime() + 8 * 3600 * 1000);
+  return {
+    yyyy: String(bj.getUTCFullYear()),
+    mm: String(bj.getUTCMonth() + 1).padStart(2, "0"),
+    dd: String(bj.getUTCDate()).padStart(2, "0"),
+    hh: String(bj.getUTCHours()).padStart(2, "0"),
+    mi: String(bj.getUTCMinutes()).padStart(2, "0"),
+    ss: String(bj.getUTCSeconds()).padStart(2, "0")
+  };
+}
+
+export function fmtDateTimeCn(iso: string | null | undefined): string {
+  const p = toBeijingParts(iso);
+  if (!p) return iso ? String(iso).slice(0, 19).replace("T", " ") : "—";
+  return `${p.yyyy}-${p.mm}-${p.dd} ${p.hh}:${p.mi}:${p.ss}`;
+}
+
+export function fmtShortTimeCn(iso: string | null | undefined): string {
+  const p = toBeijingParts(iso);
+  if (!p) return iso ? String(iso).slice(5, 16).replace("T", " ") : "";
+  return `${p.mm}-${p.dd} ${p.hh}:${p.mi}`;
+}

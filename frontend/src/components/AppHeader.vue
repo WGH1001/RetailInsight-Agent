@@ -21,7 +21,8 @@ const DASH_TABS: { key: PageKey; label: string }[] = [
   { key: "overview", label: "数据概览" },
   { key: "online_sales", label: "线上销售" },
   { key: "member_structure", label: "会员结构" },
-  { key: "member_assets", label: "会员资产" }
+  { key: "member_assets", label: "会员资产" },
+  { key: "ai_brief", label: "经营简报" }
 ];
 
 const ROLE_LABELS: Record<string, string> = {

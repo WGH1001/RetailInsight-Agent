@@ -98,3 +98,16 @@ class RulePreviewRequest(BaseModel):
 
     version_id: str | None = Field(default=None, max_length=64)
     config: RuleProfileConfig
+
+
+class AiBriefGenerateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version_id: str | None = Field(default=None, max_length=64)
+    line: str | None = Field(default=None, max_length=32)
+    supervisor: str | None = Field(default=None, max_length=64)
+    brand: str | None = Field(default=None, max_length=16)
+    biz_type: str | None = Field(default=None, max_length=32)
+    hide_closed_zero: bool = True
+    force_refresh: bool = False
+    force_deterministic: bool = False

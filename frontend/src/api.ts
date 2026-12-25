@@ -1,7 +1,10 @@
 import type {
+  AiBriefCurrentResponse,
+  AiBriefReport,
   DashboardPageKey,
   FilterOptionsResponse,
   FilterState,
+  LlmGatewayStatus,
   MemberAssetsResponse,
   MemberStructureResponse,
   OnlineSalesResponse,
@@ -295,5 +298,48 @@ export const api = {
     requestJson<RulePreviewResponse>("/api/v1/rules/preview", {
       method: "POST",
       body: JSON.stringify({ version_id: versionId || null, config })
-    })
+    }),
+
+  getAiStatus: () => requestJson<{ llm: LlmGatewayStatus }>("/api/v1/ai/status"),
+
+  getCurrentAiBrief: (flt: FilterState) =>
+    requestJson<AiBriefCurrentResponse>(
+      `/api/v1/ai/brief/current${buildFilterQuery({
+        version_id: flt.version_id,
+        line: flt.line,
+        supervisor: flt.supervisor,
+        brand: flt.brand,
+        biz_type: flt.biz_type,
+        hide_closed_zero: flt.hide_closed_zero
+      })}`
+    ),
+
+  generateAiBrief: (
+    flt: FilterState,
+    opts: { force_refresh?: boolean; force_deterministic?: boolean } = {}
+  ) =>
+    requestJson<{ cached: boolean; llm_status: LlmGatewayStatus; report: AiBriefReport }>("/api/v1/ai/brief/generate", {
+      method: "POST",
+      body: JSON.stringify({
+        version_id: flt.version_id || null,
+        line: flt.line || null,
+        supervisor: flt.supervisor || null,
+        brand: flt.brand || null,
+        biz_type: flt.biz_type || null,
+        hide_closed_zero: flt.hide_closed_zero,
+        force_refresh: Boolean(opts.force_refresh),
+        force_deterministic: Boolean(opts.force_deterministic)
+      })
+    }),
+
+  listAiBriefHistory: (versionId?: string, limit = 20) =>
+    requestJson<{ reports: AiBriefReport[] }>(
+      `/api/v1/ai/brief/history?limit=${limit}${versionId ? `&version_id=${encodeURIComponent(versionId)}` : ""}`
+    ),
+
+  getAiBriefDetail: (reportId: number) =>
+    requestJson<{ report: AiBriefReport }>(`/api/v1/ai/brief/${reportId}`),
+
+  exportAiBriefMarkdown: (reportId: number) =>
+    downloadBinary(`/api/v1/ai/brief/${reportId}/export`, `经营简报_R${reportId}.md`)
 };

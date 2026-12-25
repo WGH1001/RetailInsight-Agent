@@ -36,6 +36,7 @@ from core.excel_reader import ExcelSecurityError, compute_file_sha256
 from core.parsers import parse_report_file, verify_batch_reconciliation
 from core.report_catalog import EXPECTED_REPORT_COUNT, REPORT_CATALOG_MAP
 from core.settings import AppSettings
+from core.time_utils import format_cn_iso, now_cn
 from core.weboperon_client import IntegrityMismatchError, WebOperonClient
 
 
@@ -131,7 +132,7 @@ def _rmtree_readonly(path: Path) -> None:
 
 
 def _new_version_id(prefix: str = "ver") -> str:
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+    stamp = now_cn().strftime("%Y%m%d%H%M%S")
     return f"{prefix}_{stamp}_{secrets.token_hex(3)}"
 
 
@@ -172,7 +173,7 @@ def _format_default_snapshot_title(
     file_count: int,
     manual_kind: str = "",
 ) -> str:
-    cn_now = datetime.now(timezone.utc) + timedelta(hours=8)
+    cn_now = now_cn()
     stamp = cn_now.strftime("%m-%d %H:%M")
     month = target_month or (period_start[:7] if period_start else "")
     period_txt = ""
@@ -379,7 +380,7 @@ class SnapshotService:
             "default_area_code": row.default_area_code,
             "is_default": bool(row.is_default),
             "is_enabled": bool(row.is_enabled),
-            "updated_at": row.updated_at.isoformat() if row.updated_at else "",
+            "updated_at": format_cn_iso(row.updated_at),
         }
 
     def _build_client_for_connection(self, connection_name: str | None = None) -> tuple[WebOperonClient, str]:
@@ -917,7 +918,8 @@ class SnapshotService:
                     "target_type": r.target_type,
                     "target_id": r.target_id,
                     "detail": json.loads(r.detail_json or "{}"),
-                    "created_at": r.created_at.isoformat() if r.created_at else "",
+                    "cost_rmb": str(r.cost_rmb) if r.cost_rmb is not None else None,
+                    "created_at": format_cn_iso(r.created_at),
                 }
                 for r in rows
             ]
@@ -936,7 +938,7 @@ class SnapshotService:
             "status": ver.status,
             "is_active": bool(ver.is_active),
             "created_by": ver.created_by,
-            "created_at": ver.created_at.isoformat() if ver.created_at else "",
+            "created_at": format_cn_iso(ver.created_at),
             "file_count": len(files),
             "parsed_ok_count": sum(1 for f in files if f.parse_status == "ok"),
             "parsed_failed_count": sum(1 for f in files if f.parse_status == "failed"),

@@ -45,10 +45,10 @@
 7. **本机五项目跨仓库端口规范（严禁冲突）**：
    - 本机其余四项目已占用端口：合同 `8079` / PG `15431`；标书 `8000` / PG `15432`；行者 WebOperon `8080` / PG `15433`（裸跑 `8010`）；策衡 `8084` / PG `15434`；
    - 全局禁用端口：`80`（Windows 本机 HTTP.sys 占用，仅允许用于独立 Linux 生产部署包）、`8081`（VMware NAT 占用，严禁分配）；
-   - **RetailInsight-Agent 专属端口锁定**：
-     - 本地 Docker 开发编排（`docker-compose.yml`）：Nginx **`8085:80`**、PostgreSQL **`15435:5432`**；
+   - **RetailInsight-Agent 专属端口与单编排规范**：
      - 本地裸跑开发默认端口：后端 `uvicorn` **`8015`**、前端 Vite **`5175`**（代理默认指向 `http://127.0.0.1:8015`）；
-     - 独立 Linux 生产离线包（`docker-compose.prod.yml`）：标准 **`80:80`**，PostgreSQL 仅容器内网访问不映射宿主机端口。
+     - 容器化统一采用**单个 `docker-compose.yml` + `.env`**（不再拆分 `docker-compose.prod.yml`，方便本机与服务器统一 `docker compose up -d`）；
+     - 本机默认 `NGINX_HTTP_PORT=8085`、`POSTGRES_PORT=15435`，支持脚本探测占用时按顺序递增避让且强制跳过禁用端口 `8081`；PostgreSQL 仅绑定 `127.0.0.1:${POSTGRES_PORT:-15435}:5432`（严禁对公网/局域网 `0.0.0.0` 暴露）；服务器运行 `./install.sh` 时自动将入口端口写为 `80`。
 
 ---
 
@@ -64,7 +64,7 @@
 ## 三、版本号冻结与发版纪律
 
 - 应用版本号以 `backend/version.py` 中的 `APP_VERSION` 为唯一事实源；
-- 日常开发、功能迭代与缺陷修复期间一律不动版本号；仅当用户明确要求打包部署包 / 正式发版时，才同步递增版本号与 `docker-compose*.yml` 镜像固定 tag（严禁 `:latest` 或 `.env` 覆盖 tag）、`frontend/package.json`、`install.sh`。
+- 日常开发、功能迭代与缺陷修复期间一律不动版本号；仅当用户明确要求打包部署包 / 正式发版时，才同步递增版本号与 `docker-compose.yml` 镜像固定 tag（严禁 `:latest` 或 `.env` 覆盖 tag）、`frontend/package.json`、`install.sh`。
 
 ---
 

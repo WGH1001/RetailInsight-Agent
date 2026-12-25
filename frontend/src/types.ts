@@ -3,6 +3,7 @@ export type PageKey =
   | "online_sales"
   | "member_structure"
   | "member_assets"
+  | "ai_brief"
   | "data_center"
   | "rules";
 export type DashboardPageKey = "overview" | "online_sales" | "member_structure" | "member_assets";
@@ -629,4 +630,150 @@ export interface RulePreviewResponse {
     supervisor: RulePreviewRankingDiffItem[];
     brand: RulePreviewRankingDiffItem[];
   };
+}
+
+export interface LlmGatewayStatus {
+  env: string;
+  channel_label: string;
+  model_name: string;
+  base_url_host: string;
+  configured: boolean;
+  strict_inner_model_only: boolean;
+  inner_host_allowed: boolean;
+  pricing_unit: string;
+  price_in_per_1m: string;
+  price_out_per_1m: string;
+  mode_hint: string;
+}
+
+export interface FactEntry {
+  fact_id: string;
+  category: string;
+  page: string;
+  page_label: string;
+  label: string;
+  value: unknown;
+  formatted: string;
+  unit: string;
+  scope: string;
+}
+
+export interface AnomalyItem {
+  anomaly_id: string;
+  severity: "red" | "amber" | "green";
+  page: string;
+  page_label: string;
+  dimension: string;
+  target_name: string;
+  metric_label: string;
+  actual_text: string;
+  threshold_text: string;
+  fact_id: string;
+  summary: string;
+  suggested_action: string;
+}
+
+export interface FactBundle {
+  schema_version: string;
+  scope: {
+    scope_label: string;
+    line: string;
+    supervisor: string;
+    brand: string;
+    biz_type: string;
+    hide_closed_zero: boolean;
+    scope_supervisors: string[];
+  };
+  meta: {
+    version_id: string;
+    title: string;
+    region: string;
+    target_month: string;
+    period_start: string;
+    period_end: string;
+    rule_name: string;
+    rule_hash: string;
+    matched_store_count: number;
+  };
+  thresholds: Record<string, string>;
+  anomaly_counts: { red: number; amber: number; green: number; total: number };
+  facts: FactEntry[];
+  fact_map: Record<string, FactEntry>;
+  caliber_notes: string[];
+}
+
+export interface AiBriefStructured {
+  headline: string;
+  executive_summary: string;
+  highlights: { title: string; detail: string; fact_ids: string[] }[];
+  risks: {
+    title: string;
+    detail: string;
+    priority: "high" | "medium" | "low";
+    fact_ids: string[];
+    anomaly_ids: string[];
+  }[];
+  action_plan: { owner_role: string; action: string; expected_impact: string; fact_ids: string[] }[];
+}
+
+export interface FactVerification {
+  passed: boolean;
+  referenced_fact_ids: string[];
+  invalid_fact_ids: string[];
+  checked_numbers_count: number;
+  unverified_numbers: string[];
+  verified_facts: {
+    fact_id: string;
+    label: string;
+    formatted: string;
+    page_label: string;
+    scope: string;
+  }[];
+}
+
+export interface AiBriefReport {
+  id: number;
+  version_id: string;
+  rule_hash: string;
+  filter_hash: string;
+  filter_summary: {
+    scope_label: string;
+    line: string;
+    supervisor: string;
+    brand: string;
+    biz_type: string;
+    hide_closed_zero: boolean;
+    scope_supervisors: string[];
+  };
+  generation_mode: "llm" | "deterministic" | "deterministic_fallback" | string;
+  fallback_reason: string;
+  model_name: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  cost_rmb: string;
+  created_by: string;
+  created_at: string;
+  anomaly_counts: { red: number; amber: number; green: number; total: number };
+  headline: string;
+  fact_verification_passed: boolean;
+  structured_brief?: AiBriefStructured;
+  fact_verification?: FactVerification;
+  fact_bundle?: FactBundle;
+  anomalies?: AnomalyItem[];
+  summary_markdown?: string;
+}
+
+export interface AiBriefCurrentResponse {
+  has_report: boolean;
+  cached: boolean;
+  llm_status: LlmGatewayStatus;
+  scan?: {
+    version_id: string;
+    rule_hash: string;
+    filter_hash: string;
+    filter_summary: AiBriefReport["filter_summary"];
+    fact_bundle: FactBundle;
+    anomalies: AnomalyItem[];
+  };
+  report: AiBriefReport | null;
 }

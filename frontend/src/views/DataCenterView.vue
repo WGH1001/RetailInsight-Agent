@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { api, ApiError } from "../api";
 import type { ReportCatalogItem, SnapshotVersion, UpstreamConnection, UserProfile } from "../types";
-import { fmtNum, fmtSize } from "../utils/format";
+import { fmtDateTimeCn, fmtNum, fmtShortTimeCn, fmtSize } from "../utils/format";
 import UpstreamConnModal from "../components/UpstreamConnModal.vue";
 
 const props = defineProps<{
@@ -554,13 +554,14 @@ function onConnSaved(msg: string): void {
                   background: inspectedVersion?.version_id === v.version_id ? 'var(--tint)' : '',
                   cursor: 'pointer'
                 }"
-                :title="`版本编号：${v.version_id}${v.upstream_job_id ? ` · 上游批次：${v.upstream_job_id}` : ''}`"
+                :title="`版本编号：${v.version_id} · 入库时间：${fmtDateTimeCn(v.created_at)}${v.upstream_job_id ? ` · 上游批次：${v.upstream_job_id}` : ''}`"
                 @click="inspectedVersionId = v.version_id"
               >
                 <td>
                   <div style="font-weight: 600">{{ v.title || v.version_id }}</div>
                   <div style="font-size: 11px; color: var(--muted)">
                     <code>{{ v.version_id }}</code>
+                    <span v-if="v.created_at"> · {{ fmtShortTimeCn(v.created_at) }}</span>
                     <span v-if="v.upstream_job_id"> · {{ v.upstream_job_id }}</span>
                   </div>
                 </td>

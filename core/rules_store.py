@@ -13,6 +13,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from core.db_models import AuditLogORM, RuleProfileORM
+from core.time_utils import format_cn_iso
 
 DEFAULT_RULE_TYPE = "dashboard_bundle"
 DEFAULT_RULE_NAME = "东北区域默认经营口径"
@@ -318,6 +319,6 @@ class RuleStore:
             "rule_hash": cfg.compute_rule_hash(),
             "is_active": bool(row.is_active),
             "updated_by": row.updated_by,
-            "updated_at": row.updated_at.isoformat() if row.updated_at else "",
+            "updated_at": format_cn_iso(row.updated_at),
             "config": cfg.model_dump(mode="json"),
         }

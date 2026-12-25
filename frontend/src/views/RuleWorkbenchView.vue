@@ -10,7 +10,7 @@ import type {
   StoreOverrideRule,
   UserProfile
 } from "../types";
-import { fmtNum, fmtPct, fmtWan } from "../utils/format";
+import { fmtDateTimeCn, fmtNum, fmtPct, fmtWan } from "../utils/format";
 
 const props = defineProps<{
   user: UserProfile;
@@ -938,7 +938,7 @@ function pickupSourceLabel(src: string): string {
                     <span class="tag strip">生日：{{ birthdaySourceLabel(h.config.caliber.birthday_source) }}</span>
                     <span class="tag strip">提货：{{ pickupSourceLabel(h.config.caliber.recharge_pickup_source) }}</span>
                   </td>
-                  <td>{{ h.updated_by }} · {{ (h.updated_at || "").slice(0, 19).replace("T", " ") }}</td>
+                  <td>{{ h.updated_by }} · {{ fmtDateTimeCn(h.updated_at) }}</td>
                   <td>
                     <span v-if="h.is_active" class="pill">当前生效</span>
                     <button

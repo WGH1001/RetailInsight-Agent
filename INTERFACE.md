@@ -27,6 +27,7 @@
   - `default_area_code: str = "QY1201"`
   - `default_region_name: str = "东北区域"`
   - `live_batch_dir: str = ""`（`RETAILINSIGHT_LIVE_BATCH_DIR`，仅用于本机/验收只读挂载）
+  - R06 LLM 网关配置字段：`llm_config_path`（`LLM_CONFIG_PATH`，默认 `config/models.yaml`）、`llm_model`、`llm_base_url`、`llm_api_key`、`siliconflow_api_key`、`siliconflow_base_url`、`private_api_key`、`private_base_url`、`inner_llm_host_whitelist`、`llm_timeout_sec`（默认 `60.0`）
   - `@classmethod def from_env(cls, env: Mapping[str, str] | None = None) -> "AppSettings"`
 
 ## 3. `core/pii.py`（R01）
@@ -177,6 +178,11 @@
     - `GET /api/v1/rules/stores`（返回当前快照全部门店原始与生效维度及 13 类 EC 邀约任务列表，执行 `scope_supervisors` 行级过滤）
     - `POST /api/v1/rules/preview`（纯内存实时试算草稿规则四页 KPI 与三维度排名 Diff，绝不写库）
     - `GET /api/v1/rules/history`（历史规则版本列表）、`POST /api/v1/rules/{rule_id}/activate`（`ADMIN`/`ANALYST` 一键回滚激活历史规则）
+  - R06 新增路由：
+    - `GET /api/v1/ai/status`（全角色，返回当前 LLM 通道与就绪状态，零明文密钥）
+    - `GET /api/v1/ai/brief/current`（全角色，执行 `scope_supervisors` 行级隔离，返回当前版本+规则+筛选缓存简报或即时确定性异常扫描）
+    - `POST /api/v1/ai/brief/generate`（`force_deterministic=False` 需 `ADMIN`/`ANALYST`；`force_deterministic=True` 允许全角色零费用规则直出；无 Key 自动优雅降级）
+    - `GET /api/v1/ai/brief/history`、`GET /api/v1/ai/brief/{report_id}`、`GET /api/v1/ai/brief/{report_id}/export`（全角色，严格按 `scope_supervisors` 隔离，导出 UTF-8 Markdown 简报）
 - 启动入口：`backend/main.py`（暴露 `app`，支持环境变量引导初始管理员账号，生产模式缺失密码 fail-closed 不设弱默认密码）
 
 ## 13. `core/rules_store.py`（R03）
@@ -224,9 +230,26 @@
 - 常量：`PAGE_LABELS`
 - `build_dashboard_export_xlsx(page: ExportPageKind, data: dict[str, Any]) -> tuple[str, bytes]`（生成含「单店明细」「汇总与结构」「指标口径与勾稽说明」三张工作表的标准化 `.xlsx`，零明文 PII）
 
-## 17. `frontend/`（R04 / R05 / R05.1 · Vue 3 + TypeScript + Vite + ECharts 5）
+## 17. `core/time_utils.py`、`core/llm_gateway.py`、`core/anomaly_detector.py`、`core/ai_brief_service.py`（R06）
+
+- `core/time_utils.py`：
+  - `CN_TZ = timezone(timedelta(hours=8))`、`now_cn()`、`to_cn_datetime(dt)`（兼容 SQLite 丢失时区后缀的 naive UTC 读回）、`format_cn_iso(dt)`（输出 `+08:00` 标准 ISO）、`format_cn_display(dt)`（`YYYY-MM-DD HH:MM:SS`）。全站快照/规则/审计/AI 简报时间与 `_new_version_id()` 统一采用北京时间。
+- `core/llm_gateway.py`（配合 `config/models.yaml`）：
+  - 异常：`LLMGatewayError`、`LLMNotConfiguredError`、`InnerModelHostForbiddenError`、`StructuredRepairError`
+  - 函数：`sanitize_text()`、`sanitize_messages()`（统一脱敏手机号、身份证、Bearer Token、`sk-`/`wo_ro_` 密钥与密码）、`calculate_cost_rmb()`（元/百万 Tokens `Decimal` 精算量化至 `0.0001` 元）、`is_inner_or_whitelisted_host()`
+  - `class LLMGateway`：`is_configured()`、`get_status()`（零密钥回显）、`chat()`（双通道 `demo` 硅基流动 / `prod` 内网网关 + `STRICT_INNER_MODEL_ONLY` 强拦截）、`chat_structured_with_repair()`（Pydantic v2 强校验 + 有界报错回灌自愈）
+- `core/anomaly_detector.py`：
+  - `build_fact_bundle_and_anomalies(*, overview, online, member_structure, member_assets, thresholds, filter_summary) -> tuple[dict, list[dict]]`（100% 确定性扫描四页指标与 R05 阈值，生成唯一 `fact_id` 索引的零 PII `FactBundle` 及红/黄/绿异常关注清单）
+- `core/ai_brief_service.py`：
+  - Pydantic v2 模型（`extra="forbid"`）：`BriefPoint`、`BriefRiskPoint`、`BriefActionItem`、`AiBriefStructured`
+  - 核心函数：`verify_brief_facts()`（确定性校验所有引用 `fact_id` 与正文带单位数值，拦截编造幻觉）、`build_deterministic_brief()`（无 Key/规则快速模式/网关异常时优雅降级）、`render_brief_markdown()`
+  - `class AiBriefService`：`get_llm_status()`、`get_current_brief_or_scan()`、`generate_brief()`（按 `version_id + rule_hash + filter_hash` 复用 `AiReportORM` 缓存并记录 `AuditLogORM` 费用账本）、`list_history()`、`get_report()`、`export_report_markdown()`
+
+## 18. `frontend/`（R04 / R05 / R05.1 / R06 · Vue 3 + TypeScript + Vite + ECharts 5）
 
 - 主题系统（`frontend/src/themes.ts`）：6 组浅色主调预设（`teal`、`azure`、`sand`、`lilac`、`rose`、`obsidian`），CSS 变量与 ECharts 色板同步联动，支持 `localStorage` 与 `/api/v1/auth/preferences` 持久化。
-- 四页固定看板与单店抽屉：`OverviewPage.vue`、`OnlineSalesPage.vue`、`MemberStructurePage.vue`、`MemberAssetsPage.vue`、`StoreDetailDrawer.vue`、`CaliberModal.vue`（R05.1：四页单店表支持三态排序循环与「恢复默认排序」一键复位、顶栏版本下拉精简化、全站业务中文化）。
+- 统一时间格式化（`frontend/src/utils/format.ts`）：`fmtDateTimeCn()` / `fmtShortTimeCn()` 兼容历史库无时区后缀的 UTC 字符串自动补 `Z` 转东八区北京时间展示。
+- 四页固定看板与单店抽屉：`OverviewPage.vue`、`OnlineSalesPage.vue`、`MemberStructurePage.vue`、`MemberAssetsPage.vue`、`StoreDetailDrawer.vue`、`CaliberModal.vue`（四页单店表支持三态排序循环与「恢复默认排序」一键复位、顶栏版本下拉精简化、全站业务中文化）。
+- 经营简报与重点关注清单（R06）：`AiBriefView.vue`（联动顶栏全局筛选与版本切换，支持实时确定性异常扫描、红/黄/绿与板块筛选、异常门店一键直达单店详情、一键生成/规则快速生成/复制发群/导出 Markdown、确定性 `fact_id` 事实核验底表与历史简报切换）。
 - 数据管理与版本快照中心：`DataCenterView.vue`、`UpstreamConnModal.vue`（默认地址 `http://10.0.2.103` 并自动剔除末尾 `/collect`，支持行者采集「只读密钥（推荐）」与「账号登录」双模式配置、连通探测、一键跨机拉数、手工 ZIP/单表上传、分级核对状态与可点击「多源销售与汇总核对明细弹窗」、24 表清单与原件下载、版本激活/重算/删除）。
 - 自助规则工作台（R05）：`RuleWorkbenchView.vue`（5 项口径开关、EC 13 类邀约白名单、门店归属覆写表、品牌合并/条线/渠道字典、红黄绿阈值联动、实时试算对比预览与历史规则一键回滚）；开发默认端口锁定 Vite `5175`、代理后端 `8015`。
