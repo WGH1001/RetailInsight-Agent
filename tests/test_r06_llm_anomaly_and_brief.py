@@ -416,3 +416,175 @@ def test_live_24_reports_anomaly_scan_and_deterministic_brief(tmp_path: Path) ->
 
     full_dump = json.dumps(rep, ensure_ascii=False)
     assert not re.search(r"(?<!\d)1[3-9]\d{9}(?!\d)", full_dump)
+
+
+def test_r06_1_secret_str_hallucination_repair_fallback_cache_and_export_filename(tmp_path: Path) -> None:
+    """R06.1 · 验证 SecretStr 屏蔽、降级缓存不阻挡 LLM、幻觉定向修正成功与复核失败自动降级、Windows 导出文件名清洗。"""
+    # 1. SecretStr 屏蔽明文密钥
+    sec_cfg = AppSettings.from_env(
+        {
+            "LLM_API_KEY": "sk-top-secret-llm-111111",
+            "SILICONFLOW_API_KEY": "sk-top-secret-sf-222222",
+            "PRIVATE_API_KEY": "sk-top-secret-priv-333333",
+        }
+    )
+    for leaked in ("sk-top-secret-llm-111111", "sk-top-secret-sf-222222", "sk-top-secret-priv-333333"):
+        assert leaked not in repr(sec_cfg)
+        assert leaked not in str(sec_cfg)
+        assert leaked not in str(sec_cfg.model_dump())
+    assert sec_cfg.private_api_key.get_secret_value() == "sk-top-secret-priv-333333"
+
+    # 2. 初始化带合成数据的应用（初始未配密钥）
+    cfg, engine, ver_id = _seed_version(tmp_path)
+    app = create_backend_app(
+        settings=cfg,
+        engine=engine,
+        llm_gateway=LLMGateway(settings=cfg, env_overrides={}),
+        master_key=generate_master_key(),
+        jwt_secret="r061-unit-jwt-secret-key-at-least-32-bytes!",
+    )
+    app.state.auth_service.ensure_user(
+        username="analyst", display_name="分析师", password="AnalystPass#2026", role="ANALYST"
+    )
+    client = TestClient(app)
+    tok = client.post(
+        "/api/v1/auth/login", json={"username": "analyst", "password": "AnalystPass#2026"}
+    ).json()["access_token"]
+    hdr = {"Authorization": f"Bearer {tok}"}
+
+    # 2.1 无密钥生成 -> 落盘 deterministic_fallback 缓存
+    r_fb = client.post("/api/v1/ai/brief/generate", json={"version_id": ver_id}, headers=hdr)
+    assert r_fb.status_code == 201
+    fb_rep = r_fb.json()["report"]
+    assert fb_rep["generation_mode"] == "deterministic_fallback"
+    f001_val = fb_rep["fact_bundle"]["fact_map"]["F001"]["formatted"]
+    f003_val = fb_rep["fact_bundle"]["fact_map"]["F003"]["formatted"]
+
+    # 2.2 随后配置真实 LLM（首次模拟幻觉 -> 回灌定向修正 1 次 -> 复核通过），且不传 force_refresh 不被旧降级缓存阻挡
+    repair_calls = 0
+    seen_repair_prompt = ""
+
+    def _mock_repair_success(req: httpx.Request) -> httpx.Response:
+        nonlocal repair_calls, seen_repair_prompt
+        repair_calls += 1
+        body = json.loads(req.content.decode("utf-8"))
+        if repair_calls == 1:
+            bad = {
+                "headline": "编造达成9999.88万元",
+                "executive_summary": "本期虚构达成9999.88万元 [F999]。",
+                "highlights": [],
+                "risks": [],
+                "action_plan": [],
+            }
+            return httpx.Response(
+                200,
+                json={
+                    "model": "DeepSeek-V4.1-Flash-1214",
+                    "choices": [{"message": {"content": json.dumps(bad, ensure_ascii=False)}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 1000, "completion_tokens": 250, "total_tokens": 1250},
+                },
+            )
+        seen_repair_prompt = body["messages"][-1]["content"]
+        fixed = {
+            "headline": f"阶段达成{f001_val}，完成率{f003_val}",
+            "executive_summary": f"本周期全区达成{f001_val} [F001]，目标完成率{f003_val} [F003]。",
+            "highlights": [{"title": "精准核验通过", "detail": f"累计达成{f001_val} [F001]。", "fact_ids": ["F001"]}],
+            "risks": [],
+            "action_plan": [{"owner_role": "运营负责人", "action": "推进滞后门店追赶", "expected_impact": "提升完成率", "fact_ids": ["F003"]}],
+        }
+        return httpx.Response(
+            200,
+            json={
+                "model": "DeepSeek-V4.1-Flash-1214",
+                "choices": [{"message": {"content": json.dumps(fixed, ensure_ascii=False)}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 1500, "completion_tokens": 500, "total_tokens": 2000},
+            },
+        )
+
+    app.state.ai_brief_service.llm_gateway = LLMGateway(
+        settings=AppSettings(model_env="prod", strict_inner_model_only=True, private_api_key="sk-prod-r061-key-1111"),
+        transport=httpx.MockTransport(_mock_repair_success),
+    )
+    # 故意不传 force_refresh，验证旧 deterministic_fallback 缓存不会阻塞新配置的 LLM
+    r_llm = client.post("/api/v1/ai/brief/generate", json={"version_id": ver_id}, headers=hdr)
+    assert r_llm.status_code == 201
+    assert r_llm.json()["cached"] is False
+    rep_llm = r_llm.json()["report"]
+    assert repair_calls == 2
+    assert "F999" in seen_repair_prompt and "9999.88万元" in seen_repair_prompt
+    assert rep_llm["id"] != fb_rep["id"]
+    assert rep_llm["generation_mode"] == "llm"
+    assert rep_llm["fact_verification_passed"] is True
+    assert rep_llm["fact_verification"]["fact_repair_applied"] is True
+    assert rep_llm["prompt_tokens"] == 2500
+    assert rep_llm["completion_tokens"] == 750
+    assert rep_llm["cost_rmb"] == "0.0110"
+    assert "9999.88" not in rep_llm["summary_markdown"]
+
+    # 再次不带 force_refresh 请求 -> 命中刚生成的 llm 缓存，不再调用模型
+    r_llm_cached = client.post("/api/v1/ai/brief/generate", json={"version_id": ver_id}, headers=hdr)
+    assert r_llm_cached.status_code == 201
+    assert r_llm_cached.json()["cached"] is True
+    assert r_llm_cached.json()["report"]["id"] == rep_llm["id"]
+    assert repair_calls == 2
+
+    # 3. 幻觉经 1 次定向修正后复核仍未通过 -> 自动降级为确定性规则简报（确保落盘零编造数字）
+    fail_calls = 0
+
+    def _mock_always_hallucinate(_req: httpx.Request) -> httpx.Response:
+        nonlocal fail_calls
+        fail_calls += 1
+        bad = {
+            "headline": "持续编造达成8888.77万元",
+            "executive_summary": "虚构达成8888.77万元 [F997]，完成率177.77%。",
+            "highlights": [],
+            "risks": [],
+            "action_plan": [],
+        }
+        return httpx.Response(
+            200,
+            json={
+                "model": "DeepSeek-V4.1-Flash-1214",
+                "choices": [{"message": {"content": json.dumps(bad, ensure_ascii=False)}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 1000, "completion_tokens": 250, "total_tokens": 1250},
+            },
+        )
+
+    app.state.ai_brief_service.llm_gateway = LLMGateway(
+        settings=AppSettings(model_env="prod", strict_inner_model_only=True, private_api_key="sk-prod-r061-key-2222"),
+        transport=httpx.MockTransport(_mock_always_hallucinate),
+    )
+    r_fail = client.post(
+        "/api/v1/ai/brief/generate",
+        json={"version_id": ver_id, "force_refresh": True},
+        headers=hdr,
+    )
+    assert r_fail.status_code == 201
+    rep_fail = r_fail.json()["report"]
+    assert fail_calls == 2
+    assert rep_fail["generation_mode"] == "deterministic_fallback"
+    assert rep_fail["model_name"] == "deterministic-rules-v1"
+    assert rep_fail["fact_verification_passed"] is True
+    assert rep_fail["fact_verification"]["fallback_from_hallucination"] is True
+    assert "零编造数字" in rep_fail["fallback_reason"]
+    assert "8888.77" not in rep_fail["summary_markdown"]
+    assert "F997" not in rep_fail["summary_markdown"]
+    assert rep_fail["cost_rmb"] == "0.0080"
+
+    # 4. 带冒号筛选范围（负责人:王宇 · 品牌:K）导出 Markdown 文件名清洗 Windows 非法字符
+    r_scoped = client.post(
+        "/api/v1/ai/brief/generate",
+        json={"version_id": ver_id, "supervisor": "王宇", "brand": "K", "force_deterministic": True},
+        headers=hdr,
+    )
+    assert r_scoped.status_code == 201
+    scoped_id = r_scoped.json()["report"]["id"]
+    fname, md_bytes = app.state.ai_brief_service.export_report_markdown(scoped_id)
+    for bad_ch in (":", "\\", "/", "*", "?", '"', "<", ">", "|"):
+        assert bad_ch not in fname
+    assert fname.endswith(".md")
+    assert "负责人_王宇" in fname
+    assert b"# " in md_bytes
+    r_exp = client.get(f"/api/v1/ai/brief/{scoped_id}/export", headers=hdr)
+    assert r_exp.status_code == 200
+    assert "%3A" not in r_exp.headers["content-disposition"].upper()

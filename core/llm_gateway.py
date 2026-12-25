@@ -235,13 +235,24 @@ class LLMGateway:
         model_name = self.settings.llm_model or str(m_cfg.get("model_name") or "")
         api_key_env = str(m_cfg.get("api_key_env") or ("PRIVATE_API_KEY" if env_key == "prod" else "SILICONFLOW_API_KEY"))
 
+        def _unwrap_secret(val: Any) -> str:
+            if val is None:
+                return ""
+            getter = getattr(val, "get_secret_value", None)
+            if callable(getter):
+                return str(getter()).strip()
+            return str(val).strip()
+
         api_key = ""
-        if self.settings.llm_api_key:
-            api_key = self.settings.llm_api_key
-        elif env_key == "prod" and self.settings.private_api_key:
-            api_key = self.settings.private_api_key
-        elif env_key == "demo" and self.settings.siliconflow_api_key:
-            api_key = self.settings.siliconflow_api_key
+        cfg_llm_key = _unwrap_secret(self.settings.llm_api_key)
+        cfg_priv_key = _unwrap_secret(self.settings.private_api_key)
+        cfg_sf_key = _unwrap_secret(self.settings.siliconflow_api_key)
+        if cfg_llm_key:
+            api_key = cfg_llm_key
+        elif env_key == "prod" and cfg_priv_key:
+            api_key = cfg_priv_key
+        elif env_key == "demo" and cfg_sf_key:
+            api_key = cfg_sf_key
         elif self._env_overrides is not None:
             api_key = (self._env_overrides.get(api_key_env) or "").strip()
         else:

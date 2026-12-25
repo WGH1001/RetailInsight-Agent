@@ -2,7 +2,7 @@
 """R06 · AI 经营简报与重点关注清单服务（FactBundle 约束、fact_id 确定性数值核验、无 Key 优雅降级与缓存审计）。"""
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import json
 import re
@@ -75,6 +75,13 @@ class AiBriefStructured(BaseModel):
 _FACT_ID_INLINE_RE = re.compile(r"\b(F\d{3})\b")
 _UNIT_NUMBER_RE = re.compile(r"([+\-−]?\d+(?:,\d{3})*(?:\.\d+)?)\s*(万元|万分|万|%|人|件|笔|元)")
 _BARE_NUMBER_RE = re.compile(r"[+\-−]?\d+(?:,\d{3})*(?:\.\d+)?")
+_INVALID_FILENAME_CHARS_RE = re.compile(r'[:\\/*?"<>|]+')
+
+
+def _sanitize_filename_segment(raw: str, fallback: str) -> str:
+    cleaned = _INVALID_FILENAME_CHARS_RE.sub("_", str(raw or "")).replace(" ", "")
+    cleaned = re.sub(r"_+", "_", cleaned).strip("._")
+    return cleaned or fallback
 
 
 def _extract_numeric_pool(fact_bundle: Mapping[str, Any], anomalies: Sequence[Mapping[str, Any]]) -> list[float]:
@@ -565,8 +572,9 @@ class AiBriefService:
         )
 
         if not force_refresh and not force_deterministic:
+            llm_ready = self.llm_gateway.is_configured()
             with Session(self.engine) as session:
-                existing = session.execute(
+                candidates = session.execute(
                     select(AiReportORM)
                     .where(
                         AiReportORM.version_id == version_id,
@@ -574,12 +582,16 @@ class AiBriefService:
                         AiReportORM.filter_hash == filter_hash,
                     )
                     .order_by(AiReportORM.id.desc())
-                ).scalars().first()
-                if existing is not None:
+                    .limit(10)
+                ).scalars().all()
+                for existing in candidates:
+                    cached_dict = self._orm_to_dict(existing)
+                    if llm_ready and cached_dict.get("generation_mode") != "llm":
+                        continue
                     return {
                         "cached": True,
                         "llm_status": self.get_llm_status(),
-                        "report": self._orm_to_dict(existing),
+                        "report": cached_dict,
                     }
 
         generation_mode = "deterministic"
@@ -589,6 +601,7 @@ class AiBriefService:
         completion_tokens = 0
         cost_rmb = Decimal("0.0000")
         structured_brief: AiBriefStructured | None = None
+        messages: list[dict[str, str]] = []
 
         if force_deterministic:
             structured_brief = build_deterministic_brief(fact_bundle, anomalies)
@@ -623,6 +636,67 @@ class AiBriefService:
 
         assert structured_brief is not None
         verification = verify_brief_facts(structured_brief, fact_bundle, anomalies)
+
+        # R06.1 防幻觉闭环加固：LLM 首次核验未通过 -> 定向回灌修正 1 次 -> 复核仍不过则自动降级确定性规则简报
+        if generation_mode == "llm" and not verification["passed"]:
+            bad_ids = "、".join(verification["invalid_fact_ids"]) or "无"
+            bad_nums = "、".join(verification["unverified_numbers"]) or "无"
+            repair_messages = [
+                *messages,
+                {"role": "assistant", "content": structured_brief.model_dump_json()},
+                {
+                    "role": "user",
+                    "content": (
+                        "你刚才生成的简报未通过确定性事实核验，具体未通过项如下：\n"
+                        f"- 无效的 fact_id（不在 FactBundle 中）：{bad_ids}\n"
+                        f"- 未在 FactBundle / 异常清单中匹配的带单位数值：{bad_nums}\n"
+                        "请立即定向修正：删除或替换为 FactBundle 中真实存在的 fact_id 与精确数值，"
+                        "严禁自行估算或编造任何数字，仅返回修正后的完整 JSON 对象。"
+                    ),
+                },
+            ]
+            try:
+                repaired_brief, repair_resp = self.llm_gateway.chat_structured_with_repair(
+                    repair_messages,
+                    AiBriefStructured,
+                    temperature=0.1,
+                    max_tokens=2000,
+                    max_retries=1,
+                )
+                prompt_tokens += repair_resp.prompt_tokens
+                completion_tokens += repair_resp.completion_tokens
+                cost_rmb = (cost_rmb + repair_resp.cost_rmb).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+                repaired_verif = verify_brief_facts(repaired_brief, fact_bundle, anomalies)
+                if repaired_verif["passed"]:
+                    structured_brief = repaired_brief
+                    verification = {**repaired_verif, "fact_repair_applied": True}
+                else:
+                    still_ids = "、".join(repaired_verif["invalid_fact_ids"]) or "无"
+                    still_nums = "、".join(repaired_verif["unverified_numbers"]) or "无"
+                    generation_mode = "deterministic_fallback"
+                    model_name = "deterministic-rules-v1"
+                    fallback_reason = (
+                        f"大模型输出经一次定向事实修正后仍含未核验项（无效锚点：{still_ids}；未匹配数值：{still_nums}），"
+                        "已自动降级为确定性规则引擎生成，确保落盘与展示正文零编造数字。"
+                    )
+                    structured_brief = build_deterministic_brief(fact_bundle, anomalies)
+                    verification = {
+                        **verify_brief_facts(structured_brief, fact_bundle, anomalies),
+                        "fact_repair_applied": True,
+                        "fallback_from_hallucination": True,
+                    }
+            except (StructuredRepairError, LLMGatewayError) as exc:
+                generation_mode = "deterministic_fallback"
+                model_name = "deterministic-rules-v1"
+                fallback_reason = (
+                    f"大模型事实修正调用失败（{str(exc)[:100]}），已自动降级为确定性规则引擎生成，确保零编造数字。"
+                )
+                structured_brief = build_deterministic_brief(fact_bundle, anomalies)
+                verification = {
+                    **verify_brief_facts(structured_brief, fact_bundle, anomalies),
+                    "fact_repair_applied": True,
+                    "fallback_from_hallucination": True,
+                }
         now_str = format_cn_display(now_cn())
         summary_md = render_brief_markdown(
             brief=structured_brief,
@@ -735,8 +809,8 @@ class AiBriefService:
     ) -> tuple[str, bytes]:
         rep = self.get_report(report_id, scope_supervisors=scope_supervisors)
         meta = (rep.get("fact_bundle") or {}).get("meta") or {}
-        month = str(meta.get("target_month") or "current").replace("/", "-")
-        scope = str((rep.get("filter_summary") or {}).get("scope_label") or "区域").replace("/", "_").replace(" ", "")
+        month = _sanitize_filename_segment(str(meta.get("target_month") or "current").replace("/", "-"), "current")
+        scope = _sanitize_filename_segment(str((rep.get("filter_summary") or {}).get("scope_label") or "区域"), "区域")
         filename = f"经营简报_{scope}_{month}_R{report_id}.md"
         return filename, str(rep.get("summary_markdown") or "").encode("utf-8")
 

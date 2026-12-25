@@ -181,10 +181,12 @@ async function handleCopyMarkdown(): Promise<void> {
   }
 }
 
-async function handleExport(): Promise<void> {
-  if (!activeReport.value) return;
+async function handleExport(reportId?: number): Promise<void> {
+  const targetId = reportId ?? activeReport.value?.id;
+  if (!targetId) return;
+  errorMsg.value = "";
   try {
-    await api.exportAiBriefMarkdown(activeReport.value.id);
+    await api.exportAiBriefMarkdown(targetId);
   } catch (err) {
     errorMsg.value = err instanceof ApiError ? err.message : "导出简报文件失败";
   }
@@ -226,7 +228,7 @@ async function handleExport(): Promise<void> {
         <button v-if="activeReport" type="button" class="btn" @click="handleCopyMarkdown">
           {{ copyDone ? "已复制文本 ✓" : "复制发群" }}
         </button>
-        <button v-if="activeReport" type="button" class="btn" @click="handleExport">导出简报</button>
+        <button v-if="activeReport" type="button" class="btn" @click="handleExport()">导出简报</button>
         <button type="button" class="btn" @click="emit('open-rules')">调整预警阈值 ↗</button>
       </div>
     </div>
@@ -587,7 +589,7 @@ async function handleExport(): Promise<void> {
                   type="button"
                   class="btn"
                   style="height: 26px; padding: 0 9px; font-size: 12px"
-                  @click="api.exportAiBriefMarkdown(h.id)"
+                  @click="handleExport(h.id)"
                 >
                   导出
                 </button>

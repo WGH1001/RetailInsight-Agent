@@ -27,7 +27,7 @@
   - `default_area_code: str = "QY1201"`
   - `default_region_name: str = "东北区域"`
   - `live_batch_dir: str = ""`（`RETAILINSIGHT_LIVE_BATCH_DIR`，仅用于本机/验收只读挂载）
-  - R06 LLM 网关配置字段：`llm_config_path`（`LLM_CONFIG_PATH`，默认 `config/models.yaml`）、`llm_model`、`llm_base_url`、`llm_api_key`、`siliconflow_api_key`、`siliconflow_base_url`、`private_api_key`、`private_base_url`、`inner_llm_host_whitelist`、`llm_timeout_sec`（默认 `60.0`）
+  - R06/R06.1 LLM 网关配置字段：`llm_config_path`（`LLM_CONFIG_PATH`，默认 `config/models.yaml`）、`llm_model`、`llm_base_url`、`llm_api_key: SecretStr`、`siliconflow_api_key: SecretStr`、`siliconflow_base_url`、`private_api_key: SecretStr`、`private_base_url`、`inner_llm_host_whitelist`、`llm_timeout_sec`（默认 `60.0`）；全部密钥字段以 Pydantic `SecretStr` 屏蔽 `repr`/`str`/日志明文回显
   - `@classmethod def from_env(cls, env: Mapping[str, str] | None = None) -> "AppSettings"`
 
 ## 3. `core/pii.py`（R01）
@@ -240,10 +240,10 @@
   - `class LLMGateway`：`is_configured()`、`get_status()`（零密钥回显）、`chat()`（双通道 `demo` 硅基流动 / `prod` 内网网关 + `STRICT_INNER_MODEL_ONLY` 强拦截）、`chat_structured_with_repair()`（Pydantic v2 强校验 + 有界报错回灌自愈）
 - `core/anomaly_detector.py`：
   - `build_fact_bundle_and_anomalies(*, overview, online, member_structure, member_assets, thresholds, filter_summary) -> tuple[dict, list[dict]]`（100% 确定性扫描四页指标与 R05 阈值，生成唯一 `fact_id` 索引的零 PII `FactBundle` 及红/黄/绿异常关注清单）
-- `core/ai_brief_service.py`：
+- `core/ai_brief_service.py`（R06 / R06.1）：
   - Pydantic v2 模型（`extra="forbid"`）：`BriefPoint`、`BriefRiskPoint`、`BriefActionItem`、`AiBriefStructured`
-  - 核心函数：`verify_brief_facts()`（确定性校验所有引用 `fact_id` 与正文带单位数值，拦截编造幻觉）、`build_deterministic_brief()`（无 Key/规则快速模式/网关异常时优雅降级）、`render_brief_markdown()`
-  - `class AiBriefService`：`get_llm_status()`、`get_current_brief_or_scan()`、`generate_brief()`（按 `version_id + rule_hash + filter_hash` 复用 `AiReportORM` 缓存并记录 `AuditLogORM` 费用账本）、`list_history()`、`get_report()`、`export_report_markdown()`
+  - 核心函数：`verify_brief_facts()`（确定性校验所有引用 `fact_id` 与正文带单位数值，拦截编造幻觉）、`build_deterministic_brief()`（无 Key/规则快速模式/网关异常/复核不通过时优雅降级）、`render_brief_markdown()`
+  - `class AiBriefService`：`get_llm_status()`、`get_current_brief_or_scan()`、`generate_brief()`（LLM 已配置时缓存仅命中 `generation_mode="llm"` 不被旧降级缓存阻挡；LLM 首次 `verify_brief_facts` 不通过时定向回灌修正 1 次，复核仍不通过自动降级为确定性规则简报确保零编造数字；复用 `AiReportORM` 与 `AuditLogORM` 费用账本）、`list_history()`、`get_report()`、`export_report_markdown()`（清洗 Windows 非法文件名字符 `: \ / * ? " < > |`）
 
 ## 18. `frontend/`（R04 / R05 / R05.1 / R06 · Vue 3 + TypeScript + Vite + ECharts 5）
 

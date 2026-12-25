@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from typing import Mapping
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 
 
 def _parse_bool(raw: str | None, default: bool) -> bool:
@@ -39,10 +39,10 @@ class AppSettings(BaseModel):
     llm_config_path: str = "config/models.yaml"
     llm_model: str = ""
     llm_base_url: str = ""
-    llm_api_key: str = ""
-    siliconflow_api_key: str = ""
+    llm_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
+    siliconflow_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
     siliconflow_base_url: str = ""
-    private_api_key: str = ""
+    private_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
     private_base_url: str = ""
     inner_llm_host_whitelist: str = ""
     llm_timeout_sec: float = Field(default=60.0, gt=1.0, le=300.0)
@@ -76,10 +76,10 @@ class AppSettings(BaseModel):
             llm_config_path=src.get("LLM_CONFIG_PATH", "config/models.yaml").strip() or "config/models.yaml",
             llm_model=src.get("LLM_MODEL", "").strip(),
             llm_base_url=src.get("LLM_BASE_URL", "").strip(),
-            llm_api_key=src.get("LLM_API_KEY", "").strip(),
-            siliconflow_api_key=src.get("SILICONFLOW_API_KEY", "").strip(),
+            llm_api_key=SecretStr(src.get("LLM_API_KEY", "").strip()),
+            siliconflow_api_key=SecretStr(src.get("SILICONFLOW_API_KEY", "").strip()),
             siliconflow_base_url=src.get("SILICONFLOW_BASE_URL", "").strip(),
-            private_api_key=src.get("PRIVATE_API_KEY", "").strip(),
+            private_api_key=SecretStr(src.get("PRIVATE_API_KEY", "").strip()),
             private_base_url=src.get("PRIVATE_BASE_URL", "").strip(),
             inner_llm_host_whitelist=src.get("INNER_LLM_HOST_WHITELIST", "").strip(),
             llm_timeout_sec=max(5.0, min(timeout_val, 300.0)),
