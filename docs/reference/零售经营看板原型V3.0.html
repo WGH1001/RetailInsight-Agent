@@ -6,31 +6,93 @@
 <title>零售经营看板 V3.0 · 东北区域实报原型</title>
 <style>
 :root{
-  --accent:#008678;--deep:#006961;--bright:#009e8f;--tint:#e6f6f2;
-  --nav:#10273d;--bg:#f2f5f9;--ink:#152e43;--muted:#587085;--panel:#ffffff;
-  --line:#dde6ee;--soft:#f4f8fb;--glow:#5de8d1;--warn:#d9623b;--good:#008474;--blue:#3c73c7;
-  --shadow:0 2px 10px rgba(16,39,61,.05);
+  --accent:#008678;--deep:#006961;--bright:#00a08f;--tint:#e6f6f2;
+  --nav:#ffffff;--nav-ink:#132a3e;--nav-muted:#5c7286;--nav-line:#dfe8ee;--nav-hover:#f0f6f5;
+  --bg:#f3f7f6;--ink:#152e43;--muted:#587085;--panel:#ffffff;
+  --line:#dde7e6;--soft:#f5f9f8;--glow:#008678;--warn:#d45b36;--good:#008678;--blue:#366ec2;
+  --track-bg:#e5efee;--badge-bg:#e6f6f2;--badge-fg:#006e63;--badge-bd:#bce6dc;
+  --shadow:0 2px 10px rgba(16,39,61,.045);
 }
-body.themeDark{
-  --accent:#66e0cb;--deep:#0f5c63;--bright:#148c88;--tint:#1a3d49;
-  --nav:#0b1525;--bg:#111c2d;--ink:#e5eef9;--muted:#9fb4cb;--panel:#19273c;
-  --line:#2d3f59;--soft:#203149;--glow:#62e3cc;--warn:#ff9b7b;--good:#5fe3b8;--blue:#7ab0ff;
+body[data-theme="azure"]{
+  --accent:#2563eb;--deep:#1d4ed8;--bright:#3b82f6;--tint:#eaf2ff;
+  --nav:#ffffff;--nav-ink:#142642;--nav-muted:#5a6e8c;--nav-line:#dce5f4;--nav-hover:#f1f6ff;
+  --bg:#f4f7fc;--ink:#142642;--muted:#5a6e8c;--panel:#ffffff;
+  --line:#dce5f4;--soft:#f5f8fe;--glow:#2563eb;--warn:#d95d39;--good:#0f8b76;--blue:#2563eb;
+  --track-bg:#e4ecf8;--badge-bg:#eaf2ff;--badge-fg:#1d4ed8;--badge-bd:#c2d9ff;
+}
+body[data-theme="sand"]{
+  --accent:#a6742e;--deep:#8b5d1e;--bright:#c48f44;--tint:#f6efe2;
+  --nav:#fffdf9;--nav-ink:#322618;--nav-muted:#7a6a57;--nav-line:#ebe2d3;--nav-hover:#f8f3ea;
+  --bg:#faf7f2;--ink:#2d2216;--muted:#756553;--panel:#ffffff;
+  --line:#e8dfd1;--soft:#fbf8f3;--glow:#a6742e;--warn:#c85232;--good:#2e7d6b;--blue:#4a6fa8;
+  --track-bg:#efe7da;--badge-bg:#f6efe2;--badge-fg:#8b5d1e;--badge-bd:#e5d3b5;
+}
+body[data-theme="lilac"]{
+  --accent:#6b54c2;--deep:#553ea8;--bright:#846dd9;--tint:#efecfb;
+  --nav:#ffffff;--nav-ink:#221c38;--nav-muted:#6b6482;--nav-line:#e4e0f2;--nav-hover:#f5f3fc;
+  --bg:#f6f5fb;--ink:#221c38;--muted:#68617f;--panel:#ffffff;
+  --line:#e3dff2;--soft:#f8f7fd;--glow:#6b54c2;--warn:#d45b4a;--good:#198574;--blue:#4f6ed4;
+  --track-bg:#e9e5f6;--badge-bg:#efecfb;--badge-fg:#553ea8;--badge-bd:#d5ccf4;
+}
+body[data-theme="rose"]{
+  --accent:#be5268;--deep:#a23e53;--bright:#d66b81;--tint:#fbecef;
+  --nav:#fffdfd;--nav-ink:#341c24;--nav-muted:#7c6069;--nav-line:#f0dfe3;--nav-hover:#fcf2f4;
+  --bg:#fcf6f7;--ink:#311b22;--muted:#7a5f68;--panel:#ffffff;
+  --line:#efe0e4;--soft:#fdf8f9;--glow:#be5268;--warn:#cc5438;--good:#1e8474;--blue:#4e72bf;
+  --track-bg:#f3e5e9;--badge-bg:#fbecef;--badge-fg:#a23e53;--badge-bd:#efc9d2;
+}
+body[data-theme="obsidian"]{
+  --accent:#5de0c8;--deep:#135d66;--bright:#1b8c8b;--tint:#1a3644;
+  --nav:#0d1626;--nav-ink:#e6effa;--nav-muted:#97aec7;--nav-line:#22324a;--nav-hover:rgba(255,255,255,.07);
+  --bg:#101a2b;--ink:#e5eef9;--muted:#9ab0c8;--panel:#172438;
+  --line:#283a54;--soft:#1d2d44;--glow:#5de0c8;--warn:#ff9b7b;--good:#5fe3b8;--blue:#7ab0ff;
+  --track-bg:#253750;--badge-bg:rgba(93,224,200,.14);--badge-fg:#5de0c8;--badge-bd:rgba(93,224,200,.34);
+  --shadow:0 4px 16px rgba(0,0,0,.25);
 }
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 "Microsoft YaHei","PingFang SC",-apple-system,Arial,sans-serif;font-variant-numeric:tabular-nums;-webkit-print-color-adjust:exact}
 button,select,input{font:inherit;color:inherit}
 button,select,a{cursor:pointer}
-header{position:sticky;top:0;z-index:20;display:flex;align-items:center;height:64px;padding:0 24px;background:var(--nav);color:#fff;gap:24px;box-shadow:0 4px 16px rgba(10,25,41,.22)}
-.logo{display:flex;align-items:center;gap:10px;font-size:19px;font-weight:700;letter-spacing:.6px;white-space:nowrap}
-.badge{font-size:12px;padding:3px 9px;border-radius:999px;background:rgba(93,232,209,.16);color:var(--glow);border:1px solid rgba(93,232,209,.35);font-weight:500}
+header{position:sticky;top:0;z-index:20;display:flex;align-items:center;height:62px;padding:0 24px;background:var(--nav);color:var(--nav-ink);gap:20px;border-bottom:1px solid var(--nav-line);box-shadow:0 2px 10px rgba(16,39,61,.04)}
+.logo{display:flex;align-items:center;gap:10px;font-size:18px;font-weight:700;letter-spacing:.4px;white-space:nowrap}
+.logo-mark{width:28px;height:28px;border-radius:8px;background:linear-gradient(135deg,var(--deep),var(--bright));color:#fff;display:inline-flex;align-items:center;justify-content:center;font-size:13px;font-weight:800;letter-spacing:0;box-shadow:0 2px 8px rgba(0,0,0,.1)}
+.badge{font-size:11.5px;padding:2px 9px;border-radius:999px;background:var(--badge-bg);color:var(--badge-fg);border:1px solid var(--badge-bd);font-weight:600}
 nav{display:flex;height:100%;gap:4px}
-nav a{display:flex;align-items:center;gap:7px;padding:0 18px;color:#c0d1e0;text-decoration:none;font-size:15px;position:relative;white-space:nowrap}
-nav a:hover{background:rgba(255,255,255,.08);color:#fff}
-nav a.on{color:#fff;font-weight:700;background:linear-gradient(0deg,rgba(93,232,209,.18),transparent)}
-nav a.on:after{content:"";position:absolute;left:12px;right:12px;bottom:0;height:3px;border-radius:3px;background:var(--glow)}
+nav a{display:flex;align-items:center;gap:7px;padding:0 16px;color:var(--nav-muted);text-decoration:none;font-size:14.5px;position:relative;white-space:nowrap;transition:.15s}
+nav a:hover{background:var(--nav-hover);color:var(--nav-ink)}
+nav a.on{color:var(--accent);font-weight:700;background:linear-gradient(0deg,var(--tint),transparent 65%)}
+nav a.on:after{content:"";position:absolute;left:12px;right:12px;bottom:0;height:3px;border-radius:3px 3px 0 0;background:var(--accent)}
 .tools{margin-left:auto;display:flex;align-items:center;gap:8px}
-.tbtn{border:1px solid rgba(255,255,255,.28);background:rgba(255,255,255,.08);color:#eef7ff;padding:6px 12px;border-radius:7px;font-size:13px;white-space:nowrap}
-.tbtn:hover{background:rgba(255,255,255,.18)}
+.tbtn{border:1px solid var(--line);background:var(--panel);color:var(--nav-ink);padding:6px 12px;border-radius:8px;font-size:13px;white-space:nowrap;display:inline-flex;align-items:center;gap:6px;transition:.15s}
+.tbtn:hover{border-color:var(--accent);color:var(--accent);background:var(--soft)}
+.tbtn.on{background:var(--tint);border-color:var(--accent);color:var(--accent);font-weight:700}
+.theme-wrap{position:relative}
+.swatch{width:11px;height:11px;border-radius:50%;display:inline-block;flex:none;box-shadow:inset 0 0 0 1px rgba(0,0,0,.12)}
+.theme-menu{position:absolute;right:0;top:calc(100% + 8px);width:236px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:8px;box-shadow:0 12px 32px rgba(16,39,61,.14);z-index:40}
+.theme-menu-hd{font-size:11.5px;color:var(--muted);padding:4px 8px 6px;border-bottom:1px solid var(--line);margin-bottom:6px;display:flex;justify-content:space-between}
+.theme-opt{width:100%;border:1px solid transparent;background:transparent;border-radius:8px;padding:7px 9px;display:flex;align-items:center;gap:9px;text-align:left;font-size:13px;color:var(--ink)}
+.theme-opt:hover{background:var(--soft);border-color:var(--line)}
+.theme-opt.active{background:var(--tint);border-color:var(--accent);color:var(--accent);font-weight:600}
+.theme-opt .sw-pair{display:inline-flex;align-items:center;gap:3px}
+.theme-opt small{margin-left:auto;font-size:11px;color:var(--muted);font-weight:400}
+.dm-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:14px}
+.dm-act{border:1px solid var(--line);background:var(--soft);border-radius:10px;padding:11px 13px;text-align:left;transition:.15s}
+.dm-act:hover{border-color:var(--accent);background:var(--tint)}
+.dm-act b{display:block;font-size:13.5px;color:var(--ink);margin-bottom:3px}
+.dm-act small{display:block;font-size:11.5px;color:var(--muted);line-height:1.45}
+.dm-checks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:12px}
+.dm-chk{background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.dm-chk .dm-chk-h{display:flex;justify-content:space-between;align-items:center;font-size:12.5px;font-weight:600;margin-bottom:4px}
+.dm-chk small{display:block;font-size:11.5px;color:var(--muted);line-height:1.45}
+.tag{display:inline-block;padding:1px 7px;border-radius:6px;font-size:11px;font-weight:600;margin-right:4px}
+.tag.ok{background:var(--tint);color:var(--accent)}
+.tag.pii{background:#fef3e2;color:#b26213}
+.tag.strip{background:#eef3fc;color:#2f5fa8}
+body[data-theme="obsidian"] .tag.pii{background:#43321d;color:#f6ba72}
+body[data-theme="obsidian"] .tag.strip{background:#1f324d;color:#8dbaff}
+.sys-tabs{display:flex;gap:6px;flex-wrap:wrap}
+.sys-tab{border:1px solid var(--line);background:var(--panel);color:var(--muted);padding:4px 10px;border-radius:999px;font-size:12px}
+.sys-tab.on{background:var(--tint);border-color:var(--accent);color:var(--accent);font-weight:600}
 main{max-width:1760px;margin:0 auto;padding:16px 24px 36px}
 .topbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
 .title-wrap{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
@@ -63,7 +125,7 @@ h1{margin:0;font-size:22px;font-weight:700;letter-spacing:.3px}
 .up{color:var(--good)!important;font-weight:600}
 .down{color:var(--warn)!important;font-weight:600}
 .kpi.hero .up,.kpi.hero .down{color:#fff!important;background:rgba(255,255,255,.16);padding:1px 6px;border-radius:4px}
-.track{height:6px;background:var(--line);border-radius:99px;overflow:hidden;width:100%}
+.track{height:6px;background:var(--track-bg);border-radius:99px;overflow:hidden;width:100%}
 .track i{display:block;height:100%;border-radius:99px;background:var(--accent)}
 .rank-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:14px}
 .card-h{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--line);gap:8px}
@@ -72,7 +134,7 @@ h1{margin:0;font-size:22px;font-weight:700;letter-spacing:.3px}
 .card-h small{font-size:12px;color:var(--muted);font-weight:400}
 .pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;background:var(--tint);color:var(--accent);font-weight:600}
 .pill.warn{background:#fff1ea;color:#b94a24}
-body.themeDark .pill.warn{background:#472922;color:#ffaa8b}
+body[data-theme="obsidian"] .pill.warn{background:#472922;color:#ffaa8b}
 .rank-list{padding:8px 10px 10px;display:flex;flex-direction:column;gap:4px}
 .rank-item{width:100%;border:1px solid transparent;background:transparent;border-radius:8px;padding:7px 9px;text-align:left;transition:.15s}
 .rank-item:hover{background:var(--soft);border-color:var(--line)}
@@ -140,13 +202,58 @@ const PAYLOAD = {"meta":{"region":"东北区域","month":"2026-12","period":"202
 const STORES = PAYLOAD.stores;
 const META = PAYLOAD.meta;
 const PAGES = ['数据概览','线上销售','会员结构','会员资产'];
-const TITLES = ['区域经营数据概览','线上销售与运营执行','全量会员结构分析','会员资产与礼品核销'];
+const TITLES = ['区域经营数据概览','线上销售与运营执行','全量会员结构分析','会员资产与礼品核销','数据管理与版本快照中心'];
 const BRAND_LABELS = {K:'K · 珂莱蒂尔',N:'N · 娜尔思(含L)',R:'R · 拉珂蒂',E:'E · 珂思',C:'C · 卡迪黛尔',X:'X · 奈蔻',M:'M · M所','其它':'其它'};
 const TIERS = ['黑金卡','金卡','银卡','积分卡'];
 const DURS = ['6A (90天内)','6B (91–180天)','6C (181–400天)','无效 (400天以上)'];
-const PALETTE = ['#008678','#3c73c7','#e08a3c','#6c5ce7','#53a8a0'];
+const THEMES = [
+  {id:'teal',     name:'清雅青绿', tag:'默认浅色', bg:'#f3f7f6', primary:'#008678', palette:['#008678','#366ec2','#e08a3c','#7462d4','#4ca89c']},
+  {id:'azure',    name:'晴空蔚蓝', tag:'浅蓝系',   bg:'#f4f7fc', primary:'#2563eb', palette:['#2563eb','#0f8b76','#e08a3c','#6366f1','#60a5fa']},
+  {id:'sand',     name:'暖砂米金', tag:'浅暖金系', bg:'#faf7f2', primary:'#a6742e', palette:['#a6742e','#2e7d6b','#4a6fa8','#c86743','#caa15e']},
+  {id:'lilac',    name:'晨雾薰紫', tag:'浅薰紫系', bg:'#f6f5fb', primary:'#6b54c2', palette:['#6b54c2','#198574','#d97757','#3f72c9','#9d8be0']},
+  {id:'rose',     name:'樱岚珊瑚', tag:'浅暖玫系', bg:'#fcf6f7', primary:'#be5268', palette:['#be5268','#1e8474','#d68a38','#6a67ce','#df8a9c']},
+  {id:'obsidian', name:'曜石夜幕', tag:'护眼暗色', bg:'#101a2b', primary:'#5de0c8', palette:['#5de0c8','#7ab0ff','#f0a45d','#a796ff','#4cc2b8']}
+];
+const MANIFEST_24 = [
+  {key:'bi_4204_current',name:'4204-新老顾客消费行为分析-门店',sys:'BI FineReport',period:'当期',area:'QY1201',rows:91,bytes:32165,pii:false,strip:true,sha:'f4af8453345f',ext:'.xlsx'},
+  {key:'bi_4203_current',name:'4203-新老顾客消费行为分析-区域',sys:'BI FineReport',period:'当期',area:'ALL',rows:20,bytes:13179,pii:false,strip:true,sha:'46dc09d74810',ext:'.xlsx'},
+  {key:'bi_4302_current',name:'4302-每日会员回购统计-主维护门店-当期',sys:'BI FineReport',period:'当期',area:'ALL',rows:2065,bytes:279639,pii:false,strip:true,sha:'1767f8223112',ext:'.xlsx'},
+  {key:'bi_4302_prior',name:'4302-每日会员回购统计-主维护门店-同期',sys:'BI FineReport',period:'同期',area:'ALL',rows:2064,bytes:288179,pii:false,strip:true,sha:'6e1ac63f8049',ext:'.xlsx'},
+  {key:'bi_4112_current',name:'4112-加企微及绑定商城-主维护店铺-当期',sys:'BI FineReport',period:'当期',area:'ALL',rows:1189,bytes:105424,pii:false,strip:true,sha:'6ea9c6002059',ext:'.xlsx'},
+  {key:'bi_4112_prior',name:'4112-加企微及绑定商城-主维护店铺-同期',sys:'BI FineReport',period:'同期',area:'ALL',rows:1354,bytes:91061,pii:false,strip:true,sha:'a573de766cd5',ext:'.xlsx'},
+  {key:'bi_4113_current',name:'4113-加企微及绑定商城-会员明细',sys:'BI FineReport',period:'当期',area:'QY1201',rows:4716,bytes:711040,pii:true,strip:true,sha:'aa8557e01f12',ext:'.xlsx'},
+  {key:'bi_4113_prior',name:'4113-加企微及绑定商城-会员明细-同期',sys:'BI FineReport',period:'同期',area:'QY1201',rows:5526,bytes:774388,pii:true,strip:true,sha:'a1f467c2b721',ext:'.xlsx'},
+  {key:'bi_4411_current',name:'4411-券使用-核销门店及券类别',sys:'BI FineReport',period:'当期',area:'QY1201',rows:501,bytes:36656,pii:false,strip:true,sha:'d445affa2742',ext:'.xlsx'},
+  {key:'bi_4406_current',name:'4406-礼品核销-门店',sys:'BI FineReport',period:'当期',area:'QY1201',rows:76,bytes:10967,pii:false,strip:true,sha:'457adc7882ec',ext:'.xlsx'},
+  {key:'bi_4407_current',name:'4407-礼品核销-明细',sys:'BI FineReport',period:'当期',area:'QY1201',rows:4271,bytes:262651,pii:true,strip:true,sha:'5a76dd33c91b',ext:'.xlsx'},
+  {key:'bi_4105_current',name:'4105-新开发及消费-主维护店铺-当期',sys:'BI FineBI',period:'当期',area:'QY1201',rows:64,bytes:2126727,pii:false,strip:true,sha:'e78bc9841c7e',ext:'.xlsx'},
+  {key:'bi_4105_prior',name:'4105-新开发及消费-主维护店铺-同期',sys:'BI FineBI',period:'同期',area:'QY1201',rows:70,bytes:2113624,pii:false,strip:true,sha:'4c8c38ea907e',ext:'.xlsx'},
+  {key:'bi_4404_current',name:'4404-充值数据仪表板',sys:'BI FineBI',period:'当期',area:'QY1201',rows:3,bytes:1593014,pii:true,strip:true,sha:'981bd4ca813c',ext:'.xlsx'},
+  {key:'bi_2101_area_current',name:'2101-销售计划达成-区域',sys:'BI FineBI',period:'当期',area:'ALL',rows:40,bytes:3497751,pii:false,strip:true,sha:'17f921293be7',ext:'.xlsx'},
+  {key:'bi_2101_store_current',name:'2101-销售计划达成-店铺明细',sys:'BI FineBI',period:'当期',area:'QY1201',rows:149,bytes:5498871,pii:false,strip:true,sha:'2843083d6130',ext:'.xlsx'},
+  {key:'bi_2106_current',name:'2106-商品及会员自由查询',sys:'BI FineBI',period:'当期',area:'QY1201',rows:17380,bytes:9319085,pii:true,strip:true,sha:'6a956c52f2d4',ext:'.xlsx'},
+  {key:'bi_2106_prior',name:'2106-商品及会员自由查询-同期',sys:'BI FineBI',period:'同期',area:'QY1201',rows:16940,bytes:11200286,pii:true,strip:true,sha:'3448863ba06e',ext:'.xlsx'},
+  {key:'bi_4104_current',name:'4104-会员资产-会员人数-消费品牌',sys:'BI FineBI',period:'当期',area:'QY1201',rows:5,bytes:9657271,pii:false,strip:true,sha:'98f848c04606',ext:'.xlsx'},
+  {key:'bi_4115_current',name:'4115-区域积分消化',sys:'BI FineBI',period:'当期',area:'QY1201',rows:732,bytes:5628969,pii:false,strip:true,sha:'2dfd65ec9a92',ext:'.xlsx'},
+  {key:'pos_recharge_current',name:'POS-充值消费记录查询',sys:'POS',period:'当期',area:'QY1201',rows:1144,bytes:532480,pii:true,strip:true,sha:'7c9b4100cf6d',ext:'.xls'},
+  {key:'ec_moment_current',name:'EC-朋友圈执行明细',sys:'EC',period:'当期',area:'ALL',rows:23945,bytes:1346528,pii:false,strip:true,sha:'a6bf6bcff24c',ext:'.xlsx'},
+  {key:'ec_chat_current',name:'EC-群发执行明细',sys:'EC',period:'当期',area:'ALL',rows:26026,bytes:1507954,pii:false,strip:true,sha:'6358f96cb2bb',ext:'.xlsx'},
+  {key:'ec_task_store_current',name:'EC-邀约任务完成_店铺',sys:'EC',period:'当期',area:'ALL',rows:2096,bytes:154312,pii:false,strip:true,sha:'81b5d5ee15d8',ext:'.xlsx'}
+];
 
-let state = {page:0, line:'', sup:'', brand:'', type:'', hideClosed:true, kw:'', sortCol:-1, sortAsc:false, dark:false};
+let savedTheme='teal';
+try{const t=localStorage.getItem('retailinsight_v3_theme'); if(THEMES.some(x=>x.id===t)) savedTheme=t;}catch(_e){}
+let state = {page:0, line:'', sup:'', brand:'', type:'', hideClosed:true, kw:'', sortCol:-1, sortAsc:false, theme:savedTheme, themeOpen:false, dmSys:'ALL', dmKw:''};
+function currentTheme(){return THEMES.find(x=>x.id===state.theme)||THEMES[0];}
+function getPalette(){return currentTheme().palette;}
+function setTheme(id){
+  state.theme=id; state.themeOpen=false;
+  try{localStorage.setItem('retailinsight_v3_theme', id);}catch(_e){}
+  render();
+}
+document.addEventListener('click', e=>{
+  if(state.themeOpen && !e.target.closest('.theme-wrap')){state.themeOpen=false; render();}
+});
 const $=s=>document.querySelector(s);
 const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const sum=(arr,fn)=>arr.reduce((a,x)=>a+(fn?fn(x):x),0);
@@ -194,7 +301,7 @@ function showTip(e, txt){
 }
 function hideTip(){$('#tip').hidden=true;}
 
-function donutSvg(values, mainText, subText, cols=PALETTE){
+function donutSvg(values, mainText, subText, cols=getPalette()){
   const tot=sum(values.map(v=>Math.max(0,v)));
   if(!tot) return `<svg width="168" height="168" viewBox="0 0 180 180"><circle cx="90" cy="90" r="68" fill="none" stroke="var(--line)" stroke-width="22"/><text x="90" y="92" text-anchor="middle" font-size="20" font-weight="700" fill="var(--ink)">—</text><text x="90" y="114" text-anchor="middle" font-size="12" fill="var(--muted)">${esc(subText)}</text></svg>`;
   let offset=0, segs='';
@@ -292,7 +399,7 @@ function buildRankCard(title, dimKey, list, orderHint){
 }
 
 function toggleFilter(k,v){state[k]=(state[k]===v?'':v); state.sortCol=-1; render();}
-function setPage(p){state.page=p; state.sortCol=-1; state.kw=''; render(); window.scrollTo(0,0);}
+function setPage(p){state.page=p; state.sortCol=-1; state.kw=''; state.themeOpen=false; render(); window.scrollTo(0,0);}
 function resetFilters(){state.line='';state.sup='';state.brand='';state.type='';state.kw='';state.sortCol=-1;render();}
 function toggleSort(col){if(state.sortCol===col) state.sortAsc=!state.sortAsc; else {state.sortCol=col; state.sortAsc=(col<2);} render();}
 
@@ -382,8 +489,8 @@ function renderPage1(list, rows){
     <div class="box"><div class="card-h"><h2>商城业绩构成</h2><small>总额 ${wan(ol)} 万元 · 占总销售 ${pct(ol,totalSales)}</small></div><div class="chart-body donut-wrap">
       ${donutSvg([ol0,ol1], wan(ol)+'万', '双商城总额')}
       <div style="flex:1;overflow-x:auto"><table><thead><tr><th>渠道</th><th>件数</th><th>销售额 / 万</th><th>商城占比</th><th>占总销售</th></tr></thead><tbody>
-        <tr><td><i class="dot" style="background:${PALETTE[0]};margin-right:6px"></i>EEKA 商城</td><td>${f(q0)}</td><td><b>${wan(ol0)}</b></td><td>${pct(ol0,ol)}</td><td>${pct(ol0,totalSales)}</td></tr>
-        <tr><td><i class="dot" style="background:${PALETTE[1]};margin-right:6px"></i>品牌商城小程序</td><td>${f(q1)}</td><td><b>${wan(ol1)}</b></td><td>${pct(ol1,ol)}</td><td>${pct(ol1,totalSales)}</td></tr>
+        <tr><td><i class="dot" style="background:${getPalette()[0]};margin-right:6px"></i>EEKA 商城</td><td>${f(q0)}</td><td><b>${wan(ol0)}</b></td><td>${pct(ol0,ol)}</td><td>${pct(ol0,totalSales)}</td></tr>
+        <tr><td><i class="dot" style="background:${getPalette()[1]};margin-right:6px"></i>品牌商城小程序</td><td>${f(q1)}</td><td><b>${wan(ol1)}</b></td><td>${pct(ol1,ol)}</td><td>${pct(ol1,totalSales)}</td></tr>
         <tr style="background:var(--soft);font-weight:700"><td>合计</td><td>${f(q)}</td><td>${wan(ol)}</td><td>100.00%</td><td>${pct(ol,totalSales)}</td></tr>
       </tbody></table></div>
     </div></div>
@@ -446,12 +553,12 @@ function renderPage2(list, rows){
     <div class="box"><div class="card-h"><h2>会员等级分布（全量会员）</h2><small>人数取 4104 · 消费与同比取 4113 当/同期</small></div><div class="chart-body donut-wrap">
       ${donutSvg(tMem, f(totMem), '全量会员')}
       <div style="flex:1;overflow-x:auto"><table><thead><tr><th>会员等级</th><th>人数</th><th>占比</th><th>消费人数</th><th>贡献 / 万</th><th>同比</th></tr></thead><tbody>
-        ${TIERS.map((t,i)=>`<tr><td><i class="dot" style="background:${PALETTE[i]};margin-right:6px"></i>${t}</td><td>${f(tMem[i])}</td><td>${pct(tMem[i],totMem)}</td><td>${f(tBuy[i])}</td><td><b>${wan(tAmt[i])}</b></td><td>${yoyHtml(tAmt[i],tPAmt[i])}</td></tr>`).join('')}
+        ${TIERS.map((t,i)=>`<tr><td><i class="dot" style="background:${getPalette()[i]};margin-right:6px"></i>${t}</td><td>${f(tMem[i])}</td><td>${pct(tMem[i],totMem)}</td><td>${f(tBuy[i])}</td><td><b>${wan(tAmt[i])}</b></td><td>${yoyHtml(tAmt[i],tPAmt[i])}</td></tr>`).join('')}
       </tbody></table></div>
     </div></div>
     <div class="box"><div class="card-h"><h2>消费时长分布（4 档合并）</h2><small>400 天以上合并为无效顾客 · 取 4302 同源</small></div><div class="chart-body">
       <div style="overflow-x:auto"><table><thead><tr><th>消费时长</th><th>人数</th><th>占比</th><th>消费人数</th><th>贡献 / 万</th><th>同比</th></tr></thead><tbody>
-        ${DURS.map((d,i)=>`<tr><td><i class="dot" style="background:${PALETTE[i]};margin-right:6px"></i>${d}</td><td>${f(dBase[i])}</td><td>${pct(dBase[i],totDurBase)}</td><td>${f(dBuy[i])}</td><td><b>${wan(dAmt[i])}</b></td><td>${yoyHtml(dAmt[i],dPAmt[i])}</td></tr>`).join('')}
+        ${DURS.map((d,i)=>`<tr><td><i class="dot" style="background:${getPalette()[i]};margin-right:6px"></i>${d}</td><td>${f(dBase[i])}</td><td>${pct(dBase[i],totDurBase)}</td><td>${f(dBuy[i])}</td><td><b>${wan(dAmt[i])}</b></td><td>${yoyHtml(dAmt[i],dPAmt[i])}</td></tr>`).join('')}
       </tbody></table></div>
     </div></div>
   </div>`;
@@ -504,7 +611,7 @@ function renderPage3(list, rows){
 
   const mid=`<div class="two-col eq">
     <div class="box"><div class="card-h"><h2>礼品核销使用率（4406 / 4407）</h2><small>核销量 ${f(gRed)} 件 · 有礼订单 ${f(gOrd)} 笔</small></div><div class="chart-body donut-wrap">
-      ${donutSvg([gb, Math.max(0,gg-gb)], pct(gb,gg), '领礼购买占比', [PALETTE[0], '#d4e1ec'])}
+      ${donutSvg([gb, Math.max(0,gg-gb)], pct(gb,gg), '领礼购买占比', [getPalette()[0], 'var(--track-bg)'])}
       <div class="gift-stats">
         <div class="gift-cell"><small>领取人次（4407 领礼行）</small><strong>${f(gg)}</strong></div>
         <div class="gift-cell"><small>有购买人次</small><strong style="color:var(--good)">${f(gb)}</strong></div>
@@ -513,7 +620,7 @@ function renderPage3(list, rows){
       </div>
     </div></div>
     <div class="box"><div class="card-h"><h2>金卡生日礼品使用率</h2><span class="pill warn">金卡+礼品参考 · BI 暂无单独生日礼品维度</span></div><div class="chart-body donut-wrap">
-      ${donutSvg([gpb, Math.max(0,gpg-gpb)], pct(gpb,gpg), '金卡+购买占比', [PALETTE[1], '#d4e1ec'])}
+      ${donutSvg([gpb, Math.max(0,gpg-gpb)], pct(gpb,gpg), '金卡+购买占比', [getPalette()[1], 'var(--track-bg)'])}
       <div class="gift-stats">
         <div class="gift-cell"><small>金卡/黑金卡领礼人次</small><strong>${f(gpg)}</strong></div>
         <div class="gift-cell"><small>金卡/黑金卡有购买</small><strong style="color:var(--blue)">${f(gpb)}</strong></div>
@@ -590,15 +697,118 @@ function openInfo(){
   dlg.showModal();
 }
 
+function fmtSize(b){return b>=1048576?(b/1048576).toFixed(2)+' MB':(b/1024).toFixed(1)+' KB';}
+
+function openDmAction(kind){
+  const map={
+    sync:{title:'跨机一键拉取 WebOperon 24 表（R02 已实现 · R04 接入）',api:'POST /api/v1/snapshots/sync',role:'ADMIN / ANALYST',desc:'自动调用上游 WebOperon V1.1.0 JWT 登录、查询 /latest 与 /manifest、流式拉取 /archive.zip 并逐文件强校验 SHA-256；若缺件或摘要异常自动降级 /files/{report_key} 单文件补拉，同批次幂等去重，入库后立即执行 24 表解析与四方精确勾稽。'},
+    zip:{title:'手动上传 ZIP 整包兜底（R02 已实现 · R04 接入）',api:'POST /api/v1/snapshots/upload-zip',role:'ADMIN / ANALYST',desc:'支持直接上传 WebOperon 导出的 24 表整包 ZIP 或手工打包 ZIP；自动识别 manifest.json 并校验 SHA-256，未带 manifest 时按标准文件名规则自动匹配 24 份 report_key，防御 Zip Bomb 与路径穿越，原件落盘即置只读。'},
+    files:{title:'手动上传单表 / 多表 Excel（R02 已实现 · R04 接入）',api:'POST /api/v1/snapshots/upload-files',role:'ADMIN / ANALYST',desc:'支持单份或多份 .xlsx / .xls 报表应急补传；强制执行 openpyxl reset_dimensions() 规避 FineBI/FineReport A1 维度截断缺陷，自动脱敏 PII 并生成独立不可变快照版本。'},
+    conn:{title:'WebOperon 上游连接配置与探测（R02 已实现 · R04 接入）',api:'PUT /api/v1/upstream/connections & POST .../probe',role:'写仅 ADMIN · 探测 ADMIN/ANALYST',desc:'支持配置独立服务器上的 WebOperon 地址、租户与账号；密码经 AES-256-GCM（每记录独立 12B Nonce + AAD）静态加密存储，全站接口与日志零明文回显，并支持一键连通性探测。'}
+  };
+  const info=map[kind]||map.sync;
+  const dlg=$('#modal');
+  dlg.innerHTML=`<div class="dlg-h"><h3>${esc(info.title)}</h3><button class="btn" onclick="$('#modal').close()">关闭</button></div>
+    <div class="dlg-b">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px"><span class="tag ok">${esc(info.api)}</span><span class="tag strip">权限：${esc(info.role)}</span><span class="tag pii">当前为单文件离线原型演示</span></div>
+      <p style="margin:6px 0 12px">${esc(info.desc)}</p>
+      <div style="background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:12.5px;color:var(--muted)">该接口已在 <b>R02</b> 完成后端落地与 24 表真机端到端验收；<b>R04</b> 正式 Vue 3 前端上线后，此按钮将直接触发线上异步拉数、上传进度与版本热切换。</div>
+    </div>`;
+  dlg.showModal();
+}
+
+function renderDataManager(){
+  const totRows=sum(MANIFEST_24,x=>x.rows);
+  const totBytes=sum(MANIFEST_24,x=>x.bytes);
+  const piiCount=MANIFEST_24.filter(x=>x.pii).length;
+  const sysCounts={ALL:MANIFEST_24.length,'BI FineReport':0,'BI FineBI':0,POS:0,EC:0};
+  MANIFEST_24.forEach(x=>{sysCounts[x.sys]=(sysCounts[x.sys]||0)+1;});
+
+  const kpis=`<div class="kpis k4">
+    <div class="box kpi hero"><div class="k-lbl"><span>当前激活数据版本</span><span>只读不可变</span></div><div class="k-val" style="font-size:21px;line-height:1.4">${esc(META.jobId)}</div><div class="k-sub"><span>周期 <b>${META.period}</b></span><span>WebOperon V1.1.0</span></div></div>
+    <div class="box kpi"><div class="k-lbl"><span>24 表用数与完整性</span><span class="pill">24 / 24 成功</span></div><div class="k-val">${f(totRows)}<span class="k-unit">行</span></div><div class="k-sub"><span>总大小 <b>${fmtSize(totBytes)}</b></span><span>覆盖 <b>${STORES.length}</b> 家门店</span></div></div>
+    <div class="box kpi"><div class="k-lbl"><span>四方精确勾稽校验</span><span class="pill">零误差通过</span></div><div class="k-val">${META.fourWaySalesWan}<span class="k-unit">万元</span></div><div class="k-sub"><span>2106 = 4203 = 2101 = 4406（6 位精确）</span></div></div>
+    <div class="box kpi"><div class="k-lbl"><span>隐私安全与 PII 脱敏</span><span class="pill">0 明文 PII</span></div><div class="k-val">${piiCount} / 24<span class="k-unit">表已脱敏</span></div><div class="k-sub"><span>HMAC-SHA256 哈希 · 汇总行全剥离</span></div></div>
+  </div>`;
+
+  const mid=`<div class="two-col eq">
+    <div class="box"><div class="card-h"><h2>数据接入与版本快照管理</h2><small>对齐 R02 后端接口 · R04 完整承载</small></div><div class="chart-body">
+      <div class="dm-actions">
+        <button class="dm-act" onclick="openDmAction('sync')"><b>一键跨机拉取 WebOperon 24 表</b><small>POST /api/v1/snapshots/sync · SHA-256 强校验与降级补拉</small></button>
+        <button class="dm-act" onclick="openDmAction('zip')"><b>手动上传 ZIP 整包</b><small>POST /api/v1/snapshots/upload-zip · 自动匹配 24 表</small></button>
+        <button class="dm-act" onclick="openDmAction('files')"><b>手动上传单表 / 多表 Excel</b><small>POST /api/v1/snapshots/upload-files · 应急补数兜底</small></button>
+        <button class="dm-act" onclick="openDmAction('conn')"><b>上游连接配置与连通探测</b><small>AES-256-GCM 静态加密 · 密码零明文回显</small></button>
+      </div>
+      <div style="font-size:12.5px;font-weight:700;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center"><span>版本快照记录（占位预览）</span><span style="font-weight:400;color:var(--muted)">原件只读 · 激活版本受保护不可删</span></div>
+      <div style="overflow-x:auto"><table><thead><tr><th>版本快照 ID</th><th>来源</th><th>周期</th><th>24表状态</th><th>勾稽</th><th>当前状态</th></tr></thead><tbody>
+        <tr><td><code>sync_20261224_2a0238</code></td><td>WebOperon 直采</td><td>2026-12 (12.01–12.23)</td><td>24 / 24</td><td><span class="tag ok">通过</span></td><td><span class="pill">当前激活</span></td></tr>
+        <tr style="opacity:.68"><td><code>zip_20261217_archive</code></td><td>历史归档占位</td><td>2026-12 (12.01–12.16)</td><td>24 / 24</td><td><span class="tag ok">通过</span></td><td><span style="color:var(--muted)">历史留存 · 可切换</span></td></tr>
+      </tbody></table></div>
+    </div></div>
+    <div class="box"><div class="card-h"><h2>四方勾稽核验与安全合规说明</h2><small>确定性 Python Decimal 核算红线</small></div><div class="chart-body">
+      <div class="dm-checks">
+        <div class="dm-chk"><div class="dm-chk-h"><span>销售总额四方勾稽</span><span class="tag ok">PASS</span></div><small><code>2106</code> = <code>4203</code> = <code>2101</code> = <code>4406</code> = <b>${META.fourWaySalesWan} 万元</b>（小数点后 6 位零偏差）。</small></div>
+        <div class="dm-chk"><div class="dm-chk-h"><span>双商城当/同期核对</span><span class="tag ok">PASS</span></div><small>当期 <b>54.05 万</b>（EEKA 39.61 万 + 品牌商城 14.44 万）vs 同期 <b>15.88 万</b>（<code>2106_prior</code>）。</small></div>
+        <div class="dm-chk"><div class="dm-chk-h"><span>汇总行物理剥离校验</span><span class="tag ok">PASS</span></div><small><code>4406/4407</code> 末行「整体 - 汇总」与 <code>2101/4104/4204</code> 合计行已剥离，仅做总计核验防翻倍。</small></div>
+        <div class="dm-chk"><div class="dm-chk-h"><span>客户拍板口径对齐</span><span class="tag ok">PASS</span></div><small>门店同期取 <code>2101</code>；消费时长 400 天以上合为「无效」；积分消化率 = <code>消化 ÷ 新增</code>。</small></div>
+      </div>
+      <div style="background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:12px;color:var(--muted);line-height:1.65">
+        <b style="color:var(--ink)">隐私与确定性红线：</b><br>
+        1. <b>零明文 PII</b>：<code>4113 / 4407 / 4404 / POS / 2106</code> 中的顾客姓名、手机号、unionId 在入库解析层即执行加盐 HMAC-SHA256 哈希或丢弃，绝不进入业务库、前端原型或大模型 Prompt。<br>
+        2. <b>原件不可变</b>：原始采集/上传文件落盘至快照目录后置只读权限永不改写，所有重算均基于不可变原件与版本规则。<br>
+        3. <b>反幻觉确定性核算</b>：金额全程 <code>Decimal</code> 精算，所有比率在聚合完成后现算，严禁大模型参与任何数值算术。
+      </div>
+    </div></div>
+  </div>`;
+
+  const kw=state.dmKw.trim().toLowerCase();
+  const filtered=MANIFEST_24.filter(x=>
+    (state.dmSys==='ALL' || x.sys===state.dmSys) &&
+    (!kw || x.key.toLowerCase().includes(kw) || x.name.toLowerCase().includes(kw) || x.sys.toLowerCase().includes(kw))
+  );
+  currentExport={
+    title:'数据管理_24表来源清单',
+    headers:['序号','标准键(report_key)','报表名称','来源系统','周期','区域策略','原始行数','文件大小','含PII脱敏','剥离汇总行','SHA-256摘要'],
+    rows:filtered.map((x,i)=>[i+1,x.key,x.name,x.sys,x.period,x.area,x.rows,fmtSize(x.bytes),x.pii?'已哈希脱敏':'无PII',x.strip?'已剥离':'—',x.sha])
+  };
+  const sysList=['ALL','BI FineReport','BI FineBI','POS','EC'];
+  const tbl=`<div class="box tbl-box"><div class="card-h">
+    <h2>当前批次 24 表数据源清单 <span class="pill">${filtered.length} / 24</span></h2>
+    <div class="tbl-tools">
+      <div class="sys-tabs">${sysList.map(s=>`<button class="sys-tab ${state.dmSys===s?'on':''}" onclick="state.dmSys='${s}';render()">${s==='ALL'?'全部':s} (${sysCounts[s]||0})</button>`).join('')}</div>
+      <input class="search" placeholder="搜索表号 / 报表名" value="${esc(state.dmKw)}" oninput="state.dmKw=this.value;render()">
+      <button class="btn primary" onclick="exportCsv()">导出清单 CSV</button>
+    </div>
+  </div>
+  <div class="scroll"><table><thead><tr><th>#</th><th>标准键</th><th style="text-align:left">报表名称</th><th>来源系统</th><th>周期</th><th>区域</th><th>原始行数</th><th>文件大小</th><th style="text-align:left">安全与清洗规则</th><th>SHA-256(前12位)</th><th>状态</th></tr></thead><tbody>
+    ${filtered.map((x,i)=>`<tr>
+      <td>${i+1}</td>
+      <td><code>${esc(x.key)}</code></td>
+      <td style="text-align:left;font-weight:600">${esc(x.name)}</td>
+      <td>${esc(x.sys)}</td>
+      <td>${esc(x.period)}</td>
+      <td>${esc(x.area)}</td>
+      <td>${f(x.rows)}</td>
+      <td>${fmtSize(x.bytes)}</td>
+      <td style="text-align:left">${x.pii?'<span class="tag pii">PII 哈希脱敏</span>':''}${x.strip?'<span class="tag strip">剥离汇总行</span>':''}${x.ext==='.xlsx'?'<span class="tag ok">reset_dimensions</span>':'<span class="tag ok">xlrd 兼容</span>'}</td>
+      <td><code>${esc(x.sha)}</code></td>
+      <td><span class="tag ok">已核验</span></td>
+    </tr>`).join('')}
+  </tbody></table></div>
+  <div class="foot-note"><span>批次来源：WebOperon-Agent V1.1.0（W35.8 锁死 24 表契约）· 本地只读验收批次 <code>${esc(META.jobId)}</code></span><button class="btn" onclick="openInfo()">查看完整口径说明 ↗</button></div></div>`;
+  return kpis + mid + tbl;
+}
+
 function exportCsv(){
   const csv=[currentExport.headers,...currentExport.rows].map(r=>r.map(v=>`"${String(v??'').replaceAll('"','""')}"`).join(',')).join('\n');
   const blob=new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'});
-  const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=`东北区域_${PAGES[state.page]}_2026-12.csv`; a.click();
+  const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=`东北区域_${state.page===4?'数据管理24表清单':PAGES[state.page]}_2026-12.csv`; a.click();
   setTimeout(()=>URL.revokeObjectURL(a.href),30000);
 }
 
 function render(){
-  document.body.classList.toggle('themeDark', state.dark);
+  const th=currentTheme();
+  document.body.dataset.theme=th.id;
   const list=filteredStores();
   const rows=visibleRows(list);
   const lines=['KR','N','XCEM'];
@@ -606,34 +816,52 @@ function render(){
   const brands=['K','N','R','E','C','X','M'];
   const types=['购物中心','百货','奥特莱斯','其它'];
 
+  const themeMenu=state.themeOpen?`<div class="theme-menu">
+    <div class="theme-menu-hd"><span>主题皮肤（浅色系为主）</span><span>6 组预设</span></div>
+    ${THEMES.map(t=>`<button class="theme-opt ${t.id===th.id?'active':''}" onclick="setTheme('${t.id}')">
+      <span class="sw-pair"><i class="swatch" style="background:${t.bg}"></i><i class="swatch" style="background:${t.primary}"></i></span>
+      <span>${esc(t.name)}</span><small>${esc(t.tag)}</small>
+    </button>`).join('')}
+  </div>`:'';
+
   const header=`<header>
-    <div class="logo"><span>零售经营看板</span><span class="badge">V3.0 · 24表真机实报</span></div>
+    <div class="logo"><span class="logo-mark">RI</span><span>零售经营看板</span><span class="badge">V3.0 · 24表真机实报</span></div>
     <nav>${PAGES.map((p,i)=>`<a href="#p${i}" class="${i===state.page?'on':''}" onclick="event.preventDefault();setPage(${i})">${p}</a>`).join('')}</nav>
     <div class="tools">
+      <button class="tbtn ${state.page===4?'on':''}" onclick="setPage(4)">数据管理</button>
       <button class="tbtn" onclick="openInfo()">口径说明</button>
-      <button class="tbtn" onclick="state.dark=!state.dark;render()">${state.dark?'浅色模式':'深色模式'}</button>
+      <div class="theme-wrap">
+        <button class="tbtn" onclick="event.stopPropagation();state.themeOpen=!state.themeOpen;render()"><i class="swatch" style="background:${th.primary}"></i><span>换肤 · ${esc(th.name)}</span></button>
+        ${themeMenu}
+      </div>
     </div>
   </header>`;
 
   const sel=(key,label,opts)=>`<select class="${state[key]?'sel':''}" aria-label="${label}" onchange="state.${key}=this.value;state.sortCol=-1;render()"><option value="">全部${label}</option>${opts.map(v=>`<option value="${esc(v)}" ${state[key]===v?'selected':''}>${esc(key==='brand'?(BRAND_LABELS[v]||v):v)}</option>`).join('')}</select>`;
 
-  const topbar=`<div class="topbar">
-    <div class="title-wrap"><h1>${TITLES[state.page]}</h1><span class="submeta">${META.region} · ${META.period} · 筛选命中 ${list.length} 家门店</span></div>
-    <div class="filters">
-      <select aria-label="月份"><option>2026 年 12 月</option></select>
-      ${sel('line','管理条线',lines)}
-      ${sel('sup','运营负责人',sups)}
-      ${sel('brand','品牌',brands)}
-      ${sel('type','业态',types)}
-      <button class="btn" onclick="resetFilters()">重置</button>
-    </div>
-  </div>`;
+  const topbar=state.page===4
+    ? `<div class="topbar">
+        <div class="title-wrap"><h1>${TITLES[4]}</h1><span class="submeta">${META.region} · 批次 ${esc(META.jobId)} · 24/24 表已验真</span></div>
+        <div class="filters"><button class="btn primary" onclick="setPage(0)">← 返回经营看板</button></div>
+      </div>`
+    : `<div class="topbar">
+        <div class="title-wrap"><h1>${TITLES[state.page]}</h1><span class="submeta">${META.region} · ${META.period} · 筛选命中 ${list.length} 家门店</span></div>
+        <div class="filters">
+          <select aria-label="月份"><option>2026 年 12 月</option></select>
+          ${sel('line','管理条线',lines)}
+          ${sel('sup','运营负责人',sups)}
+          ${sel('brand','品牌',brands)}
+          ${sel('type','业态',types)}
+          <button class="btn" onclick="resetFilters()">重置</button>
+        </div>
+      </div>`;
 
   let body='';
   if(state.page===0) body=renderPage0(list, rows);
   else if(state.page===1) body=renderPage1(list, rows);
   else if(state.page===2) body=renderPage2(list, rows);
-  else body=renderPage3(list, rows);
+  else if(state.page===3) body=renderPage3(list, rows);
+  else body=renderDataManager();
 
   $('#app').innerHTML=header+`<main>${topbar}${body}</main>`;
 }
