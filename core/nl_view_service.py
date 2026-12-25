@@ -378,9 +378,19 @@ def _detect_target_page(query: str, current_page: DashboardPageKey) -> Dashboard
 
 
 def _detect_sort(query: str, effective_page: DashboardPageKey) -> tuple[str | None, bool | None]:
-    has_asc = any(k in query for k in ("升序", "从低到高", "由低到高", "从小到大", "倒数", "最低", "最差", "最滞后"))
-    has_desc = any(k in query for k in ("降序", "从高到低", "由高到低", "从大到小", "最高", "最好", "前", "TOP", "Top", "top", "排序", "排名"))
-    sort_asc: bool | None = True if has_asc else (False if has_desc else None)
+    explicit_desc = any(k in query for k in ("降序", "从高到低", "由高到低", "从大到小", "最高", "最好"))
+    explicit_asc = any(k in query for k in ("升序", "从低到高", "由低到高", "从小到大", "倒数", "最低", "最差", "最滞后"))
+    negative_intent = any(k in query for k in ("负增长", "下滑", "预警", "滞后", "低于", "小于", "不足", "倒数", "最低", "最差"))
+    has_rank_cue = any(k in query for k in ("前", "TOP", "Top", "top", "排序", "排名"))
+
+    if explicit_desc:
+        sort_asc: bool | None = False
+    elif explicit_asc or negative_intent:
+        sort_asc = True
+    elif has_rank_cue:
+        sort_asc = False
+    else:
+        sort_asc = None
 
     page_metric_map: dict[str, list[tuple[tuple[str, ...], str]]] = {
         "overview": [
@@ -392,7 +402,7 @@ def _detect_sort(query: str, effective_page: DashboardPageKey) -> tuple[str | No
             (("客单件",), "upt"),
             (("大单",), "big_order_cnt"),
             (("一单四",), "four_plus_rate_pct"),
-            (("销售", "达成", "业绩"), "sales_wan"),
+            (("销售达成", "销售额", "销售", "达成", "业绩"), "sales_wan"),
         ],
         "online_sales": [
             (("EEKA商城占比",), "eeka_mall_share_pct"),
@@ -427,14 +437,28 @@ def _detect_sort(query: str, effective_page: DashboardPageKey) -> tuple[str | No
         ],
     }
 
+    metrics = page_metric_map[effective_page]
     sort_by: str | None = None
-    if sort_asc is not None or any(k in query for k in ("按", "排", "看", "前", "倒数")):
-        for aliases, col in page_metric_map[effective_page]:
+
+    # 1. 优先匹配显式「按<指标> / 根据<指标> / 依据<指标>」子句，防止被前文指标词抢占
+    for m_clause in re.finditer(r"(?:按|根据|依据)\s*([^，。；,;]+)", query):
+        clause = m_clause.group(1)
+        for aliases, col in metrics:
+            if any(a in clause for a in aliases):
+                sort_by = col
+                break
+        if sort_by is not None:
+            break
+
+    # 2. 未显式写「按<指标>」时，按句中排序/负向线索匹配默认排序列
+    if sort_by is None and (sort_asc is not None or any(k in query for k in ("按", "排", "看", "前", "倒数"))):
+        for aliases, col in metrics:
             if any(a in query for a in aliases):
                 sort_by = col
                 break
-        if sort_by is not None and sort_asc is None:
-            sort_asc = False
+
+    if sort_by is not None and sort_asc is None:
+        sort_asc = False
     return sort_by, sort_asc
 
 
@@ -862,11 +886,24 @@ class NLViewService:
     # ------------------------------------------------------------------
     # 常用视角持久化（复用 SavedViewORM，零表结构变更）
     # ------------------------------------------------------------------
-    def _validate_saved_spec_for_page(self, page_key: DashboardPageKey, spec: SavedViewSpec) -> None:
+    def _validate_saved_spec_for_page(
+        self,
+        page_key: DashboardPageKey,
+        spec: SavedViewSpec,
+        *,
+        scope_supervisors: Sequence[str] = (),
+    ) -> None:
         if spec.sort_by and spec.sort_by not in PAGE_SORT_COLUMNS[page_key]:
             raise ViewPatchError(f"排序列「{spec.sort_by}」不适用于「{PAGE_LABELS[page_key]}」页面。")
         if spec.highlight and spec.highlight.field not in PAGE_NUMERIC_COLUMNS[page_key]:
             raise ViewPatchError(f"高亮指标「{spec.highlight.field}」不适用于「{PAGE_LABELS[page_key]}」页面。")
+        scope_set = {s.strip() for s in scope_supervisors if s and s.strip()}
+        req_sup = (spec.supervisor or "").strip()
+        if scope_set and req_sup and req_sup not in scope_set:
+            allowed_txt = "、".join(sorted(scope_set))
+            raise SavedViewPermissionError(
+                f"当前账号仅授权查看运营负责人「{allowed_txt}」所辖门店，无法保存或修改指向「{req_sup}」的视角。"
+            )
 
     def list_saved_views(
         self,
@@ -895,13 +932,14 @@ class NLViewService:
         is_shared: bool,
         actor_username: str,
         actor_role: str,
+        scope_supervisors: Sequence[str] = (),
     ) -> dict[str, Any]:
         clean_name = (name or "").strip()
         if not clean_name:
             raise ViewPatchError("视角名称不能为空。")
         if is_shared and actor_role not in ("ADMIN", "ANALYST"):
             raise SavedViewPermissionError("仅管理员或分析师可发布全员共享视角。")
-        self._validate_saved_spec_for_page(page_key, view_spec)
+        self._validate_saved_spec_for_page(page_key, view_spec, scope_supervisors=scope_supervisors)
 
         with Session(self.engine) as session:
             row = SavedViewORM(
@@ -939,6 +977,7 @@ class NLViewService:
         is_shared: bool | None = None,
         actor_username: str,
         actor_role: str,
+        scope_supervisors: Sequence[str] = (),
     ) -> dict[str, Any]:
         with Session(self.engine) as session:
             row = session.execute(select(SavedViewORM).where(SavedViewORM.id == view_id)).scalar_one_or_none()
@@ -957,7 +996,11 @@ class NLViewService:
                     raise ViewPatchError("视角名称不能为空。")
                 row.name = clean_name[:96]
             if view_spec is not None:
-                self._validate_saved_spec_for_page(row.page_key, view_spec)  # type: ignore[arg-type]
+                self._validate_saved_spec_for_page(
+                    row.page_key,  # type: ignore[arg-type]
+                    view_spec,
+                    scope_supervisors=scope_supervisors,
+                )
                 row.view_spec_json = json.dumps(view_spec.model_dump(mode="json"), ensure_ascii=False)
             session.add(
                 AuditLogORM(

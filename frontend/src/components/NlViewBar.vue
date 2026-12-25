@@ -12,6 +12,7 @@ const props = defineProps<{
   activeError: string;
   activeHighlight: ViewHighlightRule | null;
   highlightHitCount: number;
+  visibleHighlightHitCount: number;
   activeTopN: number | null;
 }>();
 
@@ -114,7 +115,11 @@ function runQuickPrompt(q: string): void {
         class="nl-tag"
         :class="props.activeHighlight.tone === 'good' ? 'good' : 'warn'"
       >
-        高亮：{{ props.activeHighlight.label || props.activeHighlight.field }}（命中 {{ props.highlightHitCount }} 家）
+        高亮：{{ props.activeHighlight.label || props.activeHighlight.field }}（<template
+          v-if="props.activeTopN && props.visibleHighlightHitCount !== props.highlightHitCount"
+        >当前显示命中 {{ props.visibleHighlightHitCount }} 家，总命中 {{ props.highlightHitCount }} 家</template><template
+          v-else-if="props.activeTopN"
+        >当前显示命中 {{ props.visibleHighlightHitCount }} 家</template><template v-else>命中 {{ props.highlightHitCount }} 家</template>）
         <button type="button" class="nl-x" title="清除高亮" @click="emit('clear-highlight')">×</button>
       </span>
       <span v-if="props.activeTopN" class="nl-tag">

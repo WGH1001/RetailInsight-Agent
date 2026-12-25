@@ -18,7 +18,7 @@ import type {
   UserProfile,
   ViewHighlightRule
 } from "./types";
-import { countHighlightedRows } from "./utils/highlight";
+import { applyTopN, countHighlightedRows } from "./utils/highlight";
 import AppHeader from "./components/AppHeader.vue";
 import CaliberModal from "./components/CaliberModal.vue";
 import GlobalFilterBar from "./components/GlobalFilterBar.vue";
@@ -106,6 +106,9 @@ const currentStoreRows = computed<object[]>(() => {
 });
 
 const highlightHitCount = computed(() => countHighlightedRows(currentStoreRows.value, activeHighlight.value));
+const visibleHighlightHitCount = computed(() =>
+  countHighlightedRows(applyTopN(currentStoreRows.value, activeTopN.value), activeHighlight.value)
+);
 
 const currentSavedViewSpec = computed<SavedViewSpec>(() => ({
   line: filterState.line,
@@ -353,36 +356,63 @@ async function handleNlQuery(query: string): Promise<void> {
       current_page: currentDashPage.value,
       version_id: filterState.version_id || null
     });
-    pushUndoSnapshot();
     const p = res.patch;
-    const prevPage = activePage.value;
-    activePage.value = res.effective_page;
-    if (p.reset_filters || res.effective_page !== prevPage) {
-      filterState.line = "";
-      filterState.supervisor = "";
-      filterState.brand = "";
-      filterState.biz_type = "";
-      filterState.keyword = "";
-      filterState.sort_by = "";
-      filterState.sort_asc = false;
-      activeHighlight.value = null;
-      activeTopN.value = null;
-    }
-    if (p.line !== null) filterState.line = p.line;
-    if (p.supervisor !== null) filterState.supervisor = p.supervisor;
-    if (p.brand !== null) filterState.brand = p.brand;
-    if (p.biz_type !== null) filterState.biz_type = p.biz_type;
-    if (p.hide_closed_zero !== null) filterState.hide_closed_zero = p.hide_closed_zero;
-    if (p.keyword !== null) filterState.keyword = p.keyword;
+    const prevPage = activePage.value as DashboardPageKey;
+    const nextPage = res.effective_page;
+    const shouldReset = Boolean(p.reset_filters || nextPage !== prevPage);
+
+    const nextFilters: FilterState = shouldReset
+      ? {
+          version_id: filterState.version_id,
+          line: "",
+          supervisor: "",
+          brand: "",
+          biz_type: "",
+          hide_closed_zero: true,
+          keyword: "",
+          sort_by: "",
+          sort_asc: false
+        }
+      : { ...filterState };
+
+    if (p.line !== null) nextFilters.line = p.line;
+    if (p.supervisor !== null) nextFilters.supervisor = p.supervisor;
+    if (p.brand !== null) nextFilters.brand = p.brand;
+    if (p.biz_type !== null) nextFilters.biz_type = p.biz_type;
+    if (p.hide_closed_zero !== null) nextFilters.hide_closed_zero = p.hide_closed_zero;
+    if (p.keyword !== null) nextFilters.keyword = p.keyword;
     if (p.sort_by !== null) {
-      filterState.sort_by = p.sort_by;
-      filterState.sort_asc = Boolean(p.sort_asc);
+      nextFilters.sort_by = p.sort_by;
+      nextFilters.sort_asc = Boolean(p.sort_asc);
     }
-    activeHighlight.value = p.highlight;
-    activeTopN.value = p.top_n;
-    nlExplanation.value = res.explanation || "已更新分析视角。";
+
+    const nextHighlight: ViewHighlightRule | null = shouldReset
+      ? p.highlight
+      : p.highlight !== null
+        ? p.highlight
+        : activeHighlight.value;
+    const nextTopN: number | null = shouldReset
+      ? p.top_n
+      : p.top_n !== null
+        ? p.top_n
+        : activeTopN.value;
+
+    const changed =
+      nextPage !== prevPage ||
+      JSON.stringify(nextFilters) !== JSON.stringify({ ...filterState }) ||
+      JSON.stringify(nextHighlight) !== JSON.stringify(activeHighlight.value) ||
+      nextTopN !== activeTopN.value;
+
+    if (changed) {
+      pushUndoSnapshot();
+      activePage.value = nextPage;
+      Object.assign(filterState, nextFilters);
+      activeHighlight.value = nextHighlight;
+      activeTopN.value = nextTopN;
+      await loadCurrentDashboardPage();
+    }
+    nlExplanation.value = res.explanation || (changed ? "已更新分析视角。" : "未识别到视角变化，保持当前状态。");
     nlWarnings.value = res.warnings || [];
-    await loadCurrentDashboardPage();
   } catch (err) {
     nlError.value = err instanceof ApiError ? err.message : "解析自然语言视角失败，请稍后重试";
   } finally {
@@ -530,6 +560,7 @@ onMounted(async () => {
           :active-error="nlError"
           :active-highlight="activeHighlight"
           :highlight-hit-count="highlightHitCount"
+          :visible-highlight-hit-count="visibleHighlightHitCount"
           :active-top-n="activeTopN"
           @submit-query="handleNlQuery"
           @undo="handleUndoView"

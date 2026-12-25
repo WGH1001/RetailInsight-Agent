@@ -919,12 +919,14 @@ def create_backend_app(
         user: AuthenticatedUser = Depends(authenticate_bearer),
     ) -> dict[str, Any]:
         assert_permission(user, PERM_SNAPSHOT_READ)
+        # R07.1 成本边界对齐 R06：VIEWER 自动走零费用确定性解析，仅 ADMIN/ANALYST 调用 LLM 网关
+        effective_deterministic = payload.force_deterministic or (user.role not in ("ADMIN", "ANALYST"))
         try:
             return nl_view_service.parse_view_patch(
                 query=payload.query,
                 current_page=payload.current_page,
                 version_id=payload.version_id,
-                force_deterministic=payload.force_deterministic,
+                force_deterministic=effective_deterministic,
                 scope_supervisors=user.scope_supervisors,
                 actor_username=user.username,
                 actor_role=user.role,
@@ -962,6 +964,7 @@ def create_backend_app(
                 is_shared=payload.is_shared,
                 actor_username=user.username,
                 actor_role=user.role,
+                scope_supervisors=user.scope_supervisors,
             )
             return {"view": view}
         except SavedViewPermissionError as exc:
@@ -984,6 +987,7 @@ def create_backend_app(
                 is_shared=payload.is_shared,
                 actor_username=user.username,
                 actor_role=user.role,
+                scope_supervisors=user.scope_supervisors,
             )
             return {"view": view}
         except SavedViewNotFoundError as exc:

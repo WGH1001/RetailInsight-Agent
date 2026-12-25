@@ -88,6 +88,13 @@ def test_nl_view_deterministic_llm_repair_scope_guard_and_saved_views_e2e(tmp_pa
         role="VIEWER",
         scope_supervisors=["徐晨波"],
     )
+    auth.ensure_user(
+        username="scoped_analyst",
+        display_name="王宇(分析师)",
+        password="ScopedPass#2026",
+        role="ANALYST",
+        scope_supervisors=["王宇"],
+    )
 
     client = TestClient(app)
 
@@ -100,6 +107,7 @@ def test_nl_view_deterministic_llm_repair_scope_guard_and_saved_views_e2e(tmp_pa
     h_analyst = _hdr("analyst", "AnalystPass#2026")
     h_wang = _hdr("sup_wang", "WangPass#2026")
     h_xu = _hdr("sup_xu", "XuPass#2026")
+    h_scoped_analyst = _hdr("scoped_analyst", "ScopedPass#2026")
 
     # 1. 无 Key 场景 -> 优雅降级为确定性中文指令解析
     r1 = client.post(
@@ -152,6 +160,33 @@ def test_nl_view_deterministic_llm_repair_scope_guard_and_saved_views_e2e(tmp_pa
     )
     assert r_reset.status_code == 200
     assert r_reset.json()["patch"]["reset_filters"] is True
+
+    # R07.1 回归 1：负向语义 + 前10家必须按同比升序（不可被“前”反排为降序）
+    r_neg = client.post(
+        "/api/v1/ai/view-patch",
+        json={"query": "看同比负增长门店前10家", "current_page": "overview", "version_id": ver_id},
+        headers=h_analyst,
+    )
+    assert r_neg.status_code == 200
+    b_neg = r_neg.json()
+    assert b_neg["patch"]["sort_by"] == "yoy_pct"
+    assert b_neg["patch"]["sort_asc"] is True
+    assert b_neg["patch"]["top_n"] == 10
+    assert b_neg["patch"]["highlight"]["field"] == "yoy_pct"
+    assert b_neg["patch"]["highlight"]["op"] == "lt"
+
+    # R07.1 回归 2：显式「按销售达成降序」优先于前文“同比”，产出 sales_wan 降序且保留负增长高亮
+    r_neg_exp = client.post(
+        "/api/v1/ai/view-patch",
+        json={"query": "看同比负增长门店前10家按销售达成降序", "current_page": "overview", "version_id": ver_id},
+        headers=h_analyst,
+    )
+    assert r_neg_exp.status_code == 200
+    b_neg_exp = r_neg_exp.json()
+    assert b_neg_exp["patch"]["sort_by"] == "sales_wan"
+    assert b_neg_exp["patch"]["sort_asc"] is False
+    assert b_neg_exp["patch"]["top_n"] == 10
+    assert b_neg_exp["patch"]["highlight"]["field"] == "yoy_pct"
 
     # 2. 行级防越权（确定性模式）：受限账号 sup_wang 尝试看徐晨波 -> 强制拦截并给中文提示
     r_esc_det = client.post(
@@ -250,13 +285,28 @@ def test_nl_view_deterministic_llm_repair_scope_guard_and_saved_views_e2e(tmp_pa
     assert b_llm["completion_tokens"] == 300
     assert b_llm["cost_rmb"] == "0.0048"
 
-    # LLM 返回越权负责人同样被后端防越权拦截
-    r_llm_esc = client.post(
+    # R07.1 成本控制回归：VIEWER 调用 /view-patch 自动走免费确定性解析，绝不触发付费 LLM 调用
+    r_viewer_free = client.post(
         "/api/v1/ai/view-patch",
         json={"query": "帮我看徐晨波的店", "current_page": "overview", "version_id": ver_id},
         headers=h_wang,
     )
+    assert r_viewer_free.status_code == 200
+    assert llm_calls == 2  # LLM 调用计数未增长
+    assert r_viewer_free.json()["parse_mode"] == "deterministic"
+    assert r_viewer_free.json()["cost_rmb"] == "0.0000"
+    assert r_viewer_free.json()["scope_blocked"] is True
+    assert r_viewer_free.json()["patch"]["supervisor"] == "王宇"
+
+    # 受限 ANALYST 走 LLM 路径时，若 LLM 返回越权负责人仍被后端防越权强制拦截
+    r_llm_esc = client.post(
+        "/api/v1/ai/view-patch",
+        json={"query": "帮我看徐晨波的店", "current_page": "overview", "version_id": ver_id},
+        headers=h_scoped_analyst,
+    )
     assert r_llm_esc.status_code == 200
+    assert llm_calls == 3
+    assert r_llm_esc.json()["parse_mode"] == "llm"
     assert r_llm_esc.json()["scope_blocked"] is True
     assert r_llm_esc.json()["patch"]["supervisor"] == "王宇"
 
@@ -328,6 +378,28 @@ def test_nl_view_deterministic_llm_repair_scope_guard_and_saved_views_e2e(tmp_pa
     assert client.delete(f"/api/v1/views/{wang_view['id']}", headers=h_xu).status_code == 403
     assert client.put(f"/api/v1/views/{wang_view['id']}", json={"name": "篡改名"}, headers=h_xu).status_code == 403
     assert client.delete(f"/api/v1/views/{shared_view['id']}", headers=h_wang).status_code == 403
+
+    # R07.1 行级范围校验：受限账号（仅王宇）禁止保存或修改指向越权负责人（徐晨波）的常用视角 -> 403
+    r_forbid_scope_create = client.post(
+        "/api/v1/views",
+        json={
+            "name": "越权保存徐晨波视角",
+            "page_key": "overview",
+            "is_shared": False,
+            "view_spec": {"supervisor": "徐晨波", "sort_by": "completion_rate_pct", "sort_asc": True},
+        },
+        headers=h_wang,
+    )
+    assert r_forbid_scope_create.status_code == 403
+    assert "王宇" in r_forbid_scope_create.json()["detail"]
+
+    r_forbid_scope_upd = client.put(
+        f"/api/v1/views/{wang_view['id']}",
+        json={"view_spec": {"supervisor": "徐晨波", "sort_by": "completion_rate_pct", "sort_asc": True}},
+        headers=h_wang,
+    )
+    assert r_forbid_scope_upd.status_code == 403
+    assert "徐晨波" in r_forbid_scope_upd.json()["detail"]
 
     # 本人可更新并删除自己的个人视角；ADMIN 可管理团队共享视角
     r_upd_own = client.put(

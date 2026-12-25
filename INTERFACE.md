@@ -183,9 +183,9 @@
     - `GET /api/v1/ai/brief/current`（全角色，执行 `scope_supervisors` 行级隔离，返回当前版本+规则+筛选缓存简报或即时确定性异常扫描）
     - `POST /api/v1/ai/brief/generate`（`force_deterministic=False` 需 `ADMIN`/`ANALYST`；`force_deterministic=True` 允许全角色零费用规则直出；无 Key 自动优雅降级）
     - `GET /api/v1/ai/brief/history`、`GET /api/v1/ai/brief/{report_id}`、`GET /api/v1/ai/brief/{report_id}/export`（全角色，严格按 `scope_supervisors` 隔离，导出 UTF-8 Markdown 简报）
-  - R07 新增路由：
-    - `POST /api/v1/ai/view-patch`（全角色，受限 `NLViewPatchRequest(extra="forbid")`，优先走 `LLMGateway.chat_structured_with_repair(..., ViewPatchSpec)`，无 Key/异常降级确定性中文解析；严格经白名单与 `scope_supervisors` 行级防越权校准，记录 `NL_VIEW_PATCH` 费用审计）
-    - `GET /api/v1/views`（返回当前用户个人视角 + 全员共享视角）、`POST /api/v1/views`（仅 `ADMIN`/`ANALYST` 可发布 `is_shared=True` 共享视角）、`PUT /api/v1/views/{view_id}`、`DELETE /api/v1/views/{view_id}`（个人仅改删本人视角，`ADMIN` 可管理共享视角，跨用户越权返回 403）
+  - R07 / R07.1 新增路由：
+    - `POST /api/v1/ai/view-patch`（全角色，受限 `NLViewPatchRequest(extra="forbid")`；成本边界对齐 R06：`VIEWER` 自动走零费用确定性中文解析，仅 `ADMIN`/`ANALYST` 调用 `LLMGateway.chat_structured_with_repair(..., ViewPatchSpec)` 并在无 Key/异常时优雅降级；严格经白名单与 `scope_supervisors` 行级防越权校准，记录 `NL_VIEW_PATCH` 费用审计）
+    - `GET /api/v1/views`（返回当前用户个人视角 + 全员共享视角）、`POST /api/v1/views`（仅 `ADMIN`/`ANALYST` 可发布 `is_shared=True` 共享视角；受限运营负责人账号禁止保存越权 `supervisor` 视角，返回 403）、`PUT /api/v1/views/{view_id}`（同步校验 `scope_supervisors`）、`DELETE /api/v1/views/{view_id}`（个人仅改删本人视角，`ADMIN` 可管理共享视角，跨用户越权返回 403）
 - 启动入口：`backend/main.py`（暴露 `app`，支持环境变量引导初始管理员账号，生产模式缺失密码 fail-closed 不设弱默认密码）
 
 ## 13. `core/rules_store.py`（R03）
@@ -248,7 +248,7 @@
   - 核心函数：`verify_brief_facts()`（确定性校验所有引用 `fact_id` 与正文带单位数值，拦截编造幻觉）、`build_deterministic_brief()`（无 Key/规则快速模式/网关异常/复核不通过时优雅降级）、`render_brief_markdown()`
   - `class AiBriefService`：`get_llm_status()`、`get_current_brief_or_scan()`、`generate_brief()`（LLM 已配置时缓存仅命中 `generation_mode="llm"` 不被旧降级缓存阻挡；LLM 首次 `verify_brief_facts` 不通过时定向回灌修正 1 次，复核仍不通过自动降级为确定性规则简报确保零编造数字；复用 `AiReportORM` 与 `AuditLogORM` 费用账本）、`list_history()`、`get_report()`、`export_report_markdown()`（清洗 Windows 非法文件名字符 `: \ / * ? " < > |`）
 
-## 18. `core/nl_view_service.py`（R07）
+## 18. `core/nl_view_service.py`（R07 / R07.1）
 
 - 异常：`ViewPatchError(ValueError)`、`SavedViewNotFoundError(LookupError)`、`SavedViewPermissionError(PermissionError)`
 - 常量：`PAGE_LABELS`、`PAGE_NUMERIC_COLUMNS`、`PAGE_SORT_COLUMNS`、`ALL_VALID_SORT_COLUMNS`、`ALL_VALID_NUMERIC_COLUMNS`
@@ -257,9 +257,9 @@
   - `ViewPatchSpec`（`target_page: overview|online_sales|member_structure|member_assets|None`、`reset_filters`、`line`/`supervisor`/`brand`/`biz_type`/`hide_closed_zero`/`keyword`、`sort_by`/`sort_asc`、`highlight`、`top_n: 1..200`、`explanation`；跨页非法排序/高亮列由模型校验直接拦截）
   - `SavedViewSpec`（持久化常用视角配置结构，复用 `SavedViewORM.view_spec_json`）
 - 公开函数与类：
-  - `parse_nl_view_deterministic(...) -> ViewPatchSpec`（无 Key 或降级时的确定性中文自然语言意图解析器）
+  - `parse_nl_view_deterministic(...) -> ViewPatchSpec`（无 Key 或降级时的确定性中文自然语言意图解析器；R07.1 优先匹配显式 `按/根据<指标>` 排序列，负向语义未显式要求降序时默认升序）
   - `validate_and_clamp_patch(...) -> tuple[ViewPatchSpec, DashboardPageKey, list[str], bool]`（白名单对齐、品牌合并 `L→N`、业态别名对齐及 `scope_supervisors` 行级硬防越权拦截）
-  - `class NLViewService`：`parse_view_patch()`、`list_saved_views()`、`create_saved_view()`、`update_saved_view()`、`delete_saved_view()`（所有时间字段经 `format_cn_iso()` 输出 `+08:00` 北京时间）
+  - `class NLViewService`：`parse_view_patch()`、`list_saved_views()`、`create_saved_view(..., scope_supervisors=())`、`update_saved_view(..., scope_supervisors=())`、`delete_saved_view()`（所有时间字段经 `format_cn_iso()` 输出 `+08:00` 北京时间，保存与更新均校验 `scope_supervisors` 行级边界）
 
 ## 19. `frontend/`（R04 / R05 / R05.1 / R06 / R07 · Vue 3 + TypeScript + Vite + ECharts 5）
 

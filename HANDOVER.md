@@ -1,6 +1,6 @@
 # HANDOVER · RetailInsight-Agent 项目交接与进度基线
 
-> 最后更新：2026-12-25（一期 R01 `e9b2e23`～R06.1 `fde1441` 已封板；二期首卡 R07 已验收封卡，等待代码复核后开启 R08）
+> 最后更新：2026-12-25（一期 R01 `e9b2e23`～R06.1 `fde1441` 已封板；二期 R07 `0602d69` 与加固补丁 R07.1 已验收封卡，等待复核后开启 R08）
 > 全量规划见 `docs/cards/00-全量串行任务卡总览.md`；工程红线见 `AGENTS.md`；接口契约见 `INTERFACE.md`。
 
 ---
@@ -49,7 +49,8 @@
 | **R05.1** | 勾稽分级展示、三态排序复位与全站中文化精修 | 已完成（`51e0437`） | `vue-tsc --noEmit && vite build` 0 错误 0 告警（6.39s）；`pytest tests/ -v` `23 passed, 0 failed, 0 skipped`（156.63s）；完成核心四方销售勾稽分级（`4406` 刷新时差作为参考项独立提示 + 可点击多源核对明细弹窗）、顶栏版本简称与默认标题精简、四页单店表三态排序与「恢复默认排序」一键复位、全站业务中文化精修、上游连接默认 `http://10.0.2.103` 与末尾 `/collect` 自动清理；不改 12 表结构、不升版本号；`BOM=0 CRLF=0 NO_NL=0 CORE_PRINTS=0` |
 | **R06** | LLM 网关、确定性异常扫描与 AI 经营简报/关注清单 | 已完成（`03e4849`） | `vue-tsc --noEmit && vite build` 0 错误 0 告警（6.47s）；`pytest tests/ -v` `27 passed, 0 failed, 0 skipped`（268.56s）；交付全站东八区北京时间修复（`core/time_utils.py` + `frontend/src/utils/format.ts` 兼容历史无时区 UTC 字符串）、R10 单 `docker-compose.yml` + `.env` 规划更新、`core/llm_gateway.py`（双通道 `demo` 硅基流动 / `prod` 内网网关、严格内网隔离、统一脱敏、元/百万 Tokens `Decimal` 计价、结构化自愈与无 Key 优雅降级）、`core/anomaly_detector.py`（纯确定性红黄绿异常扫描与零 PII `FactBundle`）、`core/ai_brief_service.py`（`fact_id` 确定性数值核验、缓存、审计、Markdown 导出）与前端「经营简报」视图；不改 12 表结构、不升版本号；`BOM=0 CRLF=0 NO_NL=0 CORE_PRINTS=0` |
 | **R06.1** | 密钥防泄露、防幻觉自愈降级与缓存导出加固 | 已完成（`fde1441`） | `vue-tsc --noEmit && vite build` 0 错误 0 告警（6.34s）；`pytest tests/ -v` `28 passed, 0 failed, 0 skipped`（230.40s）；`AppSettings` 密钥升级 Pydantic `SecretStr` 屏蔽明文打印、大模型核验未通过定向回灌修正 1 次且复核仍不过自动降级确定性简报、LLM 就绪时仅复用 `llm` 缓存不被旧降级缓存阻挡、导出文件名清洗 Windows 非法字符与前端历史导出统一 `try/catch` 错误提示；不改 12 表结构、不升版本号；`BOM=0 CRLF=0 NO_NL=0 CORE_PRINTS=0` |
-| **R07** | AI 自然语言驱动分析视图（NL → ViewPatchSpec）与常用视角 | 已完成 | `vue-tsc --noEmit && vite build` 0 错误 0 告警（6.80s）；`pytest tests/ -v` `31 passed, 0 failed, 0 skipped`（302.32s）；交付 `core/nl_view_service.py`（受限 `ViewPatchSpec(extra="forbid")`、逐页排序/高亮白名单、LLM 结构化自愈 + 无 Key 确定性中文意图解析、`scope_supervisors` 硬防越权拦截、复用 `SavedViewORM` 的个人/共享常用视角 CRUD 与北京时间序列化）、5 个 R07 REST API 与前端「智能视角」交互条（快捷指令、行高亮与 Top-N、一键撤销、保存/管理常用视角弹层）；不改 12 表结构、不升版本号；`BOM=0 CRLF=0 NO_NL=0 CORE_PRINTS=0` |
+| **R07** | AI 自然语言驱动分析视图（NL → ViewPatchSpec）与常用视角 | 已完成（`0602d69`） | `vue-tsc --noEmit && vite build` 0 错误 0 告警（6.80s）；`pytest tests/ -v` `31 passed, 0 failed, 0 skipped`（302.32s）；交付 `core/nl_view_service.py`（受限 `ViewPatchSpec(extra="forbid")`、逐页排序/高亮白名单、LLM 结构化自愈 + 无 Key 确定性中文意图解析、`scope_supervisors` 硬防越权拦截、复用 `SavedViewORM` 的个人/共享常用视角 CRUD 与北京时间序列化）、5 个 R07 REST API 与前端「智能视角」交互条（快捷指令、行高亮与 Top-N、一键撤销、保存/管理常用视角弹层）；不改 12 表结构、不升版本号；`BOM=0 CRLF=0 NO_NL=0 CORE_PRINTS=0` |
+| **R07.1** | 自然语言负向排序修复、连续视角保留与权限成本加固 | 已完成 | `vue-tsc --noEmit && vite build` 0 错误 0 告警（6.97s）；`pytest tests/ -v` `31 passed, 0 failed, 0 skipped`（341.66s）；修复负向语义含「前 N 家」反排问题并确立显式 `按<指标>` 优先级、连续 NL 指令保留同页高亮与 Top-N 且拦截无变更撤销栈入栈、高亮胶囊区分当前可见命中与总命中、`VIEWER` 调用 `/view-patch` 强制零费用确定性解析、常用视角保存与更新强制校验 `scope_supervisors` 防越权；同步更新 `AGENTS.md` 协作提交纪律；不改 12 表结构、不升版本号；`BOM=0 CRLF=0 NO_NL=0 CORE_PRINTS=0` |
 | **R08** | 自助报表微调（自定义列、安全派生指标与扩展分析） | 待实施 | 依赖 R05 |
 | **R09** | 运营负责人数据权限隔离、定时自动拉数与多月趋势对比 | 待实施 | 依赖 R04, R06 |
 | **R10** | PG16 迁移验真、红队/精度封板与内网离线部署包 | 待实施 | 依赖 R07–R09 |
