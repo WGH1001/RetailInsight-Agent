@@ -1065,6 +1065,7 @@ body[data-theme="obsidian"] .tag.strip {
 @media print {
   .app-header .tools,
   .filters,
+  .nl-bar,
   .tbl-tools {
     display: none !important;
   }
@@ -1072,4 +1073,41 @@ body[data-theme="obsidian"] .tag.strip {
     max-height: none;
     overflow: visible;
   }
+}
+
+tbody tr.row-hl-warn td {
+  background: rgba(212, 91, 54, 0.09);
+}
+
+tbody tr.row-hl-warn td:first-child {
+  background: #fdf2ee;
+  box-shadow: inset 3px 0 0 var(--warn), 2px 0 6px rgba(16, 39, 61, 0.04);
+}
+
+tbody tr.row-hl-good td {
+  background: rgba(0, 134, 120, 0.09);
+}
+
+tbody tr.row-hl-good td:first-child {
+  background: #edf8f5;
+  box-shadow: inset 3px 0 0 var(--good), 2px 0 6px rgba(16, 39, 61, 0.04);
+}
+
+tbody tr.row-hl-accent td {
+  background: var(--tint);
+}
+
+tbody tr.row-hl-accent td:first-child {
+  background: var(--tint);
+  box-shadow: inset 3px 0 0 var(--accent), 2px 0 6px rgba(16, 39, 61, 0.04);
+}
+
+body[data-theme="obsidian"] tbody tr.row-hl-warn td,
+body[data-theme="obsidian"] tbody tr.row-hl-warn td:first-child {
+  background: rgba(255, 155, 123, 0.14);
+}
+
+body[data-theme="obsidian"] tbody tr.row-hl-good td,
+body[data-theme="obsidian"] tbody tr.row-hl-good td:first-child {
+  background: rgba(95, 227, 184, 0.14);
 }

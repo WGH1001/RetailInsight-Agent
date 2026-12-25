@@ -777,3 +777,72 @@ export interface AiBriefCurrentResponse {
   };
   report: AiBriefReport | null;
 }
+
+export type HighlightOp = "lt" | "lte" | "gt" | "gte" | "eq";
+export type HighlightTone = "warn" | "good" | "accent";
+
+export interface ViewHighlightRule {
+  field: string;
+  op: HighlightOp;
+  value: number;
+  label: string;
+  tone: HighlightTone;
+}
+
+export interface ViewPatchSpec {
+  target_page: DashboardPageKey | null;
+  reset_filters: boolean;
+  line: string | null;
+  supervisor: string | null;
+  brand: string | null;
+  biz_type: string | null;
+  hide_closed_zero: boolean | null;
+  keyword: string | null;
+  sort_by: string | null;
+  sort_asc: boolean | null;
+  highlight: ViewHighlightRule | null;
+  top_n: number | null;
+  explanation: string;
+}
+
+export interface NLViewPatchResponse {
+  effective_page: DashboardPageKey;
+  patch: ViewPatchSpec;
+  explanation: string;
+  warnings: string[];
+  scope_blocked: boolean;
+  parse_mode: "llm" | "deterministic" | "deterministic_fallback" | string;
+  fallback_reason: string;
+  model_name: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  cost_rmb: string;
+}
+
+export interface SavedViewSpec {
+  line: string;
+  supervisor: string;
+  brand: string;
+  biz_type: string;
+  hide_closed_zero: boolean;
+  keyword: string;
+  sort_by: string;
+  sort_asc: boolean;
+  highlight: ViewHighlightRule | null;
+  top_n: number | null;
+  description: string;
+}
+
+export interface SavedViewRecord {
+  id: number;
+  name: string;
+  page_key: DashboardPageKey;
+  page_label: string;
+  owner_username: string;
+  is_shared: boolean;
+  is_owner: boolean;
+  can_edit: boolean;
+  can_delete: boolean;
+  view_spec: SavedViewSpec;
+  created_at: string;
+}

@@ -2,8 +2,9 @@
 import { computed } from "vue";
 import type { EChartsCoreOption } from "echarts";
 import type { ThemePreset } from "../themes";
-import type { FilterState, OverviewResponse, RankingItem, RuleAlertThresholds } from "../types";
+import type { FilterState, OverviewResponse, RankingItem, RuleAlertThresholds, ViewHighlightRule } from "../types";
 import { clampPct, fmtNum, fmtPct, fmtSignedPct, fmtSignedWan, fmtWan, rateBarColor, yoyClass } from "../utils/format";
+import { applyTopN, rowHighlightClass } from "../utils/highlight";
 import EChartBox from "../components/EChartBox.vue";
 
 const props = defineProps<{
@@ -11,8 +12,12 @@ const props = defineProps<{
   filterState: FilterState;
   theme: ThemePreset;
   thresholds?: RuleAlertThresholds | null;
+  highlightRule?: ViewHighlightRule | null;
+  topN?: number | null;
   exporting: boolean;
 }>();
+
+const visibleRows = computed(() => applyTopN(props.data.store_rows, props.topN));
 
 const goodPct = computed(() => Number(props.thresholds?.completion_good_pct ?? 100));
 const warnPct = computed(() => Number(props.thresholds?.completion_warn_pct ?? 90));
@@ -335,7 +340,12 @@ function printPage(): void {
     <!-- 13 列单店明细 -->
     <div class="box tbl-box">
       <div class="card-h">
-        <h2>单店明细（13 列）<span class="pill">{{ props.data.store_rows.length }} 家</span></h2>
+        <h2>
+          单店明细（13 列）
+          <span class="pill">
+            {{ props.topN && props.topN < props.data.store_rows.length ? `前 ${visibleRows.length} / ${props.data.store_rows.length} 家` : `${props.data.store_rows.length} 家` }}
+          </span>
+        </h2>
         <div class="tbl-tools">
           <input
             class="search"
@@ -387,8 +397,9 @@ function printPage(): void {
           </thead>
           <tbody>
             <tr
-              v-for="r in props.data.store_rows"
+              v-for="r in visibleRows"
               :key="r.store_name"
+              :class="rowHighlightClass(r, props.highlightRule)"
               style="cursor: pointer"
               @click="emit('open-store', r.store_name)"
             >

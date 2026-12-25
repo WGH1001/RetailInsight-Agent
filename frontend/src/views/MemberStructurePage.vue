@@ -2,16 +2,21 @@
 import { computed } from "vue";
 import type { EChartsCoreOption } from "echarts";
 import type { ThemePreset } from "../themes";
-import type { FilterState, MemberStructureResponse } from "../types";
+import type { FilterState, MemberStructureResponse, ViewHighlightRule } from "../types";
 import { fmtNum, fmtPct, fmtSignedPct, fmtWan, yoyClass } from "../utils/format";
+import { applyTopN, rowHighlightClass } from "../utils/highlight";
 import EChartBox from "../components/EChartBox.vue";
 
 const props = defineProps<{
   data: MemberStructureResponse;
   filterState: FilterState;
   theme: ThemePreset;
+  highlightRule?: ViewHighlightRule | null;
+  topN?: number | null;
   exporting: boolean;
 }>();
+
+const visibleRows = computed(() => applyTopN(props.data.store_rows, props.topN));
 
 const emit = defineEmits<{
   (e: "update-filter", patch: Partial<FilterState>): void;
@@ -219,7 +224,12 @@ function sortArrow(col: string): string {
     <!-- 19 列二级分组表头单店明细 -->
     <div class="box tbl-box">
       <div class="card-h">
-        <h2>单店明细（19 列二级分组）<span class="pill">{{ props.data.store_rows.length }} 家</span></h2>
+        <h2>
+          单店明细（19 列二级分组）
+          <span class="pill">
+            {{ props.topN && props.topN < props.data.store_rows.length ? `前 ${visibleRows.length} / ${props.data.store_rows.length} 家` : `${props.data.store_rows.length} 家` }}
+          </span>
+        </h2>
         <div class="tbl-tools">
           <input
             class="search"
@@ -282,8 +292,9 @@ function sortArrow(col: string): string {
           </thead>
           <tbody>
             <tr
-              v-for="r in props.data.store_rows"
+              v-for="r in visibleRows"
               :key="r.store_name"
+              :class="rowHighlightClass(r, props.highlightRule)"
               style="cursor: pointer"
               @click="emit('open-store', r.store_name)"
             >

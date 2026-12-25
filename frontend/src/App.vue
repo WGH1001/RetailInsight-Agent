@@ -11,14 +11,20 @@ import type {
   OnlineSalesResponse,
   OverviewResponse,
   PageKey,
+  SavedViewRecord,
+  SavedViewSpec,
   SnapshotVersion,
   TokenResponse,
-  UserProfile
+  UserProfile,
+  ViewHighlightRule
 } from "./types";
+import { countHighlightedRows } from "./utils/highlight";
 import AppHeader from "./components/AppHeader.vue";
 import CaliberModal from "./components/CaliberModal.vue";
 import GlobalFilterBar from "./components/GlobalFilterBar.vue";
 import LoginView from "./components/LoginView.vue";
+import NlViewBar from "./components/NlViewBar.vue";
+import SavedViewsModal from "./components/SavedViewsModal.vue";
 import StoreDetailDrawer from "./components/StoreDetailDrawer.vue";
 import DataCenterView from "./views/DataCenterView.vue";
 import AiBriefView from "./views/AiBriefView.vue";
@@ -59,6 +65,62 @@ const pageError = ref("");
 const exporting = ref(false);
 const aiBriefMatchedCount = ref<number | null>(null);
 
+// R07: 自然语言视角 + 行高亮 + TopN + 撤销栈 + 常用视角
+interface ViewUndoEntry {
+  page: DashboardPageKey;
+  filters: FilterState;
+  highlight: ViewHighlightRule | null;
+  topN: number | null;
+  explanation: string;
+}
+
+const nlBusy = ref(false);
+const nlExplanation = ref("");
+const nlWarnings = ref<string[]>([]);
+const nlError = ref("");
+const activeHighlight = ref<ViewHighlightRule | null>(null);
+const activeTopN = ref<number | null>(null);
+const undoStack = ref<ViewUndoEntry[]>([]);
+const savedViews = ref<SavedViewRecord[]>([]);
+const savedViewsModalOpen = ref(false);
+const savedViewsModalMode = ref<"list" | "save">("list");
+
+const isDashboardPage = computed<boolean>(
+  () =>
+    activePage.value === "overview" ||
+    activePage.value === "online_sales" ||
+    activePage.value === "member_structure" ||
+    activePage.value === "member_assets"
+);
+
+const currentDashPage = computed<DashboardPageKey>(() =>
+  isDashboardPage.value ? (activePage.value as DashboardPageKey) : "overview"
+);
+
+const currentStoreRows = computed<object[]>(() => {
+  if (activePage.value === "overview" && overviewData.value) return overviewData.value.store_rows;
+  if (activePage.value === "online_sales" && onlineData.value) return onlineData.value.store_rows;
+  if (activePage.value === "member_structure" && memberStructData.value) return memberStructData.value.store_rows;
+  if (activePage.value === "member_assets" && memberAssetsData.value) return memberAssetsData.value.store_rows;
+  return [];
+});
+
+const highlightHitCount = computed(() => countHighlightedRows(currentStoreRows.value, activeHighlight.value));
+
+const currentSavedViewSpec = computed<SavedViewSpec>(() => ({
+  line: filterState.line,
+  supervisor: filterState.supervisor,
+  brand: filterState.brand,
+  biz_type: filterState.biz_type,
+  hide_closed_zero: filterState.hide_closed_zero,
+  keyword: filterState.keyword,
+  sort_by: filterState.sort_by,
+  sort_asc: filterState.sort_asc,
+  highlight: activeHighlight.value,
+  top_n: activeTopN.value,
+  description: nlExplanation.value.slice(0, 240)
+}));
+
 const filterState = reactive<FilterState>({
   version_id: "",
   line: "",
@@ -98,6 +160,23 @@ function handleLogout(): void {
   memberStructData.value = null;
   memberAssetsData.value = null;
   activeStoreDrawer.value = null;
+  savedViews.value = [];
+  undoStack.value = [];
+  activeHighlight.value = null;
+  activeTopN.value = null;
+  nlExplanation.value = "";
+  nlWarnings.value = [];
+  nlError.value = "";
+}
+
+async function loadSavedViews(): Promise<void> {
+  if (!user.value) return;
+  try {
+    const res = await api.listSavedViews();
+    savedViews.value = res.views;
+  } catch {
+    // ignore background refresh error
+  }
 }
 
 setUnauthorizedHandler(() => {
@@ -149,6 +228,7 @@ async function refreshAll(): Promise<void> {
   pageError.value = "";
   try {
     await loadSnapshotsAndFilters();
+    void loadSavedViews();
     if (snapshots.value.length === 0 && activePage.value !== "data_center") {
       activePage.value = "data_center";
       return;
@@ -175,6 +255,13 @@ async function onLoggedIn(res: TokenResponse): Promise<void> {
 }
 
 function selectPage(page: PageKey): void {
+  if (page !== activePage.value) {
+    activeHighlight.value = null;
+    activeTopN.value = null;
+    nlExplanation.value = "";
+    nlWarnings.value = [];
+    nlError.value = "";
+  }
   activePage.value = page;
   filterState.sort_by = "";
   filterState.sort_asc = false;
@@ -232,7 +319,114 @@ function resetFilters(): void {
   filterState.keyword = "";
   filterState.sort_by = "";
   filterState.sort_asc = false;
+  filterState.hide_closed_zero = true;
+  activeHighlight.value = null;
+  activeTopN.value = null;
+  nlExplanation.value = "";
+  nlWarnings.value = [];
+  nlError.value = "";
   void loadCurrentDashboardPage();
+}
+
+function pushUndoSnapshot(): void {
+  if (!isDashboardPage.value) return;
+  undoStack.value.push({
+    page: activePage.value as DashboardPageKey,
+    filters: { ...filterState },
+    highlight: activeHighlight.value ? { ...activeHighlight.value } : null,
+    topN: activeTopN.value,
+    explanation: nlExplanation.value
+  });
+  if (undoStack.value.length > 10) {
+    undoStack.value.shift();
+  }
+}
+
+async function handleNlQuery(query: string): Promise<void> {
+  if (!isDashboardPage.value) return;
+  nlBusy.value = true;
+  nlError.value = "";
+  nlWarnings.value = [];
+  try {
+    const res = await api.parseNlViewPatch({
+      query,
+      current_page: currentDashPage.value,
+      version_id: filterState.version_id || null
+    });
+    pushUndoSnapshot();
+    const p = res.patch;
+    const prevPage = activePage.value;
+    activePage.value = res.effective_page;
+    if (p.reset_filters || res.effective_page !== prevPage) {
+      filterState.line = "";
+      filterState.supervisor = "";
+      filterState.brand = "";
+      filterState.biz_type = "";
+      filterState.keyword = "";
+      filterState.sort_by = "";
+      filterState.sort_asc = false;
+      activeHighlight.value = null;
+      activeTopN.value = null;
+    }
+    if (p.line !== null) filterState.line = p.line;
+    if (p.supervisor !== null) filterState.supervisor = p.supervisor;
+    if (p.brand !== null) filterState.brand = p.brand;
+    if (p.biz_type !== null) filterState.biz_type = p.biz_type;
+    if (p.hide_closed_zero !== null) filterState.hide_closed_zero = p.hide_closed_zero;
+    if (p.keyword !== null) filterState.keyword = p.keyword;
+    if (p.sort_by !== null) {
+      filterState.sort_by = p.sort_by;
+      filterState.sort_asc = Boolean(p.sort_asc);
+    }
+    activeHighlight.value = p.highlight;
+    activeTopN.value = p.top_n;
+    nlExplanation.value = res.explanation || "已更新分析视角。";
+    nlWarnings.value = res.warnings || [];
+    await loadCurrentDashboardPage();
+  } catch (err) {
+    nlError.value = err instanceof ApiError ? err.message : "解析自然语言视角失败，请稍后重试";
+  } finally {
+    nlBusy.value = false;
+  }
+}
+
+function handleUndoView(): void {
+  const prev = undoStack.value.pop();
+  if (!prev) return;
+  activePage.value = prev.page;
+  Object.assign(filterState, prev.filters);
+  activeHighlight.value = prev.highlight;
+  activeTopN.value = prev.topN;
+  nlExplanation.value = prev.explanation;
+  nlWarnings.value = [];
+  nlError.value = "";
+  void loadCurrentDashboardPage();
+}
+
+function handleApplySavedView(view: SavedViewRecord): void {
+  pushUndoSnapshot();
+  const s = view.view_spec;
+  activePage.value = view.page_key;
+  filterState.line = s.line || "";
+  filterState.supervisor = s.supervisor || "";
+  filterState.brand = s.brand || "";
+  filterState.biz_type = s.biz_type || "";
+  filterState.hide_closed_zero = s.hide_closed_zero ?? true;
+  filterState.keyword = s.keyword || "";
+  filterState.sort_by = s.sort_by || "";
+  filterState.sort_asc = Boolean(s.sort_asc);
+  activeHighlight.value = s.highlight || null;
+  activeTopN.value = s.top_n || null;
+  nlExplanation.value = `已切换至常用视角「${view.name}」`;
+  nlWarnings.value = [];
+  nlError.value = "";
+  void loadCurrentDashboardPage();
+}
+
+function openSavedViewsModal(mode: "list" | "save"): void {
+  savedViewsModalMode.value = mode;
+  savedViewsModalOpen.value = true;
+  void loadSavedViews();
 }
 
 async function handleExportXlsx(): Promise<void> {
@@ -325,6 +519,27 @@ onMounted(async () => {
           @reset="resetFilters"
         />
 
+        <NlViewBar
+          v-if="isDashboardPage && snapshots.length > 0"
+          :current-page="currentDashPage"
+          :busy="nlBusy"
+          :can-undo="undoStack.length > 0"
+          :saved-view-count="savedViews.length"
+          :active-explanation="nlExplanation"
+          :active-warnings="nlWarnings"
+          :active-error="nlError"
+          :active-highlight="activeHighlight"
+          :highlight-hit-count="highlightHitCount"
+          :active-top-n="activeTopN"
+          @submit-query="handleNlQuery"
+          @undo="handleUndoView"
+          @open-save="openSavedViewsModal('save')"
+          @open-saved-views="openSavedViewsModal('list')"
+          @clear-highlight="activeHighlight = null"
+          @clear-top-n="activeTopN = null"
+          @clear-banner="nlExplanation = ''"
+        />
+
         <div v-if="pageError" class="banner err">{{ pageError }}</div>
 
         <div v-if="snapshots.length === 0" class="box empty-state">
@@ -352,6 +567,8 @@ onMounted(async () => {
           :filter-state="filterState"
           :theme="themePreset"
           :thresholds="filterOptions?.rule.thresholds"
+          :highlight-rule="activeHighlight"
+          :top-n="activeTopN"
           :exporting="exporting"
           @toggle-dim="toggleDim"
           @update-filter="updateFilter"
@@ -368,6 +585,8 @@ onMounted(async () => {
           :filter-state="filterState"
           :theme="themePreset"
           :thresholds="filterOptions?.rule.thresholds"
+          :highlight-rule="activeHighlight"
+          :top-n="activeTopN"
           :exporting="exporting"
           @update-filter="updateFilter"
           @toggle-sort="toggleSort"
@@ -382,6 +601,8 @@ onMounted(async () => {
           :data="memberStructData"
           :filter-state="filterState"
           :theme="themePreset"
+          :highlight-rule="activeHighlight"
+          :top-n="activeTopN"
           :exporting="exporting"
           @update-filter="updateFilter"
           @toggle-sort="toggleSort"
@@ -396,6 +617,8 @@ onMounted(async () => {
           :data="memberAssetsData"
           :filter-state="filterState"
           :theme="themePreset"
+          :highlight-rule="activeHighlight"
+          :top-n="activeTopN"
           :exporting="exporting"
           @update-filter="updateFilter"
           @toggle-sort="toggleSort"
@@ -415,5 +638,17 @@ onMounted(async () => {
     />
 
     <CaliberModal :visible="caliberOpen" :options="filterOptions" @close="caliberOpen = false" />
+
+    <SavedViewsModal
+      :visible="savedViewsModalOpen"
+      :mode="savedViewsModalMode"
+      :user="user"
+      :current-page="currentDashPage"
+      :current-spec="currentSavedViewSpec"
+      :views="savedViews"
+      @close="savedViewsModalOpen = false"
+      @apply-view="handleApplySavedView"
+      @refresh-views="loadSavedViews"
+    />
   </template>
 </template>

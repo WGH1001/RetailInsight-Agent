@@ -183,6 +183,9 @@
     - `GET /api/v1/ai/brief/current`（全角色，执行 `scope_supervisors` 行级隔离，返回当前版本+规则+筛选缓存简报或即时确定性异常扫描）
     - `POST /api/v1/ai/brief/generate`（`force_deterministic=False` 需 `ADMIN`/`ANALYST`；`force_deterministic=True` 允许全角色零费用规则直出；无 Key 自动优雅降级）
     - `GET /api/v1/ai/brief/history`、`GET /api/v1/ai/brief/{report_id}`、`GET /api/v1/ai/brief/{report_id}/export`（全角色，严格按 `scope_supervisors` 隔离，导出 UTF-8 Markdown 简报）
+  - R07 新增路由：
+    - `POST /api/v1/ai/view-patch`（全角色，受限 `NLViewPatchRequest(extra="forbid")`，优先走 `LLMGateway.chat_structured_with_repair(..., ViewPatchSpec)`，无 Key/异常降级确定性中文解析；严格经白名单与 `scope_supervisors` 行级防越权校准，记录 `NL_VIEW_PATCH` 费用审计）
+    - `GET /api/v1/views`（返回当前用户个人视角 + 全员共享视角）、`POST /api/v1/views`（仅 `ADMIN`/`ANALYST` 可发布 `is_shared=True` 共享视角）、`PUT /api/v1/views/{view_id}`、`DELETE /api/v1/views/{view_id}`（个人仅改删本人视角，`ADMIN` 可管理共享视角，跨用户越权返回 403）
 - 启动入口：`backend/main.py`（暴露 `app`，支持环境变量引导初始管理员账号，生产模式缺失密码 fail-closed 不设弱默认密码）
 
 ## 13. `core/rules_store.py`（R03）
@@ -245,11 +248,25 @@
   - 核心函数：`verify_brief_facts()`（确定性校验所有引用 `fact_id` 与正文带单位数值，拦截编造幻觉）、`build_deterministic_brief()`（无 Key/规则快速模式/网关异常/复核不通过时优雅降级）、`render_brief_markdown()`
   - `class AiBriefService`：`get_llm_status()`、`get_current_brief_or_scan()`、`generate_brief()`（LLM 已配置时缓存仅命中 `generation_mode="llm"` 不被旧降级缓存阻挡；LLM 首次 `verify_brief_facts` 不通过时定向回灌修正 1 次，复核仍不通过自动降级为确定性规则简报确保零编造数字；复用 `AiReportORM` 与 `AuditLogORM` 费用账本）、`list_history()`、`get_report()`、`export_report_markdown()`（清洗 Windows 非法文件名字符 `: \ / * ? " < > |`）
 
-## 18. `frontend/`（R04 / R05 / R05.1 / R06 · Vue 3 + TypeScript + Vite + ECharts 5）
+## 18. `core/nl_view_service.py`（R07）
+
+- 异常：`ViewPatchError(ValueError)`、`SavedViewNotFoundError(LookupError)`、`SavedViewPermissionError(PermissionError)`
+- 常量：`PAGE_LABELS`、`PAGE_NUMERIC_COLUMNS`、`PAGE_SORT_COLUMNS`、`ALL_VALID_SORT_COLUMNS`、`ALL_VALID_NUMERIC_COLUMNS`
+- Pydantic v2 模型（全量 `extra="forbid"`）：
+  - `ViewHighlightRule`（`field` 强校验为合法数值列、`op: lt|lte|gt|gte|eq`、`value`、`label`、`tone: warn|good|accent`）
+  - `ViewPatchSpec`（`target_page: overview|online_sales|member_structure|member_assets|None`、`reset_filters`、`line`/`supervisor`/`brand`/`biz_type`/`hide_closed_zero`/`keyword`、`sort_by`/`sort_asc`、`highlight`、`top_n: 1..200`、`explanation`；跨页非法排序/高亮列由模型校验直接拦截）
+  - `SavedViewSpec`（持久化常用视角配置结构，复用 `SavedViewORM.view_spec_json`）
+- 公开函数与类：
+  - `parse_nl_view_deterministic(...) -> ViewPatchSpec`（无 Key 或降级时的确定性中文自然语言意图解析器）
+  - `validate_and_clamp_patch(...) -> tuple[ViewPatchSpec, DashboardPageKey, list[str], bool]`（白名单对齐、品牌合并 `L→N`、业态别名对齐及 `scope_supervisors` 行级硬防越权拦截）
+  - `class NLViewService`：`parse_view_patch()`、`list_saved_views()`、`create_saved_view()`、`update_saved_view()`、`delete_saved_view()`（所有时间字段经 `format_cn_iso()` 输出 `+08:00` 北京时间）
+
+## 19. `frontend/`（R04 / R05 / R05.1 / R06 / R07 · Vue 3 + TypeScript + Vite + ECharts 5）
 
 - 主题系统（`frontend/src/themes.ts`）：6 组浅色主调预设（`teal`、`azure`、`sand`、`lilac`、`rose`、`obsidian`），CSS 变量与 ECharts 色板同步联动，支持 `localStorage` 与 `/api/v1/auth/preferences` 持久化。
-- 统一时间格式化（`frontend/src/utils/format.ts`）：`fmtDateTimeCn()` / `fmtShortTimeCn()` 兼容历史库无时区后缀的 UTC 字符串自动补 `Z` 转东八区北京时间展示。
-- 四页固定看板与单店抽屉：`OverviewPage.vue`、`OnlineSalesPage.vue`、`MemberStructurePage.vue`、`MemberAssetsPage.vue`、`StoreDetailDrawer.vue`、`CaliberModal.vue`（四页单店表支持三态排序循环与「恢复默认排序」一键复位、顶栏版本下拉精简化、全站业务中文化）。
+- 统一时间格式化与行高亮工具（`frontend/src/utils/format.ts`、`frontend/src/utils/highlight.ts`）：`fmtDateTimeCn()` / `fmtShortTimeCn()` 兼容历史库无时区后缀的 UTC 字符串自动补 `Z` 转东八区北京时间展示；`matchesHighlightRule()` / `rowHighlightClass()` / `applyTopN()` 支持确定性单店行高亮与前 N 条聚焦。
+- 四页固定看板与单店抽屉：`OverviewPage.vue`、`OnlineSalesPage.vue`、`MemberStructurePage.vue`、`MemberAssetsPage.vue`、`StoreDetailDrawer.vue`、`CaliberModal.vue`（四页单店表支持三态排序循环与「恢复默认排序」一键复位、高亮行视觉标注与 Top-N 展示、顶栏版本下拉精简化、全站业务中文化）。
+- 自然语言分析视角与常用视角管理（R07）：`NlViewBar.vue`（自然语言指令输入、快捷示例、视角解释与高亮命中胶囊、一键撤销恢复至应用前状态、中文错误/防越权提示）、`SavedViewsModal.vue`（个人/团队共享视角保存、应用、共享切换与安全删除）。
 - 经营简报与重点关注清单（R06）：`AiBriefView.vue`（联动顶栏全局筛选与版本切换，支持实时确定性异常扫描、红/黄/绿与板块筛选、异常门店一键直达单店详情、一键生成/规则快速生成/复制发群/导出 Markdown、确定性 `fact_id` 事实核验底表与历史简报切换）。
 - 数据管理与版本快照中心：`DataCenterView.vue`、`UpstreamConnModal.vue`（默认地址 `http://10.0.2.103` 并自动剔除末尾 `/collect`，支持行者采集「只读密钥（推荐）」与「账号登录」双模式配置、连通探测、一键跨机拉数、手工 ZIP/单表上传、分级核对状态与可点击「多源销售与汇总核对明细弹窗」、24 表清单与原件下载、版本激活/重算/删除）。
 - 自助规则工作台（R05）：`RuleWorkbenchView.vue`（5 项口径开关、EC 13 类邀约白名单、门店归属覆写表、品牌合并/条线/渠道字典、红黄绿阈值联动、实时试算对比预览与历史规则一键回滚）；开发默认端口锁定 Vite `5175`、代理后端 `8015`。

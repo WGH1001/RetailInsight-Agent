@@ -7,6 +7,7 @@ import type {
   LlmGatewayStatus,
   MemberAssetsResponse,
   MemberStructureResponse,
+  NLViewPatchResponse,
   OnlineSalesResponse,
   OverviewResponse,
   ReportCatalogItem,
@@ -14,6 +15,8 @@ import type {
   RuleProfileConfig,
   RuleProfileRecord,
   RuleStoresResponse,
+  SavedViewRecord,
+  SavedViewSpec,
   SnapshotVersion,
   StoreDetailResponse,
   TokenResponse,
@@ -341,5 +344,51 @@ export const api = {
     requestJson<{ report: AiBriefReport }>(`/api/v1/ai/brief/${reportId}`),
 
   exportAiBriefMarkdown: (reportId: number) =>
-    downloadBinary(`/api/v1/ai/brief/${reportId}/export`, `经营简报_R${reportId}.md`)
+    downloadBinary(`/api/v1/ai/brief/${reportId}/export`, `经营简报_R${reportId}.md`),
+
+  parseNlViewPatch: (payload: {
+    query: string;
+    current_page: DashboardPageKey;
+    version_id?: string | null;
+    force_deterministic?: boolean;
+  }) =>
+    requestJson<NLViewPatchResponse>("/api/v1/ai/view-patch", {
+      method: "POST",
+      body: JSON.stringify({
+        query: payload.query,
+        current_page: payload.current_page,
+        version_id: payload.version_id || null,
+        force_deterministic: Boolean(payload.force_deterministic)
+      })
+    }),
+
+  listSavedViews: (pageKey?: DashboardPageKey) =>
+    requestJson<{ views: SavedViewRecord[] }>(
+      `/api/v1/views${pageKey ? `?page_key=${encodeURIComponent(pageKey)}` : ""}`
+    ),
+
+  createSavedView: (payload: {
+    name: string;
+    page_key: DashboardPageKey;
+    is_shared: boolean;
+    view_spec: SavedViewSpec;
+  }) =>
+    requestJson<{ view: SavedViewRecord }>("/api/v1/views", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    }),
+
+  updateSavedView: (
+    viewId: number,
+    payload: { name?: string; is_shared?: boolean; view_spec?: SavedViewSpec }
+  ) =>
+    requestJson<{ view: SavedViewRecord }>(`/api/v1/views/${viewId}`, {
+      method: "PUT",
+      body: JSON.stringify(payload)
+    }),
+
+  deleteSavedView: (viewId: number) =>
+    requestJson<{ deleted: boolean; view_id: number }>(`/api/v1/views/${viewId}`, {
+      method: "DELETE"
+    })
 };

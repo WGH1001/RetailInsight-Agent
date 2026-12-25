@@ -6,6 +6,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from core.nl_view_service import DashboardPageKey, SavedViewSpec
 from core.rules_store import RuleProfileConfig
 
 
@@ -111,3 +112,29 @@ class AiBriefGenerateRequest(BaseModel):
     hide_closed_zero: bool = True
     force_refresh: bool = False
     force_deterministic: bool = False
+
+
+class NLViewPatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(min_length=1, max_length=300)
+    current_page: DashboardPageKey = "overview"
+    version_id: str | None = Field(default=None, max_length=64)
+    force_deterministic: bool = False
+
+
+class SavedViewCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=96)
+    page_key: DashboardPageKey
+    is_shared: bool = False
+    view_spec: SavedViewSpec
+
+
+class SavedViewUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=96)
+    is_shared: bool | None = None
+    view_spec: SavedViewSpec | None = None

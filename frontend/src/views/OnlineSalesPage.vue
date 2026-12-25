@@ -2,8 +2,9 @@
 import { computed } from "vue";
 import type { EChartsCoreOption } from "echarts";
 import type { ThemePreset } from "../themes";
-import type { FilterState, OnlineSalesResponse, RuleAlertThresholds } from "../types";
+import type { FilterState, OnlineSalesResponse, RuleAlertThresholds, ViewHighlightRule } from "../types";
 import { clampPct, fmtNum, fmtPct, fmtSignedPct, fmtWan, rateBarColor, yoyClass } from "../utils/format";
+import { applyTopN, rowHighlightClass } from "../utils/highlight";
 import EChartBox from "../components/EChartBox.vue";
 
 const props = defineProps<{
@@ -11,8 +12,12 @@ const props = defineProps<{
   filterState: FilterState;
   theme: ThemePreset;
   thresholds?: RuleAlertThresholds | null;
+  highlightRule?: ViewHighlightRule | null;
+  topN?: number | null;
   exporting: boolean;
 }>();
+
+const visibleRows = computed(() => applyTopN(props.data.store_rows, props.topN));
 
 function taskBarColor(taskKey: string, ratePct: number | null): string {
   const warn = taskKey === "invite" ? Number(props.thresholds?.invite_warn_pct ?? 70) : Number(props.thresholds?.task_exec_warn_pct ?? 80);
@@ -225,7 +230,12 @@ function sortArrow(col: string): string {
     <!-- 13 列单店明细 -->
     <div class="box tbl-box">
       <div class="card-h">
-        <h2>单店明细（13 列 · 双商城拆分）<span class="pill">{{ props.data.store_rows.length }} 家</span></h2>
+        <h2>
+          单店明细（13 列 · 双商城拆分）
+          <span class="pill">
+            {{ props.topN && props.topN < props.data.store_rows.length ? `前 ${visibleRows.length} / ${props.data.store_rows.length} 家` : `${props.data.store_rows.length} 家` }}
+          </span>
+        </h2>
         <div class="tbl-tools">
           <input
             class="search"
@@ -276,8 +286,9 @@ function sortArrow(col: string): string {
           </thead>
           <tbody>
             <tr
-              v-for="r in props.data.store_rows"
+              v-for="r in visibleRows"
               :key="r.store_name"
+              :class="rowHighlightClass(r, props.highlightRule)"
               style="cursor: pointer"
               @click="emit('open-store', r.store_name)"
             >

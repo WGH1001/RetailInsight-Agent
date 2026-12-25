@@ -31,9 +31,12 @@ from backend.auth import (
 from backend.schemas import (
     AiBriefGenerateRequest,
     LoginRequest,
+    NLViewPatchRequest,
     RecomputeSnapshotResponse,
     RulePreviewRequest,
     RuleProfileUpdateRequest,
+    SavedViewCreateRequest,
+    SavedViewUpdateRequest,
     SyncSnapshotResponse,
     TokenResponse,
     UpstreamConnectionProbeRequest,
@@ -51,6 +54,13 @@ from core.excel_reader import ExcelSecurityError
 from core.export_excel import ExportPageKind, build_dashboard_export_xlsx
 from core.llm_gateway import LLMGateway
 from core.metrics_engine import DashboardFilter, MetricsEngine, MetricsNotFoundError
+from core.nl_view_service import (
+    DashboardPageKey,
+    NLViewService,
+    SavedViewNotFoundError,
+    SavedViewPermissionError,
+    ViewPatchError,
+)
 from core.report_catalog import EXPECTED_REPORT_COUNT, REPORT_CATALOG
 from core.rules_store import RuleNotFoundError, RuleStore
 from core.settings import AppSettings
@@ -111,6 +121,12 @@ def create_backend_app(
         rule_store=rule_store,
         llm_gateway=gateway,
     )
+    nl_view_service = NLViewService(
+        engine=db_engine,
+        metrics_engine=metrics_engine,
+        rule_store=rule_store,
+        llm_gateway=gateway,
+    )
 
     app = FastAPI(title="RetailInsight-Agent", version=APP_VERSION)
     cors_raw = os.environ.get(
@@ -137,6 +153,7 @@ def create_backend_app(
     app.state.metrics_engine = metrics_engine
     app.state.llm_gateway = gateway
     app.state.ai_brief_service = ai_brief_service
+    app.state.nl_view_service = nl_view_service
 
     # ------------------------------------------------------------------
     # 健康检查
@@ -892,6 +909,106 @@ def create_backend_app(
             media_type="text/markdown; charset=utf-8",
             headers={"Content-Disposition": _attachment_disposition(filename)},
         )
+
+    # ------------------------------------------------------------------
+    # R07 · AI 自然语言驱动分析视图（NL → ViewPatchSpec）与常用视角持久化
+    # ------------------------------------------------------------------
+    @app.post("/api/v1/ai/view-patch")
+    def parse_nl_view_patch(
+        payload: NLViewPatchRequest,
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        try:
+            return nl_view_service.parse_view_patch(
+                query=payload.query,
+                current_page=payload.current_page,
+                version_id=payload.version_id,
+                force_deterministic=payload.force_deterministic,
+                scope_supervisors=user.scope_supervisors,
+                actor_username=user.username,
+                actor_role=user.role,
+            )
+        except MetricsNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+        except ViewPatchError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    @app.get("/api/v1/views")
+    def list_saved_views(
+        page_key: DashboardPageKey | None = Query(default=None),
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        return {
+            "views": nl_view_service.list_saved_views(
+                actor_username=user.username,
+                actor_role=user.role,
+                page_key=page_key,
+            )
+        }
+
+    @app.post("/api/v1/views", status_code=status.HTTP_201_CREATED)
+    def create_saved_view(
+        payload: SavedViewCreateRequest,
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        try:
+            view = nl_view_service.create_saved_view(
+                name=payload.name,
+                page_key=payload.page_key,
+                view_spec=payload.view_spec,
+                is_shared=payload.is_shared,
+                actor_username=user.username,
+                actor_role=user.role,
+            )
+            return {"view": view}
+        except SavedViewPermissionError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from None
+        except ViewPatchError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    @app.put("/api/v1/views/{view_id}")
+    def update_saved_view(
+        view_id: int,
+        payload: SavedViewUpdateRequest,
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        try:
+            view = nl_view_service.update_saved_view(
+                view_id,
+                name=payload.name,
+                view_spec=payload.view_spec,
+                is_shared=payload.is_shared,
+                actor_username=user.username,
+                actor_role=user.role,
+            )
+            return {"view": view}
+        except SavedViewNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+        except SavedViewPermissionError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from None
+        except ViewPatchError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    @app.delete("/api/v1/views/{view_id}")
+    def delete_saved_view(
+        view_id: int,
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        try:
+            return nl_view_service.delete_saved_view(
+                view_id,
+                actor_username=user.username,
+                actor_role=user.role,
+            )
+        except SavedViewNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+        except SavedViewPermissionError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from None
 
     # ------------------------------------------------------------------
     # R04 · 静态前端构建产物 SPA 托管（存在 frontend/dist 时自动生效）
