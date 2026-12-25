@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""R06 · LLM 统一网关（双通道 demo 硅基流动 / prod 内网网关、出网脱敏、内网隔离、Decimal 百万 Token 计价与结构化自愈）。"""
+"""R06/R08.1 · LLM 统一网关（团队统一 models.yaml、运行时加密覆写、chat_options 透传、脱敏、内网隔离与结构化自愈）。"""
 from __future__ import annotations
 
-from dataclasses import dataclass
-from decimal import Decimal, ROUND_HALF_UP
+import base64
+from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import ipaddress
 import json
 import logging
@@ -11,14 +12,20 @@ import os
 from pathlib import Path
 import re
 import time
-from typing import Any, Mapping, Sequence, TypeVar
+from typing import Any, Literal, Mapping, Sequence, TypeVar
 from urllib.parse import urlparse
 
 import httpx
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from sqlalchemy import select, update
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
 import yaml
 
+from core.crypto import decrypt_secret, encrypt_secret, mask_secret_preview, resolve_master_key_bytes
+from core.db_models import AuditLogORM, RuleProfileORM
 from core.settings import AppSettings
+from core.time_utils import format_cn_iso
 
 _LOGGER = logging.getLogger(__name__)
 TModel = TypeVar("TModel", bound=BaseModel)
@@ -28,6 +35,10 @@ _COST_QUANT = Decimal("0.0001")
 _PRICE_UNIT_1M = Decimal("1000000")
 _RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)\s*```", re.IGNORECASE)
+
+RUNTIME_CONFIG_RULE_TYPE = "llm_runtime_config"
+RUNTIME_CONFIG_RULE_NAME = "大模型运行时配置"
+_RUNTIME_CONFIG_AAD = "retailinsight:llm_runtime_config:v1"
 
 # 统一脱敏规则：严禁手机号、身份证号、API 密钥或密码明文出网或写入日志
 _PHONE_RE = re.compile(r"(?<!\d)(1[3-9]\d{9})(?!\d)")
@@ -56,6 +67,65 @@ class StructuredRepairError(LLMGatewayError):
     """结构化输出经有界自愈重试后仍无法通过 Pydantic Schema 校验。"""
 
 
+class LLMRuntimeConfigError(ValueError):
+    """运行时模型配置参数非法。"""
+
+
+class LLMRuntimeConfigUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    env: Literal["prod", "demo"] = "prod"
+    base_url: str = Field(min_length=8, max_length=256)
+    model_name: str = Field(min_length=1, max_length=128)
+    api_key: str | None = Field(default=None, max_length=512)
+    clear_api_key: bool = False
+    timeout_sec: float = Field(default=60.0, ge=5.0, le=300.0)
+    price_in_per_1m: Decimal = Field(default=Decimal("2.0"), ge=Decimal("0"), le=Decimal("10000"))
+    price_out_per_1m: Decimal = Field(default=Decimal("8.0"), ge=Decimal("0"), le=Decimal("10000"))
+    reasoning_effort: Literal["", "low", "medium", "high"] = "low"
+
+    @field_validator("base_url")
+    @classmethod
+    def _clean_base_url(cls, v: str) -> str:
+        clean = (v or "").strip().rstrip("/")
+        parsed = urlparse(clean)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError("接口地址必须为合法的 http:// 或 https:// 地址。")
+        return clean
+
+    @field_validator("model_name")
+    @classmethod
+    def _clean_model_name(cls, v: str) -> str:
+        clean = (v or "").strip()
+        if not clean:
+            raise ValueError("模型名称不能为空。")
+        return clean
+
+
+class LLMProbeDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    env: Literal["prod", "demo"] | None = None
+    base_url: str | None = Field(default=None, max_length=256)
+    model_name: str | None = Field(default=None, max_length=128)
+    api_key: str | None = Field(default=None, max_length=512)
+    timeout_sec: float | None = Field(default=None, ge=5.0, le=300.0)
+    reasoning_effort: Literal["", "low", "medium", "high"] | None = None
+
+    @field_validator("base_url")
+    @classmethod
+    def _clean_opt_url(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        clean = v.strip().rstrip("/")
+        if not clean:
+            return None
+        parsed = urlparse(clean)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError("接口地址必须为合法的 http:// 或 https:// 地址。")
+        return clean
+
+
 @dataclass(frozen=True)
 class ModelRouteConfig:
     env: str
@@ -68,6 +138,11 @@ class ModelRouteConfig:
     temperature: float
     price_in_per_1m: Decimal
     price_out_per_1m: Decimal
+    chat_options: dict[str, Any] = field(default_factory=dict)
+    source: str = "yaml_env"
+    api_key_source: str = "none"
+    updated_by: str = ""
+    updated_at: str = ""
 
 
 @dataclass(frozen=True)
@@ -171,6 +246,201 @@ def _load_models_yaml(config_path: str) -> dict[str, Any]:
         return {}
 
 
+def _safe_decimal(val: Any, default: str) -> Decimal:
+    try:
+        if val is None or val == "":
+            return Decimal(default)
+        return Decimal(str(val))
+    except InvalidOperation:
+        return Decimal(default)
+
+
+def _lookup_pricing(pricing_node: Mapping[str, Any] | None, model_name: str, default_in: str, default_out: str) -> tuple[Decimal, Decimal]:
+    if not isinstance(pricing_node, Mapping):
+        return Decimal(default_in), Decimal(default_out)
+    entry: Any = pricing_node.get(model_name)
+    if not isinstance(entry, Mapping):
+        lowered = (model_name or "").strip().lower()
+        for k, v in pricing_node.items():
+            if isinstance(v, Mapping) and str(k).strip().lower() == lowered:
+                entry = v
+                break
+    if isinstance(entry, Mapping):
+        p_in = entry.get("prompt_per_1m") if entry.get("prompt_per_1m") is not None else entry.get("price_in_per_1m")
+        p_out = entry.get("completion_per_1m") if entry.get("completion_per_1m") is not None else entry.get("price_out_per_1m")
+        return _safe_decimal(p_in, default_in), _safe_decimal(p_out, default_out)
+    return Decimal(default_in), Decimal(default_out)
+
+
+def _resolve_channel_label(env_key: str, provider: str, base_url: str, api_key_env: str) -> str:
+    low_url = (base_url or "").lower()
+    if env_key == "prod" or provider == "private":
+        return "企业内网大模型网关"
+    if "bigmodel.cn" in low_url or api_key_env == "ZHIPU_API_KEY":
+        return "智谱云端开发通道"
+    if "siliconflow" in low_url or api_key_env == "SILICONFLOW_API_KEY":
+        return "硅基流动通道"
+    return "云端大模型通道"
+
+
+class LLMRuntimeConfigStore:
+    """复用 RuleProfileORM(rule_type='llm_runtime_config') 存储加密后的运行时模型配置，零表结构变更。"""
+
+    def __init__(
+        self,
+        *,
+        engine: Engine,
+        settings: AppSettings,
+        master_key: str | None = None,
+    ) -> None:
+        self.engine = engine
+        self.settings = settings
+        self._explicit_master_key = master_key
+
+    def _master_key_bytes(self) -> bytes:
+        return resolve_master_key_bytes(
+            self.settings.vault_master_key_env,
+            explicit_key=self._explicit_master_key,
+        )
+
+    def _decrypt_key(self, raw_cfg: Mapping[str, Any]) -> str:
+        enc_b64 = str(raw_cfg.get("api_key_enc_b64") or "").strip()
+        nonce_b64 = str(raw_cfg.get("api_key_nonce_b64") or "").strip()
+        if not enc_b64 or not nonce_b64:
+            return ""
+        try:
+            ct = base64.b64decode(enc_b64.encode("ascii"))
+            nonce = base64.b64decode(nonce_b64.encode("ascii"))
+            return decrypt_secret(ct, nonce, key_bytes=self._master_key_bytes(), aad=_RUNTIME_CONFIG_AAD)
+        except Exception:
+            return ""
+
+    def get_active_override(self) -> dict[str, Any] | None:
+        with Session(self.engine) as session:
+            row = session.execute(
+                select(RuleProfileORM)
+                .where(RuleProfileORM.rule_type == RUNTIME_CONFIG_RULE_TYPE, RuleProfileORM.is_active.is_(True))
+                .order_by(RuleProfileORM.id.desc())
+            ).scalars().first()
+            if row is None:
+                return None
+            raw = json.loads(row.config_json or "{}")
+            if not isinstance(raw, dict):
+                return None
+            api_key_plain = self._decrypt_key(raw)
+            return {
+                "id": row.id,
+                "env": str(raw.get("env") or "prod"),
+                "base_url": str(raw.get("base_url") or "").rstrip("/"),
+                "model_name": str(raw.get("model_name") or ""),
+                "timeout_sec": float(raw.get("timeout_sec") or 60.0),
+                "price_in_per_1m": _safe_decimal(raw.get("price_in_per_1m"), "2.0"),
+                "price_out_per_1m": _safe_decimal(raw.get("price_out_per_1m"), "8.0"),
+                "reasoning_effort": str(raw.get("reasoning_effort") if raw.get("reasoning_effort") is not None else "low"),
+                "api_key": api_key_plain,
+                "has_db_api_key": bool(api_key_plain),
+                "updated_by": row.updated_by,
+                "updated_at": format_cn_iso(row.updated_at),
+            }
+
+    def save_override(
+        self,
+        payload: LLMRuntimeConfigUpdate,
+        *,
+        actor_username: str,
+        actor_role: str,
+    ) -> None:
+        with Session(self.engine) as session:
+            prev = session.execute(
+                select(RuleProfileORM)
+                .where(RuleProfileORM.rule_type == RUNTIME_CONFIG_RULE_TYPE, RuleProfileORM.is_active.is_(True))
+                .order_by(RuleProfileORM.id.desc())
+            ).scalars().first()
+            prev_raw = json.loads(prev.config_json or "{}") if prev is not None else {}
+
+            enc_b64 = ""
+            nonce_b64 = ""
+            clean_new_key = (payload.api_key or "").strip()
+            if clean_new_key:
+                ct, nonce = encrypt_secret(
+                    clean_new_key,
+                    key_bytes=self._master_key_bytes(),
+                    aad=_RUNTIME_CONFIG_AAD,
+                )
+                enc_b64 = base64.b64encode(ct).decode("ascii")
+                nonce_b64 = base64.b64encode(nonce).decode("ascii")
+            elif not payload.clear_api_key:
+                enc_b64 = str(prev_raw.get("api_key_enc_b64") or "")
+                nonce_b64 = str(prev_raw.get("api_key_nonce_b64") or "")
+
+            stored = {
+                "env": payload.env,
+                "base_url": payload.base_url,
+                "model_name": payload.model_name,
+                "timeout_sec": float(payload.timeout_sec),
+                "price_in_per_1m": str(payload.price_in_per_1m),
+                "price_out_per_1m": str(payload.price_out_per_1m),
+                "reasoning_effort": payload.reasoning_effort,
+                "api_key_enc_b64": enc_b64,
+                "api_key_nonce_b64": nonce_b64,
+            }
+
+            session.execute(
+                update(RuleProfileORM)
+                .where(RuleProfileORM.rule_type == RUNTIME_CONFIG_RULE_TYPE, RuleProfileORM.is_active.is_(True))
+                .values(is_active=False)
+            )
+            session.add(
+                RuleProfileORM(
+                    rule_type=RUNTIME_CONFIG_RULE_TYPE,
+                    name=RUNTIME_CONFIG_RULE_NAME,
+                    config_json=json.dumps(stored, ensure_ascii=False, sort_keys=True),
+                    is_active=True,
+                    updated_by=actor_username,
+                )
+            )
+            session.add(
+                AuditLogORM(
+                    actor_username=actor_username,
+                    actor_role=actor_role,
+                    action="LLM_MODEL_CONFIG_UPDATED",
+                    target_type="llm_model_config",
+                    target_id=payload.env,
+                    detail_json=json.dumps(
+                        {
+                            "env": payload.env,
+                            "base_url_host": urlparse(payload.base_url).hostname or "",
+                            "model_name": payload.model_name,
+                            "timeout_sec": float(payload.timeout_sec),
+                            "reasoning_effort": payload.reasoning_effort,
+                            "has_db_api_key": bool(enc_b64),
+                        },
+                        ensure_ascii=False,
+                    ),
+                )
+            )
+            session.commit()
+
+    def reset_override(self, *, actor_username: str, actor_role: str) -> None:
+        with Session(self.engine) as session:
+            session.execute(
+                update(RuleProfileORM)
+                .where(RuleProfileORM.rule_type == RUNTIME_CONFIG_RULE_TYPE, RuleProfileORM.is_active.is_(True))
+                .values(is_active=False)
+            )
+            session.add(
+                AuditLogORM(
+                    actor_username=actor_username,
+                    actor_role=actor_role,
+                    action="LLM_MODEL_CONFIG_RESET",
+                    target_type="llm_model_config",
+                    target_id="default",
+                    detail_json=json.dumps({"reset_to": "models.yaml+.env"}, ensure_ascii=False),
+                )
+            )
+            session.commit()
+
+
 class LLMGateway:
     """RetailInsight-Agent 统一大模型调用网关（收敛全站全部模型出网调用）。"""
 
@@ -180,89 +450,142 @@ class LLMGateway:
         settings: AppSettings | None = None,
         transport: httpx.BaseTransport | None = None,
         env_overrides: Mapping[str, str] | None = None,
+        runtime_config_store: LLMRuntimeConfigStore | None = None,
     ) -> None:
         self.settings = settings or AppSettings.from_env(env_overrides)
         self._transport = transport
         self._env_overrides = dict(env_overrides) if env_overrides is not None else None
+        self._runtime_store = runtime_config_store
         self._yaml_cfg = _load_models_yaml(self.settings.llm_config_path)
 
-    def _resolve_route(self, *, env_name: str | None = None, model_alias: str | None = None) -> tuple[ModelRouteConfig, str]:
-        env_key = (env_name or self.settings.model_env or "demo").strip().lower()
-        if env_key not in ("demo", "prod"):
-            env_key = "demo"
+    def _unwrap_secret(self, val: Any) -> str:
+        if val is None:
+            return ""
+        getter = getattr(val, "get_secret_value", None)
+        if callable(getter):
+            return str(getter()).strip()
+        return str(val).strip()
 
-        envs = self._yaml_cfg.get("environments") if isinstance(self._yaml_cfg, dict) else {}
-        env_cfg = envs.get(env_key) if isinstance(envs, dict) else None
-        if not isinstance(env_cfg, dict):
-            env_cfg = {}
-        models_map = env_cfg.get("models") if isinstance(env_cfg.get("models"), dict) else {}
-        chosen_alias = model_alias or str(env_cfg.get("default_model") or "")
-        m_cfg = models_map.get(chosen_alias) if chosen_alias in models_map else None
-        if not isinstance(m_cfg, dict):
-            if env_key == "prod":
-                m_cfg = {
-                    "model_name": "DeepSeek-V4.1-Flash-1214",
-                    "base_url": "http://10.0.2.81:3000/v1",
-                    "api_key_env": "PRIVATE_API_KEY",
-                    "timeout_sec": 75,
-                    "temperature": 0.15,
-                    "price_in_per_1m": "2.0000",
-                    "price_out_per_1m": "8.0000",
-                }
-                chosen_alias = "deepseek_v41_flash_inner"
+    def _resolve_env_api_key(self, env_key: str, api_key_env: str) -> str:
+        cfg_llm_key = self._unwrap_secret(self.settings.llm_api_key)
+        cfg_priv_key = self._unwrap_secret(self.settings.private_api_key)
+        cfg_zhipu_key = self._unwrap_secret(self.settings.zhipu_api_key)
+        cfg_sf_key = self._unwrap_secret(self.settings.siliconflow_api_key)
+        if cfg_llm_key:
+            return cfg_llm_key
+        if env_key == "prod" and cfg_priv_key:
+            return cfg_priv_key
+        if env_key == "demo":
+            if api_key_env == "ZHIPU_API_KEY":
+                if cfg_zhipu_key:
+                    return cfg_zhipu_key
+                if cfg_sf_key:
+                    return cfg_sf_key
             else:
-                m_cfg = {
-                    "model_name": "deepseek-ai/DeepSeek-V4.1-Flash",
-                    "base_url": "https://api.siliconflow.cn/v1",
-                    "api_key_env": "SILICONFLOW_API_KEY",
-                    "timeout_sec": 75,
-                    "temperature": 0.15,
-                    "price_in_per_1m": "2.0000",
-                    "price_out_per_1m": "8.0000",
-                }
-                chosen_alias = "sf_deepseek_v41_flash"
+                if cfg_sf_key:
+                    return cfg_sf_key
+                if cfg_zhipu_key:
+                    return cfg_zhipu_key
+        if self._env_overrides is not None:
+            return (self._env_overrides.get(api_key_env) or "").strip()
+        return (os.environ.get(api_key_env) or "").strip()
 
-        # 环境变量与 AppSettings 覆盖（优先精确字段，再通用字段）
-        base_url = str(m_cfg.get("base_url") or "")
+    def _resolve_yaml_route(self, *, env_name: str | None = None, model_alias: str | None = None) -> tuple[ModelRouteConfig, str]:
+        yaml_default_env = str(self._yaml_cfg.get("default_env") or "prod").strip().lower()
+        if yaml_default_env.startswith("${") or yaml_default_env not in ("demo", "prod"):
+            yaml_default_env = "prod"
+        env_key = (env_name or self.settings.model_env or yaml_default_env).strip().lower()
+        if env_key not in ("demo", "prod"):
+            env_key = yaml_default_env
+
+        # 优先解析 R08.1 团队统一扁平 envs 结构；同时向后兼容旧版 environments 结构
+        new_envs = self._yaml_cfg.get("envs") if isinstance(self._yaml_cfg, dict) else None
+        old_envs = self._yaml_cfg.get("environments") if isinstance(self._yaml_cfg, dict) else None
+
+        provider = "private" if env_key == "prod" else "cloud"
+        chat_options: dict[str, Any] = {"reasoning_effort": "low"}
+        temperature = 0.15
+
+        if isinstance(new_envs, dict) and isinstance(new_envs.get(env_key), dict):
+            env_cfg = new_envs[env_key]
+            provider = str(env_cfg.get("provider") or provider).strip()
+            base_url = str(env_cfg.get("base_url") or "")
+            api_key_env = str(env_cfg.get("api_key_env") or ("PRIVATE_API_KEY" if env_key == "prod" else "ZHIPU_API_KEY"))
+            timeout_sec = float(env_cfg.get("timeout") or env_cfg.get("timeout_sec") or 60.0)
+            models_map = env_cfg.get("models") if isinstance(env_cfg.get("models"), dict) else {}
+            chosen_alias = (model_alias or "flagship").strip()
+            if chosen_alias in models_map:
+                model_name = str(models_map[chosen_alias])
+            elif model_alias:
+                model_name = str(model_alias)
+            else:
+                model_name = str(models_map.get("flagship") or models_map.get("flash") or "")
+            raw_opts = env_cfg.get("chat_options")
+            chat_options = dict(raw_opts) if isinstance(raw_opts, dict) else {}
+            if env_cfg.get("temperature") is not None:
+                temperature = float(env_cfg["temperature"])
+            default_in = "2.0" if env_key == "prod" else "0.8"
+            default_out = "8.0" if env_key == "prod" else "2.8"
+            price_in, price_out = _lookup_pricing(env_cfg.get("pricing"), model_name, default_in, default_out)
+        elif isinstance(old_envs, dict) and isinstance(old_envs.get(env_key), dict):
+            env_cfg = old_envs[env_key]
+            models_map = env_cfg.get("models") if isinstance(env_cfg.get("models"), dict) else {}
+            chosen_alias = model_alias or str(env_cfg.get("default_model") or "")
+            m_cfg = models_map.get(chosen_alias) if chosen_alias in models_map else {}
+            if not isinstance(m_cfg, dict):
+                m_cfg = {}
+            base_url = str(m_cfg.get("base_url") or "")
+            model_name = str(m_cfg.get("model_name") or "")
+            api_key_env = str(m_cfg.get("api_key_env") or ("PRIVATE_API_KEY" if env_key == "prod" else "ZHIPU_API_KEY"))
+            timeout_sec = float(m_cfg.get("timeout_sec") or 60.0)
+            temperature = float(m_cfg.get("temperature") or 0.15)
+            price_in = _safe_decimal(m_cfg.get("price_in_per_1m"), "2.0")
+            price_out = _safe_decimal(m_cfg.get("price_out_per_1m"), "8.0")
+            raw_opts = m_cfg.get("chat_options")
+            chat_options = dict(raw_opts) if isinstance(raw_opts, dict) else {"reasoning_effort": "low"}
+        else:
+            if env_key == "prod":
+                base_url = "http://10.0.2.81:3000/v1"
+                model_name = "DeepSeek-V4.1-Flash-1214"
+                api_key_env = "PRIVATE_API_KEY"
+                chosen_alias = "flagship"
+                price_in, price_out = Decimal("2.0"), Decimal("8.0")
+            else:
+                base_url = "https://open.bigmodel.cn/api/paas/v4"
+                model_name = "glm-5.3-flash"
+                api_key_env = "ZHIPU_API_KEY"
+                chosen_alias = "flagship"
+                price_in, price_out = Decimal("0.8"), Decimal("2.8")
+            timeout_sec = 60.0
+
+        # 环境变量 / AppSettings 覆盖
         if env_key == "prod" and self.settings.private_base_url:
             base_url = self.settings.private_base_url
-        elif env_key == "demo" and self.settings.siliconflow_base_url:
-            base_url = self.settings.siliconflow_base_url
+        elif env_key == "demo":
+            if self.settings.zhipu_base_url:
+                base_url = self.settings.zhipu_base_url
+            elif self.settings.siliconflow_base_url:
+                base_url = self.settings.siliconflow_base_url
         if self.settings.llm_base_url:
             base_url = self.settings.llm_base_url
         base_url = base_url.rstrip("/")
 
-        model_name = self.settings.llm_model or str(m_cfg.get("model_name") or "")
-        api_key_env = str(m_cfg.get("api_key_env") or ("PRIVATE_API_KEY" if env_key == "prod" else "SILICONFLOW_API_KEY"))
+        if self.settings.llm_model:
+            model_name = self.settings.llm_model
+            if isinstance(new_envs, dict) and isinstance(new_envs.get(env_key), dict):
+                price_in, price_out = _lookup_pricing(
+                    new_envs[env_key].get("pricing"),
+                    model_name,
+                    str(price_in),
+                    str(price_out),
+                )
 
-        def _unwrap_secret(val: Any) -> str:
-            if val is None:
-                return ""
-            getter = getattr(val, "get_secret_value", None)
-            if callable(getter):
-                return str(getter()).strip()
-            return str(val).strip()
-
-        api_key = ""
-        cfg_llm_key = _unwrap_secret(self.settings.llm_api_key)
-        cfg_priv_key = _unwrap_secret(self.settings.private_api_key)
-        cfg_sf_key = _unwrap_secret(self.settings.siliconflow_api_key)
-        if cfg_llm_key:
-            api_key = cfg_llm_key
-        elif env_key == "prod" and cfg_priv_key:
-            api_key = cfg_priv_key
-        elif env_key == "demo" and cfg_sf_key:
-            api_key = cfg_sf_key
-        elif self._env_overrides is not None:
-            api_key = (self._env_overrides.get(api_key_env) or "").strip()
-        else:
-            api_key = (os.environ.get(api_key_env) or "").strip()
-
-        timeout_sec = float(m_cfg.get("timeout_sec") or self.settings.llm_timeout_sec or 60.0)
         if self.settings.llm_timeout_sec and self.settings.llm_timeout_sec != 60.0:
             timeout_sec = float(self.settings.llm_timeout_sec)
 
-        channel_label = "企业内网大模型网关" if env_key == "prod" else "硅基流动通道"
+        api_key = self._resolve_env_api_key(env_key, api_key_env)
+        channel_label = _resolve_channel_label(env_key, provider, base_url, api_key_env)
+
         route = ModelRouteConfig(
             env=env_key,
             channel_label=channel_label,
@@ -271,11 +594,154 @@ class LLMGateway:
             base_url=base_url,
             api_key_env=api_key_env,
             timeout_sec=timeout_sec,
-            temperature=float(m_cfg.get("temperature") or 0.15),
-            price_in_per_1m=Decimal(str(m_cfg.get("price_in_per_1m") or "2.0000")),
-            price_out_per_1m=Decimal(str(m_cfg.get("price_out_per_1m") or "8.0000")),
+            temperature=temperature,
+            price_in_per_1m=price_in,
+            price_out_per_1m=price_out,
+            chat_options=chat_options,
+            source="yaml_env",
+            api_key_source="env" if api_key else "none",
         )
         return route, api_key
+
+    def _resolve_route(
+        self,
+        *,
+        env_name: str | None = None,
+        model_alias: str | None = None,
+        probe_draft: LLMProbeDraft | None = None,
+    ) -> tuple[ModelRouteConfig, str]:
+        override = self._runtime_store.get_active_override() if self._runtime_store is not None else None
+
+        if override is not None and env_name is None:
+            ov_env = override["env"] if override["env"] in ("prod", "demo") else "prod"
+            base_route, env_api_key = self._resolve_yaml_route(env_name=ov_env, model_alias=model_alias)
+            base_url = override["base_url"] or base_route.base_url
+            model_name = override["model_name"] or base_route.model_name
+            eff_key = override["api_key"] or env_api_key
+            key_src = "db_encrypted" if override["has_db_api_key"] else ("env" if env_api_key else "none")
+            opts = dict(base_route.chat_options)
+            re_effort = override["reasoning_effort"]
+            if re_effort:
+                opts["reasoning_effort"] = re_effort
+            else:
+                opts.pop("reasoning_effort", None)
+            channel_label = _resolve_channel_label(
+                ov_env,
+                "private" if ov_env == "prod" else "cloud",
+                base_url,
+                base_route.api_key_env,
+            )
+            route = ModelRouteConfig(
+                env=ov_env,
+                channel_label=channel_label,
+                model_alias=base_route.model_alias,
+                model_name=model_name,
+                base_url=base_url.rstrip("/"),
+                api_key_env=base_route.api_key_env,
+                timeout_sec=float(override["timeout_sec"] or base_route.timeout_sec),
+                temperature=base_route.temperature,
+                price_in_per_1m=override["price_in_per_1m"],
+                price_out_per_1m=override["price_out_per_1m"],
+                chat_options=opts,
+                source="runtime_override",
+                api_key_source=key_src,
+                updated_by=override["updated_by"],
+                updated_at=override["updated_at"],
+            )
+            api_key = eff_key
+        else:
+            route, api_key = self._resolve_yaml_route(env_name=env_name, model_alias=model_alias)
+
+        if probe_draft is not None:
+            draft_env = probe_draft.env or route.env
+            if probe_draft.env and probe_draft.env != route.env and not probe_draft.base_url:
+                draft_base_route, draft_env_key = self._resolve_yaml_route(env_name=draft_env)
+            else:
+                draft_base_route, draft_env_key = route, self._resolve_env_api_key(
+                    draft_env,
+                    "PRIVATE_API_KEY" if draft_env == "prod" else "ZHIPU_API_KEY",
+                )
+            d_url = (probe_draft.base_url or draft_base_route.base_url).rstrip("/")
+            d_model = (probe_draft.model_name or draft_base_route.model_name).strip()
+            d_timeout = float(probe_draft.timeout_sec if probe_draft.timeout_sec is not None else route.timeout_sec)
+            d_opts = dict(route.chat_options)
+            if probe_draft.reasoning_effort is not None:
+                if probe_draft.reasoning_effort:
+                    d_opts["reasoning_effort"] = probe_draft.reasoning_effort
+                else:
+                    d_opts.pop("reasoning_effort", None)
+            draft_key = (probe_draft.api_key or "").strip()
+            if draft_key:
+                api_key = draft_key
+            elif probe_draft.env and probe_draft.env != route.env:
+                api_key = draft_env_key
+            route = ModelRouteConfig(
+                env=draft_env,
+                channel_label=_resolve_channel_label(
+                    draft_env,
+                    "private" if draft_env == "prod" else "cloud",
+                    d_url,
+                    draft_base_route.api_key_env,
+                ),
+                model_alias=route.model_alias,
+                model_name=d_model,
+                base_url=d_url,
+                api_key_env=draft_base_route.api_key_env,
+                timeout_sec=d_timeout,
+                temperature=route.temperature,
+                price_in_per_1m=route.price_in_per_1m,
+                price_out_per_1m=route.price_out_per_1m,
+                chat_options=d_opts,
+                source=route.source,
+                api_key_source=route.api_key_source,
+                updated_by=route.updated_by,
+                updated_at=route.updated_at,
+            )
+
+        return route, api_key
+
+    def get_presets(self) -> list[dict[str, Any]]:
+        """从 config/models.yaml 提炼前端一键切换预设模板列表。"""
+        presets: list[dict[str, Any]] = []
+        new_envs = self._yaml_cfg.get("envs") if isinstance(self._yaml_cfg, dict) else None
+        if isinstance(new_envs, dict):
+            for env_key in ("prod", "demo"):
+                ecfg = new_envs.get(env_key)
+                if not isinstance(ecfg, dict):
+                    continue
+                base_url = str(ecfg.get("base_url") or "").rstrip("/")
+                timeout_sec = float(ecfg.get("timeout") or 60.0)
+                opts = ecfg.get("chat_options") if isinstance(ecfg.get("chat_options"), dict) else {}
+                re_effort = str(opts.get("reasoning_effort") or "low")
+                pricing = ecfg.get("pricing") if isinstance(ecfg.get("pricing"), dict) else {}
+                models_node = ecfg.get("models") if isinstance(ecfg.get("models"), dict) else {}
+                flagship = str(models_node.get("flagship") or models_node.get("flash") or "").strip()
+
+                model_candidates: list[str] = []
+                if flagship:
+                    model_candidates.append(flagship)
+                for k, v in pricing.items():
+                    if isinstance(v, Mapping) and str(k) not in model_candidates:
+                        model_candidates.append(str(k))
+
+                prefix = "企业内网" if env_key == "prod" else "智谱云端"
+                for mname in model_candidates:
+                    p_in, p_out = _lookup_pricing(pricing, mname, "2.0" if env_key == "prod" else "0.8", "8.0" if env_key == "prod" else "2.8")
+                    presets.append(
+                        {
+                            "id": f"{env_key}:{mname}",
+                            "label": f"{prefix} · {mname}",
+                            "env": env_key,
+                            "base_url": base_url,
+                            "model_name": mname,
+                            "timeout_sec": timeout_sec,
+                            "price_in_per_1m": str(p_in),
+                            "price_out_per_1m": str(p_out),
+                            "reasoning_effort": re_effort,
+                            "is_default": env_key == "prod" and mname == flagship,
+                        }
+                    )
+        return presets
 
     def is_configured(self, *, env_name: str | None = None) -> bool:
         route, api_key = self._resolve_route(env_name=env_name)
@@ -313,21 +779,94 @@ class LLMGateway:
             "pricing_unit": "元/百万Tokens",
             "price_in_per_1m": str(route.price_in_per_1m),
             "price_out_per_1m": str(route.price_out_per_1m),
+            "reasoning_effort": str(route.chat_options.get("reasoning_effort") or ""),
+            "config_source": route.source,
             "mode_hint": mode_hint,
         }
 
-    def chat(
+    def get_model_config_view(self, *, role: str) -> dict[str, Any]:
+        route, api_key = self._resolve_route()
+        status_info = self.get_status()
+        return {
+            "source": route.source,
+            "env": route.env,
+            "channel_label": route.channel_label,
+            "base_url": route.base_url,
+            "model_name": route.model_name,
+            "api_key_env": route.api_key_env,
+            "timeout_sec": route.timeout_sec,
+            "price_in_per_1m": str(route.price_in_per_1m),
+            "price_out_per_1m": str(route.price_out_per_1m),
+            "reasoning_effort": str(route.chat_options.get("reasoning_effort") or ""),
+            "has_api_key": bool(api_key),
+            "api_key_source": route.api_key_source,
+            "api_key_masked": mask_secret_preview(api_key),
+            "configured": status_info["configured"],
+            "strict_inner_model_only": self.settings.strict_inner_model_only,
+            "inner_host_allowed": status_info["inner_host_allowed"],
+            "mode_hint": status_info["mode_hint"],
+            "updated_by": route.updated_by,
+            "updated_at": route.updated_at,
+            "can_manage": role == "ADMIN",
+            "can_probe": role in ("ADMIN", "ANALYST"),
+            "presets": self.get_presets(),
+        }
+
+    def update_runtime_config(
+        self,
+        payload: LLMRuntimeConfigUpdate,
+        *,
+        actor_username: str,
+        actor_role: str,
+    ) -> dict[str, Any]:
+        if self._runtime_store is None:
+            raise LLMRuntimeConfigError("当前运行实例未挂载持久化模型配置存储。")
+        self._runtime_store.save_override(payload, actor_username=actor_username, actor_role=actor_role)
+        return self.get_model_config_view(role=actor_role)
+
+    def reset_runtime_config(self, *, actor_username: str, actor_role: str) -> dict[str, Any]:
+        if self._runtime_store is None:
+            raise LLMRuntimeConfigError("当前运行实例未挂载持久化模型配置存储。")
+        self._runtime_store.reset_override(actor_username=actor_username, actor_role=actor_role)
+        return self.get_model_config_view(role=actor_role)
+
+    def probe_connection(self, draft: LLMProbeDraft | None = None) -> dict[str, Any]:
+        """发送轻量探测请求验证当前配置或草稿配置连通性与延迟，严格遵守内网隔离。"""
+        route, api_key = self._resolve_route(probe_draft=draft)
+        resp = self._chat_with_route(
+            [{"role": "user", "content": "请仅回复 OK"}],
+            route=route,
+            api_key=api_key,
+            temperature=0.0,
+            max_tokens=16,
+            response_format=None,
+            max_http_retries=0,
+        )
+        preview = sanitize_text(resp.content, extra_secrets=(api_key,))[:80]
+        return {
+            "ok": True,
+            "env": resp.env,
+            "channel_label": route.channel_label,
+            "model_name": resp.model_name,
+            "base_url_host": (urlparse(route.base_url).hostname or "").strip(),
+            "latency_ms": resp.latency_ms,
+            "reply_preview": preview or "OK",
+            "prompt_tokens": resp.prompt_tokens,
+            "completion_tokens": resp.completion_tokens,
+            "cost_rmb": str(resp.cost_rmb),
+        }
+
+    def _chat_with_route(
         self,
         messages: Sequence[Mapping[str, Any]],
         *,
-        env_name: str | None = None,
-        model_alias: str | None = None,
+        route: ModelRouteConfig,
+        api_key: str,
         temperature: float | None = None,
         max_tokens: int = 1800,
         response_format: dict[str, Any] | None = None,
         max_http_retries: int = 2,
     ) -> LLMResponse:
-        route, api_key = self._resolve_route(env_name=env_name, model_alias=model_alias)
         if self.settings.strict_inner_model_only and not is_inner_or_whitelisted_host(
             route.base_url, self.settings.inner_llm_host_whitelist
         ):
@@ -347,6 +886,10 @@ class LLMGateway:
             "max_tokens": int(max_tokens),
             "stream": False,
         }
+        # 透传 models.yaml / 运行时配置的 chat_options（如 reasoning_effort: low）
+        for opt_k, opt_v in (route.chat_options or {}).items():
+            if opt_v is not None and opt_v != "" and opt_k not in payload:
+                payload[opt_k] = opt_v
         if response_format is not None:
             payload["response_format"] = response_format
 
@@ -409,6 +952,28 @@ class LLMGateway:
 
         raise LLMGatewayError(f"LLM request failed: {sanitize_text(str(last_err), extra_secrets=(api_key,))}")
 
+    def chat(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        *,
+        env_name: str | None = None,
+        model_alias: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int = 1800,
+        response_format: dict[str, Any] | None = None,
+        max_http_retries: int = 2,
+    ) -> LLMResponse:
+        route, api_key = self._resolve_route(env_name=env_name, model_alias=model_alias)
+        return self._chat_with_route(
+            messages,
+            route=route,
+            api_key=api_key,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            response_format=response_format,
+            max_http_retries=max_http_retries,
+        )
+
     def chat_structured_with_repair(
         self,
         messages: Sequence[Mapping[str, Any]],
@@ -429,7 +994,6 @@ class LLMGateway:
         total_completion = 0
         total_cost = Decimal("0.0000")
         total_latency = 0
-        last_resp: LLMResponse | None = None
         last_err_msg = ""
 
         for attempt in range(max_retries + 1):
@@ -441,7 +1005,6 @@ class LLMGateway:
                 max_tokens=max_tokens,
                 response_format={"type": "json_object"},
             )
-            last_resp = resp
             total_prompt += resp.prompt_tokens
             total_completion += resp.completion_tokens
             total_cost = (total_cost + resp.cost_rmb).quantize(_COST_QUANT, rounding=ROUND_HALF_UP)

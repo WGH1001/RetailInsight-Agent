@@ -40,6 +40,8 @@ class AppSettings(BaseModel):
     llm_model: str = ""
     llm_base_url: str = ""
     llm_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
+    zhipu_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
+    zhipu_base_url: str = ""
     siliconflow_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
     siliconflow_base_url: str = ""
     private_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
@@ -77,6 +79,8 @@ class AppSettings(BaseModel):
             llm_model=src.get("LLM_MODEL", "").strip(),
             llm_base_url=src.get("LLM_BASE_URL", "").strip(),
             llm_api_key=SecretStr(src.get("LLM_API_KEY", "").strip()),
+            zhipu_api_key=SecretStr(src.get("ZHIPU_API_KEY", "").strip()),
+            zhipu_base_url=src.get("ZHIPU_BASE_URL", "").strip(),
             siliconflow_api_key=SecretStr(src.get("SILICONFLOW_API_KEY", "").strip()),
             siliconflow_base_url=src.get("SILICONFLOW_BASE_URL", "").strip(),
             private_api_key=SecretStr(src.get("PRIVATE_API_KEY", "").strip()),

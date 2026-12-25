@@ -14,6 +14,7 @@ const emit = defineEmits<{
   (e: "select-page", page: PageKey): void;
   (e: "select-theme", id: ThemeId): void;
   (e: "open-caliber"): void;
+  (e: "open-model-config"): void;
   (e: "logout"): void;
 }>();
 
@@ -91,6 +92,8 @@ onBeforeUnmount(() => document.removeEventListener("click", onDocClick));
       >
         数据管理
       </button>
+
+      <button type="button" class="tbtn" @click="emit('open-model-config')">模型配置</button>
 
       <button type="button" class="tbtn" @click="emit('open-caliber')">口径说明</button>
 

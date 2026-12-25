@@ -1,49 +1,50 @@
-# RetailInsight-Agent 大模型双通道路由配置
-# 单价口径统一为：元 / 百万 Tokens（per_1m_tokens），与团队内其他智能体保持一致。
-#   - demo（硅基流动 https://api.siliconflow.cn/v1）：使用环境变量 SILICONFLOW_API_KEY
-#   - prod（企业内网网关 http://10.0.2.81:3000/v1）：使用环境变量 PRIVATE_API_KEY
-default_env: "${MODEL_ENV:-demo}"
-pricing_unit: "per_1m_tokens"
+# RetailInsight-Agent 大模型双通道路由配置（对齐团队统一可读风格）
+# 单价口径统一为：元 / 百万 Tokens（CNY，per_1m_tokens）
+#   - prod（企业内网私有网关）：默认使用环境变量 PRIVATE_API_KEY
+#   - demo（智谱云端开发通道）：默认使用环境变量 ZHIPU_API_KEY
 
-environments:
-  prod:
-    description: "企业内网私有 MaaS 网关通道（10.0.2.81:3000）"
-    default_model: "deepseek_v41_flash_inner"
-    models:
-      deepseek_v41_flash_inner:
-        model_name: "DeepSeek-V4.1-Flash-1214"
-        base_url: "http://10.0.2.81:3000/v1"
-        api_key_env: "PRIVATE_API_KEY"
-        timeout_sec: 75
-        temperature: 0.15
-        price_in_per_1m: "2.0000"
-        price_out_per_1m: "8.0000"
-      glm53_flash_inner:
-        model_name: "GLM-5.3-Flash"
-        base_url: "http://10.0.2.81:3000/v1"
-        api_key_env: "PRIVATE_API_KEY"
-        timeout_sec: 60
-        temperature: 0.15
-        price_in_per_1m: "0.8000"
-        price_out_per_1m: "2.8000"
+default_env: prod
 
+envs:
   demo:
-    description: "硅基流动（SiliconFlow）开发与联调通道"
-    default_model: "sf_deepseek_v41_flash"
+    provider: cloud
+    base_url: https://open.bigmodel.cn/api/paas/v4
+    api_key_env: ZHIPU_API_KEY
+    timeout: 60
     models:
-      sf_deepseek_v41_flash:
-        model_name: "deepseek-ai/DeepSeek-V4.1-Flash"
-        base_url: "https://api.siliconflow.cn/v1"
-        api_key_env: "SILICONFLOW_API_KEY"
-        timeout_sec: 75
-        temperature: 0.15
-        price_in_per_1m: "2.0000"
-        price_out_per_1m: "8.0000"
-      sf_glm53_flash:
-        model_name: "zai-org/GLM-5.3-Flash"
-        base_url: "https://api.siliconflow.cn/v1"
-        api_key_env: "SILICONFLOW_API_KEY"
-        timeout_sec: 60
-        temperature: 0.15
-        price_in_per_1m: "0.8000"
-        price_out_per_1m: "2.8000"
+      flagship: glm-5.3-flash
+      flash: glm-5.3-flash
+    chat_options:
+      reasoning_effort: low
+    pricing:
+      currency: CNY
+      unit: per_1m_tokens
+      glm-5.3-flash:
+        prompt_per_1m: 0.8
+        completion_per_1m: 2.8
+
+  prod:
+    provider: private
+    base_url: http://10.0.2.81:3000/v1
+    api_key_env: PRIVATE_API_KEY
+    timeout: 60
+    models:
+      flagship: DeepSeek-V4.1-Flash-1214
+      flash: DeepSeek-V4.1-Flash-1214
+    chat_options:
+      reasoning_effort: low
+    pricing:
+      currency: CNY
+      unit: per_1m_tokens
+      GLM-5.3-Flash:
+        prompt_per_1m: 0.8
+        completion_per_1m: 2.8
+      DeepSeek-V4.1-Flash-1214:
+        prompt_per_1m: 2.0
+        completion_per_1m: 8.0
+      DeepSeek-V4.1-Flash-1017:
+        prompt_per_1m: 2.0
+        completion_per_1m: 8.0
+      GLM-5.2-Inner:
+        prompt_per_1m: 0.028
+        completion_per_1m: 0.1

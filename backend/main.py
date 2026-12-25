@@ -1,8 +1,10 @@
 # -*- coding: utf-8 -*-
-"""R04 · RetailInsight-Agent ASGI 启动入口（uvicorn backend.main:app）。"""
+"""R04/R08.1 · RetailInsight-Agent ASGI 启动入口（自动加载根目录 .env，uvicorn backend.main:app）。"""
 from __future__ import annotations
 
 import os
+from pathlib import Path
+from typing import MutableMapping
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -10,6 +12,40 @@ from sqlalchemy.orm import Session
 from backend.app import create_backend_app
 from core.db_models import UserORM
 from core.settings import AppSettings
+
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def load_dotenv_file(
+    env_path: Path | None = None,
+    *,
+    target_env: MutableMapping[str, str] | None = None,
+) -> int:
+    """加载项目根目录 .env 文件：仅补全未设置的环境变量，绝不覆盖显式传入的进程环境变量。"""
+    path = env_path if env_path is not None else (_PROJECT_ROOT / ".env")
+    if not path.is_file():
+        return 0
+    dest: MutableMapping[str, str] = target_env if target_env is not None else os.environ
+    loaded_count = 0
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        if "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if not key or not key.replace("_", "").isalnum():
+            continue
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        if key not in dest:
+            dest[key] = val
+            loaded_count += 1
+    return loaded_count
 
 
 def _bootstrap_initial_admin_if_empty(app) -> None:
@@ -36,6 +72,7 @@ def _bootstrap_initial_admin_if_empty(app) -> None:
 
 
 def build_runtime_app():
+    load_dotenv_file()
     app = create_backend_app()
     _bootstrap_initial_admin_if_empty(app)
     return app

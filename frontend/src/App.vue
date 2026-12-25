@@ -25,6 +25,7 @@ import CaliberModal from "./components/CaliberModal.vue";
 import ColumnConfigModal from "./components/ColumnConfigModal.vue";
 import GlobalFilterBar from "./components/GlobalFilterBar.vue";
 import LoginView from "./components/LoginView.vue";
+import ModelConfigModal from "./components/ModelConfigModal.vue";
 import NlViewBar from "./components/NlViewBar.vue";
 import SavedViewsModal from "./components/SavedViewsModal.vue";
 import StoreDetailDrawer from "./components/StoreDetailDrawer.vue";
@@ -53,7 +54,53 @@ const booting = ref(true);
 const user = ref<UserProfile | null>(null);
 const activePage = ref<PageKey>("overview");
 const caliberOpen = ref(false);
+const modelConfigOpen = ref(false);
+const modelConfigVersion = ref(0);
 const activeStoreDrawer = ref<string | null>(null);
+
+// R08.1: 视图实例保活（懒挂载 + v-show），通过 userSessionKey 在登录/退出时彻底隔离重置
+const userSessionKey = ref(0);
+const visitedPages = reactive<Record<PageKey, boolean>>({
+  overview: true,
+  online_sales: false,
+  member_structure: false,
+  member_assets: false,
+  ai_brief: false,
+  data_center: false,
+  rules: false
+});
+
+function resetVisitedPages(): void {
+  visitedPages.overview = true;
+  visitedPages.online_sales = false;
+  visitedPages.member_structure = false;
+  visitedPages.member_assets = false;
+  visitedPages.ai_brief = false;
+  visitedPages.data_center = false;
+  visitedPages.rules = false;
+}
+
+watch(
+  activePage,
+  (page) => {
+    visitedPages[page] = true;
+  },
+  { immediate: true }
+);
+
+const activeHeaderTitle = computed(() =>
+  activePage.value in PAGE_TITLES
+    ? PAGE_TITLES[activePage.value as keyof typeof PAGE_TITLES]
+    : PAGE_TITLES.overview
+);
+
+const activeDashboardHasData = computed(() => {
+  if (activePage.value === "overview") return Boolean(overviewData.value);
+  if (activePage.value === "online_sales") return Boolean(onlineData.value);
+  if (activePage.value === "member_structure") return Boolean(memberStructData.value);
+  if (activePage.value === "member_assets") return Boolean(memberAssetsData.value);
+  return true;
+});
 
 const snapshots = ref<SnapshotVersion[]>([]);
 const filterOptions = ref<FilterOptionsResponse | null>(null);
@@ -175,6 +222,10 @@ function handleLogout(): void {
   savedViews.value = [];
   reportLayout.value = null;
   columnConfigOpen.value = false;
+  modelConfigOpen.value = false;
+  activePage.value = "overview";
+  resetVisitedPages();
+  userSessionKey.value += 1;
   undoStack.value = [];
   activeHighlight.value = null;
   activeTopN.value = null;
@@ -200,6 +251,10 @@ async function loadReportLayout(): Promise<void> {
   } catch {
     // ignore background refresh error
   }
+}
+
+function handleModelConfigUpdated(): void {
+  modelConfigVersion.value += 1;
 }
 
 function handleReportLayoutUpdated(payload: ReportLayoutPayload): void {
@@ -284,6 +339,9 @@ async function refreshAll(): Promise<void> {
 async function onLoggedIn(res: TokenResponse): Promise<void> {
   setStoredToken(res.access_token);
   user.value = res.user;
+  activePage.value = "overview";
+  resetVisitedPages();
+  userSessionKey.value += 1;
   try {
     const pref = await api.getPreferences();
     if (isValidThemeId(pref.preferences?.theme)) {
@@ -556,12 +614,14 @@ onMounted(async () => {
       @select-page="selectPage"
       @select-theme="selectTheme"
       @open-caliber="caliberOpen = true"
+      @open-model-config="modelConfigOpen = true"
       @logout="handleLogout"
     />
 
-    <main class="main-wrap">
+    <main :key="userSessionKey" class="main-wrap">
       <DataCenterView
-        v-if="activePage === 'data_center'"
+        v-if="visitedPages.data_center"
+        v-show="activePage === 'data_center'"
         :user="user"
         :snapshots="snapshots"
         @refresh-all="refreshAll"
@@ -570,16 +630,17 @@ onMounted(async () => {
       />
 
       <RuleWorkbenchView
-        v-else-if="activePage === 'rules'"
+        v-if="visitedPages.rules"
+        v-show="activePage === 'rules'"
         :user="user"
         :version-id="filterState.version_id"
         @rules-applied="refreshAll"
         @back-dashboard="selectPage('overview')"
       />
 
-      <template v-else>
+      <div v-show="activePage !== 'data_center' && activePage !== 'rules'">
         <GlobalFilterBar
-          :title="PAGE_TITLES[activePage]"
+          :title="activeHeaderTitle"
           :filter-state="filterState"
           :options="filterOptions"
           :snapshots="snapshots"
@@ -618,98 +679,108 @@ onMounted(async () => {
           <button type="button" class="btn primary" @click="selectPage('data_center')">进入数据管理中心</button>
         </div>
 
-        <AiBriefView
-          v-else-if="activePage === 'ai_brief'"
-          :user="user"
-          :filter-state="filterState"
-          @open-store="(s) => (activeStoreDrawer = s)"
-          @open-rules="selectPage('rules')"
-          @matched-count="(n) => (aiBriefMatchedCount = n)"
-        />
+        <template v-else>
+          <AiBriefView
+            v-if="visitedPages.ai_brief"
+            v-show="activePage === 'ai_brief'"
+            :user="user"
+            :filter-state="filterState"
+            :active="activePage === 'ai_brief'"
+            :model-config-version="modelConfigVersion"
+            @open-store="(s) => (activeStoreDrawer = s)"
+            @open-rules="selectPage('rules')"
+            @open-model-config="modelConfigOpen = true"
+            @matched-count="(n) => (aiBriefMatchedCount = n)"
+          />
 
-        <div v-else-if="pageLoading && !overviewData && !onlineData && !memberStructData && !memberAssetsData" class="box empty-state">
-          正在加载经营数据...
-        </div>
+          <div v-if="isDashboardPage && pageLoading && !activeDashboardHasData" class="box empty-state">
+            正在加载经营数据...
+          </div>
 
-        <OverviewPage
-          v-else-if="activePage === 'overview' && overviewData"
-          :data="overviewData"
-          :filter-state="filterState"
-          :theme="themePreset"
-          :thresholds="filterOptions?.rule.thresholds"
-          :highlight-rule="activeHighlight"
-          :top-n="activeTopN"
-          :page-layout="currentPageLayout"
-          :derived-columns="currentPageDerived"
-          :exporting="exporting"
-          @toggle-dim="toggleDim"
-          @update-filter="updateFilter"
-          @toggle-sort="toggleSort"
-          @reset-sort="resetSort"
-          @open-store="(s) => (activeStoreDrawer = s)"
-          @open-caliber="caliberOpen = true"
-          @open-column-config="columnConfigOpen = true"
-          @export-xlsx="handleExportXlsx"
-        />
+          <OverviewPage
+            v-if="overviewData"
+            v-show="activePage === 'overview'"
+            :data="overviewData"
+            :filter-state="filterState"
+            :theme="themePreset"
+            :thresholds="filterOptions?.rule.thresholds"
+            :highlight-rule="activeHighlight"
+            :top-n="activeTopN"
+            :page-layout="currentPageLayout"
+            :derived-columns="currentPageDerived"
+            :exporting="exporting"
+            @toggle-dim="toggleDim"
+            @update-filter="updateFilter"
+            @toggle-sort="toggleSort"
+            @reset-sort="resetSort"
+            @open-store="(s) => (activeStoreDrawer = s)"
+            @open-caliber="caliberOpen = true"
+            @open-column-config="columnConfigOpen = true"
+            @export-xlsx="handleExportXlsx"
+          />
 
-        <OnlineSalesPage
-          v-else-if="activePage === 'online_sales' && onlineData"
-          :data="onlineData"
-          :filter-state="filterState"
-          :theme="themePreset"
-          :thresholds="filterOptions?.rule.thresholds"
-          :highlight-rule="activeHighlight"
-          :top-n="activeTopN"
-          :page-layout="currentPageLayout"
-          :derived-columns="currentPageDerived"
-          :exporting="exporting"
-          @update-filter="updateFilter"
-          @toggle-sort="toggleSort"
-          @reset-sort="resetSort"
-          @open-store="(s) => (activeStoreDrawer = s)"
-          @open-caliber="caliberOpen = true"
-          @open-column-config="columnConfigOpen = true"
-          @export-xlsx="handleExportXlsx"
-        />
+          <OnlineSalesPage
+            v-if="onlineData"
+            v-show="activePage === 'online_sales'"
+            :data="onlineData"
+            :filter-state="filterState"
+            :theme="themePreset"
+            :thresholds="filterOptions?.rule.thresholds"
+            :highlight-rule="activeHighlight"
+            :top-n="activeTopN"
+            :page-layout="currentPageLayout"
+            :derived-columns="currentPageDerived"
+            :exporting="exporting"
+            @update-filter="updateFilter"
+            @toggle-sort="toggleSort"
+            @reset-sort="resetSort"
+            @open-store="(s) => (activeStoreDrawer = s)"
+            @open-caliber="caliberOpen = true"
+            @open-column-config="columnConfigOpen = true"
+            @export-xlsx="handleExportXlsx"
+          />
 
-        <MemberStructurePage
-          v-else-if="activePage === 'member_structure' && memberStructData"
-          :data="memberStructData"
-          :filter-state="filterState"
-          :theme="themePreset"
-          :highlight-rule="activeHighlight"
-          :top-n="activeTopN"
-          :page-layout="currentPageLayout"
-          :derived-columns="currentPageDerived"
-          :exporting="exporting"
-          @update-filter="updateFilter"
-          @toggle-sort="toggleSort"
-          @reset-sort="resetSort"
-          @open-store="(s) => (activeStoreDrawer = s)"
-          @open-caliber="caliberOpen = true"
-          @open-column-config="columnConfigOpen = true"
-          @export-xlsx="handleExportXlsx"
-        />
+          <MemberStructurePage
+            v-if="memberStructData"
+            v-show="activePage === 'member_structure'"
+            :data="memberStructData"
+            :filter-state="filterState"
+            :theme="themePreset"
+            :highlight-rule="activeHighlight"
+            :top-n="activeTopN"
+            :page-layout="currentPageLayout"
+            :derived-columns="currentPageDerived"
+            :exporting="exporting"
+            @update-filter="updateFilter"
+            @toggle-sort="toggleSort"
+            @reset-sort="resetSort"
+            @open-store="(s) => (activeStoreDrawer = s)"
+            @open-caliber="caliberOpen = true"
+            @open-column-config="columnConfigOpen = true"
+            @export-xlsx="handleExportXlsx"
+          />
 
-        <MemberAssetsPage
-          v-else-if="activePage === 'member_assets' && memberAssetsData"
-          :data="memberAssetsData"
-          :filter-state="filterState"
-          :theme="themePreset"
-          :highlight-rule="activeHighlight"
-          :top-n="activeTopN"
-          :page-layout="currentPageLayout"
-          :derived-columns="currentPageDerived"
-          :exporting="exporting"
-          @update-filter="updateFilter"
-          @toggle-sort="toggleSort"
-          @reset-sort="resetSort"
-          @open-store="(s) => (activeStoreDrawer = s)"
-          @open-caliber="caliberOpen = true"
-          @open-column-config="columnConfigOpen = true"
-          @export-xlsx="handleExportXlsx"
-        />
-      </template>
+          <MemberAssetsPage
+            v-if="memberAssetsData"
+            v-show="activePage === 'member_assets'"
+            :data="memberAssetsData"
+            :filter-state="filterState"
+            :theme="themePreset"
+            :highlight-rule="activeHighlight"
+            :top-n="activeTopN"
+            :page-layout="currentPageLayout"
+            :derived-columns="currentPageDerived"
+            :exporting="exporting"
+            @update-filter="updateFilter"
+            @toggle-sort="toggleSort"
+            @reset-sort="resetSort"
+            @open-store="(s) => (activeStoreDrawer = s)"
+            @open-caliber="caliberOpen = true"
+            @open-column-config="columnConfigOpen = true"
+            @export-xlsx="handleExportXlsx"
+          />
+        </template>
+      </div>
     </main>
 
     <StoreDetailDrawer
@@ -720,6 +791,12 @@ onMounted(async () => {
     />
 
     <CaliberModal :visible="caliberOpen" :options="filterOptions" @close="caliberOpen = false" />
+
+    <ModelConfigModal
+      :visible="modelConfigOpen"
+      @close="modelConfigOpen = false"
+      @updated="handleModelConfigUpdated"
+    />
 
     <ColumnConfigModal
       :visible="columnConfigOpen"

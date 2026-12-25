@@ -17,6 +17,7 @@ let ro: ResizeObserver | null = null;
 
 function renderChart(): void {
   if (!rootEl.value) return;
+  if (rootEl.value.clientWidth === 0 || rootEl.value.clientHeight === 0) return;
   if (!chart) {
     chart = echarts.init(rootEl.value);
   }
@@ -27,7 +28,12 @@ onMounted(() => {
   renderChart();
   if (rootEl.value && typeof ResizeObserver !== "undefined") {
     ro = new ResizeObserver(() => {
-      if (chart) chart.resize();
+      if (!rootEl.value || rootEl.value.clientWidth === 0 || rootEl.value.clientHeight === 0) return;
+      if (!chart) {
+        renderChart();
+      } else {
+        chart.resize();
+      }
     });
     ro.observe(rootEl.value);
   }

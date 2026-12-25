@@ -150,10 +150,11 @@ def test_llm_gateway_redaction_pricing_strict_inner_and_structured_repair() -> N
     assert resp.prompt_tokens == 2500
     assert resp.completion_tokens == 1000
     assert resp.cost_rmb == Decimal("0.0130")
-    # 确认发出的请求体已完成手机号与密钥脱敏
+    # 确认发出的请求体已完成手机号与密钥脱敏，且透传 models.yaml chat_options (reasoning_effort=low)
     sent_dump = json.dumps(captured_requests, ensure_ascii=False)
     assert "13912345678" not in sent_dump
     assert "sk-inner-secret-key-999999" not in sent_dump
+    assert captured_requests[0].get("reasoning_effort") == "low"
 
 
 def test_ai_brief_fallback_llm_fact_verification_rbac_scope_and_timezone_e2e(tmp_path: Path) -> None:

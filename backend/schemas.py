@@ -7,6 +7,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from core.ast_formula import DerivedColumnSpec, PageReportLayout
+from core.llm_gateway import LLMProbeDraft, LLMRuntimeConfigUpdate
 from core.nl_view_service import DashboardPageKey, SavedViewSpec
 from core.rules_store import RuleProfileConfig
 
@@ -168,3 +169,11 @@ class FormulaValidateRequest(BaseModel):
     expression: str = Field(min_length=1, max_length=240)
     digits: int = Field(default=2, ge=0, le=4)
     version_id: str | None = Field(default=None, max_length=64)
+
+
+class ModelConfigUpdateRequest(LLMRuntimeConfigUpdate):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ModelConfigProbeRequest(LLMProbeDraft):
+    model_config = ConfigDict(extra="forbid")

@@ -9,6 +9,10 @@ import type {
   LlmGatewayStatus,
   MemberAssetsResponse,
   MemberStructureResponse,
+  ModelConfigProbePayload,
+  ModelConfigProbeResult,
+  ModelConfigUpdatePayload,
+  ModelConfigView,
   NLViewPatchResponse,
   OnlineSalesResponse,
   OverviewResponse,
@@ -308,6 +312,25 @@ export const api = {
     }),
 
   getAiStatus: () => requestJson<{ llm: LlmGatewayStatus }>("/api/v1/ai/status"),
+
+  getAiModelConfig: () => requestJson<{ config: ModelConfigView }>("/api/v1/ai/model-config"),
+
+  updateAiModelConfig: (payload: ModelConfigUpdatePayload) =>
+    requestJson<{ config: ModelConfigView }>("/api/v1/ai/model-config", {
+      method: "PUT",
+      body: JSON.stringify(payload)
+    }),
+
+  resetAiModelConfig: () =>
+    requestJson<{ config: ModelConfigView }>("/api/v1/ai/model-config/reset", {
+      method: "POST"
+    }),
+
+  probeAiModelConfig: (payload: ModelConfigProbePayload = {}) =>
+    requestJson<ModelConfigProbeResult>("/api/v1/ai/model-config/probe", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    }),
 
   getCurrentAiBrief: (flt: FilterState) =>
     requestJson<AiBriefCurrentResponse>(

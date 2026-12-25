@@ -32,6 +32,8 @@ from backend.schemas import (
     AiBriefGenerateRequest,
     FormulaValidateRequest,
     LoginRequest,
+    ModelConfigProbeRequest,
+    ModelConfigUpdateRequest,
     NLViewPatchRequest,
     RecomputeSnapshotResponse,
     ReportLayoutResetRequest,
@@ -64,7 +66,14 @@ from core.db_models import UserORM, init_database
 from core.etl_pipeline import EtlError, RetailEtlPipeline
 from core.excel_reader import ExcelSecurityError
 from core.export_excel import ExportPageKind, build_dashboard_export_xlsx
-from core.llm_gateway import LLMGateway
+from core.llm_gateway import (
+    InnerModelHostForbiddenError,
+    LLMGateway,
+    LLMGatewayError,
+    LLMNotConfiguredError,
+    LLMRuntimeConfigError,
+    LLMRuntimeConfigStore,
+)
 from core.metrics_engine import DashboardFilter, MetricsEngine, MetricsNotFoundError, _sort_rows
 from core.nl_view_service import (
     DashboardPageKey,
@@ -126,7 +135,13 @@ def create_backend_app(
         rule_store=rule_store,
         etl_pipeline=etl_pipeline,
     )
-    gateway = llm_gateway or LLMGateway(settings=cfg)
+    llm_runtime_store = LLMRuntimeConfigStore(engine=db_engine, settings=cfg, master_key=master_key)
+    if llm_gateway is None:
+        gateway = LLMGateway(settings=cfg, runtime_config_store=llm_runtime_store)
+    else:
+        gateway = llm_gateway
+        if gateway._runtime_store is None:
+            gateway._runtime_store = llm_runtime_store
     ai_brief_service = AiBriefService(
         engine=db_engine,
         metrics_engine=metrics_engine,
@@ -859,12 +874,63 @@ def create_backend_app(
         )
 
     # ------------------------------------------------------------------
-    # R06 · LLM 状态、确定性异常扫描与 AI 经营简报/重点关注清单
+    # R06 / R08.1 · LLM 状态、模型配置管理、确定性异常扫描与 AI 经营简报
     # ------------------------------------------------------------------
     @app.get("/api/v1/ai/status")
     def get_ai_status(user: AuthenticatedUser = Depends(authenticate_bearer)) -> dict[str, Any]:
         assert_permission(user, PERM_SNAPSHOT_READ)
         return {"llm": ai_brief_service.get_llm_status()}
+
+    @app.get("/api/v1/ai/model-config")
+    def get_ai_model_config(user: AuthenticatedUser = Depends(authenticate_bearer)) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        return {"config": gateway.get_model_config_view(role=user.role)}
+
+    @app.put("/api/v1/ai/model-config")
+    def update_ai_model_config(
+        payload: ModelConfigUpdateRequest,
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_UPSTREAM_MANAGE)
+        try:
+            updated = gateway.update_runtime_config(
+                payload,
+                actor_username=user.username,
+                actor_role=user.role,
+            )
+            return {"config": updated}
+        except LLMRuntimeConfigError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
+
+    @app.post("/api/v1/ai/model-config/reset")
+    def reset_ai_model_config(user: AuthenticatedUser = Depends(authenticate_bearer)) -> dict[str, Any]:
+        assert_permission(user, PERM_UPSTREAM_MANAGE)
+        try:
+            updated = gateway.reset_runtime_config(actor_username=user.username, actor_role=user.role)
+            return {"config": updated}
+        except LLMRuntimeConfigError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
+
+    @app.post("/api/v1/ai/model-config/probe")
+    def probe_ai_model_config(
+        payload: ModelConfigProbeRequest = Body(default_factory=ModelConfigProbeRequest),
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_WRITE)
+        try:
+            return gateway.probe_connection(payload)
+        except InnerModelHostForbiddenError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"当前已启用仅内网模型限制，公网或非白名单端点已被安全拦截：{exc}",
+            ) from None
+        except LLMNotConfiguredError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"当前通道尚未配置 API 密钥，请先填写密钥或配置环境变量：{exc}",
+            ) from None
+        except LLMGatewayError as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from None
 
     @app.get("/api/v1/ai/brief/current")
     def get_current_ai_brief(

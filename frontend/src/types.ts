@@ -719,7 +719,81 @@ export interface LlmGatewayStatus {
   pricing_unit: string;
   price_in_per_1m: string;
   price_out_per_1m: string;
+  reasoning_effort?: string;
+  config_source?: string;
   mode_hint: string;
+}
+
+export interface ModelConfigPreset {
+  id: string;
+  label: string;
+  env: "prod" | "demo";
+  base_url: string;
+  model_name: string;
+  timeout_sec: number;
+  price_in_per_1m: string;
+  price_out_per_1m: string;
+  reasoning_effort: "" | "low" | "medium" | "high";
+  is_default: boolean;
+}
+
+export interface ModelConfigView {
+  source: "runtime_override" | "yaml_env" | string;
+  env: "prod" | "demo";
+  channel_label: string;
+  base_url: string;
+  model_name: string;
+  api_key_env: string;
+  timeout_sec: number;
+  price_in_per_1m: string;
+  price_out_per_1m: string;
+  reasoning_effort: "" | "low" | "medium" | "high";
+  has_api_key: boolean;
+  api_key_source: "db_encrypted" | "env" | "none" | string;
+  api_key_masked: string;
+  configured: boolean;
+  strict_inner_model_only: boolean;
+  inner_host_allowed: boolean;
+  mode_hint: string;
+  updated_by: string;
+  updated_at: string;
+  can_manage: boolean;
+  can_probe: boolean;
+  presets: ModelConfigPreset[];
+}
+
+export interface ModelConfigUpdatePayload {
+  env: "prod" | "demo";
+  base_url: string;
+  model_name: string;
+  api_key?: string | null;
+  clear_api_key?: boolean;
+  timeout_sec: number;
+  price_in_per_1m: number | string;
+  price_out_per_1m: number | string;
+  reasoning_effort: "" | "low" | "medium" | "high";
+}
+
+export interface ModelConfigProbePayload {
+  env?: "prod" | "demo";
+  base_url?: string;
+  model_name?: string;
+  api_key?: string | null;
+  timeout_sec?: number;
+  reasoning_effort?: "" | "low" | "medium" | "high";
+}
+
+export interface ModelConfigProbeResult {
+  ok: boolean;
+  env: string;
+  channel_label: string;
+  model_name: string;
+  base_url_host: string;
+  latency_ms: number;
+  reply_preview: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  cost_rmb: string;
 }
 
 export interface FactEntry {

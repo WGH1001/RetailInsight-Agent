@@ -15,16 +15,20 @@ import { fmtDateTimeCn } from "../utils/format";
 const props = defineProps<{
   user: UserProfile;
   filterState: FilterState;
+  active?: boolean;
+  modelConfigVersion?: number;
 }>();
 
 const emit = defineEmits<{
   (e: "open-store", storeName: string): void;
   (e: "open-rules"): void;
+  (e: "open-model-config"): void;
   (e: "matched-count", count: number): void;
 }>();
 
 const loading = ref(false);
 const generating = ref<"" | "ai" | "rule">("");
+const pendingFilterReload = ref(false);
 const errorMsg = ref("");
 const noticeMsg = ref("");
 const copyDone = ref(false);
@@ -114,6 +118,15 @@ async function loadCurrentAndHistory(): Promise<void> {
   }
 }
 
+async function refreshLlmStatusOnly(): Promise<void> {
+  try {
+    const res = await api.getAiStatus();
+    llmStatus.value = res.llm;
+  } catch {
+    // ignore background status refresh error
+  }
+}
+
 watch(
   () => [
     props.filterState.version_id,
@@ -124,9 +137,31 @@ watch(
     props.filterState.hide_closed_zero
   ],
   () => {
+    if (generating.value || props.active === false) {
+      pendingFilterReload.value = true;
+      return;
+    }
+    pendingFilterReload.value = false;
     void loadCurrentAndHistory();
   },
   { immediate: true }
+);
+
+watch(
+  () => props.active,
+  (isNowActive) => {
+    if (isNowActive && pendingFilterReload.value && !generating.value) {
+      pendingFilterReload.value = false;
+      void loadCurrentAndHistory();
+    }
+  }
+);
+
+watch(
+  () => props.modelConfigVersion,
+  () => {
+    void refreshLlmStatusOnly();
+  }
 );
 
 async function handleGenerate(forceDeterministic: boolean): Promise<void> {
@@ -229,6 +264,7 @@ async function handleExport(reportId?: number): Promise<void> {
           {{ copyDone ? "已复制文本 ✓" : "复制发群" }}
         </button>
         <button v-if="activeReport" type="button" class="btn" @click="handleExport()">导出简报</button>
+        <button type="button" class="btn" @click="emit('open-model-config')">模型配置</button>
         <button type="button" class="btn" @click="emit('open-rules')">调整预警阈值 ↗</button>
       </div>
     </div>

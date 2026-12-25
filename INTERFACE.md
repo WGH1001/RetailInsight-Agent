@@ -27,7 +27,7 @@
   - `default_area_code: str = "QY1201"`
   - `default_region_name: str = "东北区域"`
   - `live_batch_dir: str = ""`（`RETAILINSIGHT_LIVE_BATCH_DIR`，仅用于本机/验收只读挂载）
-  - R06/R06.1 LLM 网关配置字段：`llm_config_path`（`LLM_CONFIG_PATH`，默认 `config/models.yaml`）、`llm_model`、`llm_base_url`、`llm_api_key: SecretStr`、`siliconflow_api_key: SecretStr`、`siliconflow_base_url`、`private_api_key: SecretStr`、`private_base_url`、`inner_llm_host_whitelist`、`llm_timeout_sec`（默认 `60.0`）；全部密钥字段以 Pydantic `SecretStr` 屏蔽 `repr`/`str`/日志明文回显
+  - R06/R06.1/R08.1 LLM 网关配置字段：`llm_config_path`（`LLM_CONFIG_PATH`，默认 `config/models.yaml`）、`llm_model`、`llm_base_url`、`llm_api_key: SecretStr`、`zhipu_api_key: SecretStr`、`zhipu_base_url`、`siliconflow_api_key: SecretStr`、`siliconflow_base_url`、`private_api_key: SecretStr`、`private_base_url`、`inner_llm_host_whitelist`、`llm_timeout_sec`（默认 `60.0`）；全部密钥字段以 Pydantic `SecretStr` 屏蔽 `repr`/`str`/日志明文回显
   - `@classmethod def from_env(cls, env: Mapping[str, str] | None = None) -> "AppSettings"`
 
 ## 3. `core/pii.py`（R01）
@@ -193,7 +193,12 @@
     - `PUT /api/v1/report-layout/shared`（仅 `ADMIN`/`ANALYST`，`VIEWER` 返回 403；发布团队共享派生列并写入 `AuditLogORM`）
     - `POST /api/v1/report-layout/validate-formula`（全角色，`FormulaValidateRequest(extra="forbid")`，校验 AST 安全白名单并对当前版本前 3 家授权门店试算结果，严格受 `scope_supervisors` 隔离）
     - 既有四页看板路由（`/dashboard/{overview,online-sales,member-structure,member-assets}`）与 `/dashboard/export-xlsx` 同步支持自动注入当前用户生效派生列、按派生列排序，并在导出 `.xlsx` 时融合列显隐、列序、派生列与扩展卡片汇总
-- 启动入口：`backend/main.py`（暴露 `app`，支持环境变量引导初始管理员账号，生产模式缺失密码 fail-closed 不设弱默认密码）
+  - R08.1 新增路由与启动入口升级：
+    - `GET /api/v1/ai/model-config`（全登录角色可读当前脱敏模型配置、生效来源与 `models.yaml` 预设模板列表，零明文密钥回显）
+    - `PUT /api/v1/ai/model-config`（仅 `ADMIN`，`ModelConfigUpdateRequest(extra="forbid")`，密钥经 AES-256-GCM 静态加密存 `RuleProfileORM(rule_type="llm_runtime_config")` 并立即热生效、写审计日志）
+    - `POST /api/v1/ai/model-config/reset`（仅 `ADMIN`，一键恢复回 `config/models.yaml` + `.env` 默认并写审计日志）
+    - `POST /api/v1/ai/model-config/probe`（`ADMIN`/`ANALYST`，`ModelConfigProbeRequest(extra="forbid")`，发送轻量探测校验当前或草稿配置连通性与延迟，严格受 `STRICT_INNER_MODEL_ONLY` 403 拦截）
+- 启动入口：`backend/main.py`（暴露 `load_dotenv_file()` 与 `app`；启动时自动加载项目根目录 `.env` 且不覆盖显式进程环境变量，支持引导初始管理员账号，生产模式缺失密码 fail-closed 不设弱默认密码）
 
 ## 13. `core/rules_store.py`（R03）
 
@@ -218,7 +223,7 @@
 - `class RetailEtlPipeline`:
   - `is_materialized(version_id: str) -> bool`
   - `ensure_coupon_4411_materialized(version_id: str) -> int`（R08：为旧已物化快照按需单表快速补刷 `bi_4411_current` 券核销切片至 `FactMemberSegmentORM(segment_type="coupon_4411")`，幂等零重读全量 24 表）
-  - `materialize_version(version_id: str, *, parsed_reports=None, force=False) -> MaterializeResult`（将不可变原件经 R01 24 表解析内核物化为纯 `Decimal` 元与整型基础分子/分母事实，原子写入 `dim_stores`、`fact_store_monthly`、`fact_store_daily_sales`、`fact_member_segments`（含 `coupon_4411` 券核销切片），并持久化 `4203`/`4404` 区域基准与全部 EC 邀约任务列表）
+  - `materialize_version(version_id: str, *, parsed_reports=None, force=False) -> MaterializeResult`（将不可变原件经 R01 24 表解析内核物化为纯 `Decimal` 元与整型基础分子/分母事实，原子写入 4 张维/事实表；R08.1 修复 `force=True` 或缺少 `core_sales_exact_match`/`bi_4406_sales_reference_match` 时无条件重跑 `verify_batch_reconciliation(parsed)` 刷新升级旧快照核对状态）
 
 ## 15. `core/metrics_engine.py`（R03）
 
@@ -245,10 +250,11 @@
 
 - `core/time_utils.py`：
   - `CN_TZ = timezone(timedelta(hours=8))`、`now_cn()`、`to_cn_datetime(dt)`（兼容 SQLite 丢失时区后缀的 naive UTC 读回）、`format_cn_iso(dt)`（输出 `+08:00` 标准 ISO）、`format_cn_display(dt)`（`YYYY-MM-DD HH:MM:SS`）。全站快照/规则/审计/AI 简报时间与 `_new_version_id()` 统一采用北京时间。
-- `core/llm_gateway.py`（配合 `config/models.yaml`）：
-  - 异常：`LLMGatewayError`、`LLMNotConfiguredError`、`InnerModelHostForbiddenError`、`StructuredRepairError`
-  - 函数：`sanitize_text()`、`sanitize_messages()`（统一脱敏手机号、身份证、Bearer Token、`sk-`/`wo_ro_` 密钥与密码）、`calculate_cost_rmb()`（元/百万 Tokens `Decimal` 精算量化至 `0.0001` 元）、`is_inner_or_whitelisted_host()`
-  - `class LLMGateway`：`is_configured()`、`get_status()`（零密钥回显）、`chat()`（双通道 `demo` 硅基流动 / `prod` 内网网关 + `STRICT_INNER_MODEL_ONLY` 强拦截）、`chat_structured_with_repair()`（Pydantic v2 强校验 + 有界报错回灌自愈）
+- `core/llm_gateway.py`（配合 `config/models.yaml`，R06 / R08.1）：
+  - 异常：`LLMGatewayError`、`LLMNotConfiguredError`、`InnerModelHostForbiddenError`、`StructuredRepairError`、`LLMRuntimeConfigError`
+  - 配置结构：统一解析团队标准扁平 `envs`（`default_env: prod`、`envs.demo` 智谱 `glm-5.3-flash` / `ZHIPU_API_KEY`、`envs.prod` 企业内网 `http://10.0.2.81:3000/v1` / `PRIVATE_API_KEY`、`models.{flagship,flash}`、`pricing.{prompt_per_1m,completion_per_1m}` 与 `chat_options.{reasoning_effort}`）并向 `/chat/completions` 请求体透传 `chat_options`，同时兼容旧 `environments` 格式
+  - 函数与存储：`sanitize_text()`、`sanitize_messages()`、`calculate_cost_rmb()`、`is_inner_or_whitelisted_host()`、`class LLMRuntimeConfigStore`（复用 `RuleProfileORM(rule_type="llm_runtime_config")`，AES-256-GCM 加密存储自定义 API Key）
+  - `class LLMGateway`：`is_configured()`、`get_status()`、`get_presets()`、`get_model_config_view()`、`update_runtime_config()`、`reset_runtime_config()`、`probe_connection()`、`chat()`、`chat_structured_with_repair()`
 - `core/anomaly_detector.py`：
   - `build_fact_bundle_and_anomalies(*, overview, online, member_structure, member_assets, thresholds, filter_summary) -> tuple[dict, list[dict]]`（100% 确定性扫描四页指标与 R05 阈值，生成唯一 `fact_id` 索引的零 PII `FactBundle` 及红/黄/绿异常关注清单）
 - `core/ai_brief_service.py`（R06 / R06.1）：
@@ -291,3 +297,4 @@
 - 经营简报与重点关注清单（R06）：`AiBriefView.vue`（联动顶栏全局筛选与版本切换，支持实时确定性异常扫描、红/黄/绿与板块筛选、异常门店一键直达单店详情、一键生成/规则快速生成/复制发群/导出 Markdown、确定性 `fact_id` 事实核验底表与历史简报切换）。
 - 数据管理与版本快照中心：`DataCenterView.vue`、`UpstreamConnModal.vue`（默认地址 `http://10.0.2.103` 并自动剔除末尾 `/collect`，支持行者采集「只读密钥（推荐）」与「账号登录」双模式配置、连通探测、一键跨机拉数、手工 ZIP/单表上传、分级核对状态与可点击「多源销售与汇总核对明细弹窗」、24 表清单与原件下载、版本激活/重算/删除）。
 - 自助规则工作台（R05）：`RuleWorkbenchView.vue`（5 项口径开关、EC 13 类邀约白名单、门店归属覆写表、品牌合并/条线/渠道字典、红黄绿阈值联动、实时试算对比预览与历史规则一键回滚）；开发默认端口锁定 Vite `5175`、代理后端 `8015`。
+- 模型配置管理与多页保活（R08.1）：顶栏与「经营简报」均提供「模型配置」入口与 `ModelConfigModal.vue`（一键套用 `models.yaml` 预设、自定义地址/模型/加密密钥/思考深度/单价、连通探测、恢复默认与即时状态刷新）；`App.vue` 通过懒挂载 + `v-show` 保活 `DataCenterView` / `RuleWorkbenchView` / `AiBriefView` / 四页看板，保留规则草稿与后台进行中任务状态，登录/退出经会话 `key` 隔离重置；`DataCenterView.vue` 核对明细弹窗兼容识别旧版口径快照并提示点击「重算」升级。

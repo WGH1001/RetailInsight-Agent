@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { api, ApiError } from "../api";
 import type {
   RulePreviewResponse,
@@ -104,6 +104,20 @@ async function loadAll(): Promise<void> {
 onMounted(() => {
   void loadAll();
 });
+
+watch(
+  () => props.versionId,
+  (nextVid, prevVid) => {
+    if (!nextVid || nextVid === prevVid) return;
+    // 切换/同步新版本时仅刷新门店维度清单，保留用户未保存的规则草稿与试算预览
+    void api
+      .listRuleStores(nextVid)
+      .then((res) => {
+        storesData.value = res;
+      })
+      .catch(() => {});
+  }
+);
 
 // --------------------------------------------------------------------
 // EC 13 类邀约白名单

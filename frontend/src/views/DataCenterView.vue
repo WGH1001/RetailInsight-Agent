@@ -24,7 +24,7 @@ const fileKw = ref("");
 const busyAction = ref("");
 const notice = ref<{ kind: "ok" | "err"; text: string } | null>(null);
 const connModalOpen = ref(false);
-const reconcileModalVersion = ref<SnapshotVersion | null>(null);
+const reconcileModalVersionId = ref<string | null>(null);
 const syncMonth = ref("");
 const zipInputRef = ref<HTMLInputElement | null>(null);
 const filesInputRef = ref<HTMLInputElement | null>(null);
@@ -73,7 +73,7 @@ function getReconcileStatus(v: SnapshotVersion | null): ReconcileBadge {
 
 function openReconcileModal(v: SnapshotVersion | null): void {
   if (!v) return;
-  reconcileModalVersion.value = v;
+  reconcileModalVersionId.value = v.version_id;
 }
 
 function formatSignedWanStr(diffStr: string | null | undefined): string {
@@ -92,7 +92,9 @@ const CORE_SOURCE_LABELS: { key: string; label: string }[] = [
 ];
 
 const reconcileDetail = computed(() => {
-  const v = reconcileModalVersion.value;
+  const vid = reconcileModalVersionId.value;
+  if (!vid) return null;
+  const v = props.snapshots.find((x) => x.version_id === vid) || null;
   if (!v) return null;
   const rec = v.reconciliation || {};
   const fw = rec.four_way_sales_wan || { sources: {}, exact_match: false };
@@ -127,6 +129,12 @@ const reconcileDetail = computed(() => {
     { label: "4104 会员资产表合计行核验", passed: rec.bi_4104_summary_match }
   ];
 
+  const isLegacyCaliber =
+    v.parsed_ok_count >= 24 &&
+    rec.bi_4406_sales_reference_match === undefined &&
+    coreRows.every((r) => r.matched === true) &&
+    summaryChecks.every((c) => c.passed !== false);
+
   return {
     version: v,
     status: getReconcileStatus(v),
@@ -135,7 +143,8 @@ const reconcileDetail = computed(() => {
     ref4406Val,
     ref4406Match: rec.bi_4406_sales_reference_match ?? null,
     ref4406DiffText: formatSignedWanStr(rec.bi_4406_sales_diff_wan),
-    summaryChecks
+    summaryChecks,
+    isLegacyCaliber
   };
 });
 
@@ -707,16 +716,19 @@ function onConnSaved(msg: string): void {
     </div>
 
     <!-- 多源核对明细弹窗 -->
-    <div v-if="reconcileDetail" class="modal-mask" @click.self="reconcileModalVersion = null">
+    <div v-if="reconcileDetail" class="modal-mask" @click.self="reconcileModalVersionId = null">
       <div class="modal-card" style="max-width: 760px">
         <div class="dlg-h">
           <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
             <h3 style="margin: 0">多源销售与汇总核对明细</h3>
             <span class="pill" :class="reconcileDetail.status.kind">{{ reconcileDetail.status.label }}</span>
           </div>
-          <button type="button" class="btn" @click="reconcileModalVersion = null">关闭</button>
+          <button type="button" class="btn" @click="reconcileModalVersionId = null">关闭</button>
         </div>
         <div class="dlg-b">
+          <div v-if="reconcileDetail.isLegacyCaliber" class="banner ok" style="margin-bottom: 12px">
+            该快照为旧版口径入库（四张核心销售表已零误差一致且汇总核验通过），点击历史版本列表右侧「重算」即可升级为最新分级核对口径。
+          </div>
           <p style="margin-top: 0; font-size: 13px; color: var(--muted)">
             <b>快照版本：</b>{{ reconcileDetail.version.title || reconcileDetail.version.version_id }}
             （编号 <code>{{ reconcileDetail.version.version_id }}</code>

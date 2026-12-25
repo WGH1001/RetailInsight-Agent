@@ -302,9 +302,15 @@ class RetailEtlPipeline:
         if not parsed:
             raise EtlError(f"No parsed reports available to materialize for version {version_id}")
 
-        return self._write_facts(version_id=version_id, parsed=parsed)
+        return self._write_facts(version_id=version_id, parsed=parsed, force=force)
 
-    def _write_facts(self, *, version_id: str, parsed: Mapping[str, ParsedReportResult]) -> MaterializeResult:
+    def _write_facts(
+        self,
+        *,
+        version_id: str,
+        parsed: Mapping[str, ParsedReportResult],
+        force: bool = False,
+    ) -> MaterializeResult:
         # 1. 收集全量门店索引与基础属性
         dim_meta: dict[str, dict[str, Any]] = {}
 
@@ -864,7 +870,12 @@ class RetailEtlPipeline:
             ).scalar_one()
             recon = json.loads(ver.reconciliation_json or "{}")
             recon["area_baselines"] = area_baselines
-            if not recon.get("four_way_sales_wan"):
+            if (
+                force
+                or not recon.get("four_way_sales_wan")
+                or "core_sales_exact_match" not in recon
+                or "bi_4406_sales_reference_match" not in recon
+            ):
                 recon.update(verify_batch_reconciliation(parsed))
             ver.reconciliation_json = json.dumps(recon, ensure_ascii=False)
             session.commit()
