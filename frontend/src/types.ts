@@ -1,0 +1,495 @@
+export type PageKey = "overview" | "online_sales" | "member_structure" | "member_assets" | "data_center";
+export type DashboardPageKey = "overview" | "online_sales" | "member_structure" | "member_assets";
+export type UserRole = "ADMIN" | "ANALYST" | "VIEWER";
+
+export interface UserProfile {
+  user_id: number;
+  username: string;
+  display_name: string;
+  role: UserRole;
+  scope_supervisors: string[];
+}
+
+export interface TokenResponse {
+  access_token: string;
+  token_type: string;
+  expires_at_iso: string;
+  user: UserProfile;
+}
+
+export interface ReportCatalogItem {
+  report_key: string;
+  name: string;
+  system: string;
+  period: string;
+  area_policy: string;
+  file_ext: string;
+  contains_pii: boolean;
+  description: string;
+}
+
+export interface UpstreamConnection {
+  id: number;
+  name: string;
+  base_url: string;
+  tenant_id: string;
+  username: string;
+  auth_mode: "api_key" | "password";
+  has_api_key: boolean;
+  api_key_masked: string;
+  has_password: boolean;
+  password_masked: string;
+  default_area_code: string;
+  is_default: boolean;
+  is_enabled: boolean;
+  updated_at: string;
+}
+
+export interface UpstreamConnectionUpsertPayload {
+  name: string;
+  base_url: string;
+  tenant_id: string;
+  username?: string;
+  password?: string | null;
+  api_key?: string | null;
+  clear_api_key?: boolean;
+  clear_password?: boolean;
+  default_area_code: string;
+  is_default?: boolean;
+  is_enabled?: boolean;
+}
+
+export interface SnapshotFileItem {
+  report_key: string;
+  filename: string;
+  sha256: string;
+  size_bytes: number;
+  row_count: number;
+  parse_status: string;
+  warnings: string[];
+}
+
+export interface SnapshotVersion {
+  version_id: string;
+  title: string;
+  source_type: string;
+  upstream_job_id: string | null;
+  target_month: string;
+  period_start: string;
+  period_end: string;
+  area_code: string;
+  status: string;
+  is_active: boolean;
+  created_by: string;
+  created_at: string;
+  file_count: number;
+  parsed_ok_count: number;
+  parsed_failed_count: number;
+  reconciliation: Record<string, unknown> & {
+    all_passed?: boolean;
+    four_way_sales_wan?: {
+      exact_match?: boolean;
+      sources?: Record<string, string | null>;
+    };
+  };
+  files: SnapshotFileItem[];
+}
+
+export interface FilterState {
+  version_id: string;
+  line: string;
+  supervisor: string;
+  brand: string;
+  biz_type: string;
+  hide_closed_zero: boolean;
+  keyword: string;
+  sort_by: string;
+  sort_asc: boolean;
+}
+
+export interface FilterOptionsResponse {
+  version: {
+    version_id: string;
+    title: string;
+    region: string;
+    target_month: string;
+    period_start: string;
+    period_end: string;
+    area_code: string;
+    upstream_job_id: string | null;
+    rule_id: number;
+    rule_name: string;
+    rule_hash: string;
+    reconciliation_passed: boolean;
+    four_way_sales_wan: string | null;
+  };
+  rule: {
+    id: number;
+    name: string;
+    rule_hash: string;
+    caliber: Record<string, unknown>;
+    thresholds: Record<string, unknown>;
+    brand_labels: Record<string, string>;
+  };
+  options: {
+    lines: string[];
+    supervisors: string[];
+    brands: { code: string; label: string }[];
+    biz_types: string[];
+    ec_all_task_names: string[];
+  };
+  total_store_count: number;
+  active_store_count: number;
+}
+
+export interface DashboardMeta {
+  version_id: string;
+  title: string;
+  region: string;
+  target_month: string;
+  period_start: string;
+  period_end: string;
+  area_code: string;
+  upstream_job_id: string | null;
+  rule_id: number;
+  rule_name: string;
+  rule_hash: string;
+  reconciliation_passed: boolean;
+  matched_store_count: number;
+  table_row_count: number;
+  is_full_region: boolean;
+}
+
+export interface RankingItem {
+  rank: number;
+  key: string;
+  label: string;
+  sales_wan: number;
+  target_wan: number;
+  prior_wan: number;
+  completion_rate_pct: number | null;
+  sales_share_pct: number | null;
+  yoy_pct: number | null;
+  store_count: number;
+}
+
+export interface DailyTrendPoint {
+  day_label: string;
+  sale_date: string | null;
+  prior_date: string | null;
+  sales_wan: number;
+  prior_sales_wan: number;
+  mall_sales_wan: number;
+  yoy_pct: number | null;
+}
+
+export interface OverviewStoreRow {
+  store_name: string;
+  supervisor: string;
+  brand: string;
+  line: string;
+  biz_type: string;
+  is_closed: boolean;
+  target_wan: number;
+  sales_wan: number;
+  completion_rate_pct: number | null;
+  prior_wan: number;
+  yoy_pct: number | null;
+  atv_yuan: number | null;
+  atv_yoy_pct: number | null;
+  upt: number | null;
+  upt_yoy_pct: number | null;
+  big_order_cnt: number;
+  big_order_yoy_pct: number | null;
+  four_plus_rate_pct: number | null;
+  four_plus_yoy_pct: number | null;
+}
+
+export interface OverviewResponse {
+  meta: DashboardMeta;
+  kpis: {
+    sales: {
+      achieved_wan: number;
+      achieved_wan_exact: string;
+      achieved_yuan: string;
+      yoy_pct: number | null;
+      four_way_reconciled: boolean;
+    };
+    completion: { rate_pct: number | null; target_wan: number; target_yuan: string };
+    prior_sales: { prior_wan: number; prior_yuan: string; delta_wan: number; delta_yuan: string; source: string };
+    basket: {
+      atv_yuan: number | null;
+      prior_atv_yuan: number | null;
+      atv_yoy_pct: number | null;
+      upt: number | null;
+      prior_upt: number | null;
+      upt_yoy_pct: number | null;
+    };
+    orders_quality: {
+      big_order_cnt: number;
+      prior_big_order_cnt: number;
+      big_order_yoy_pct: number | null;
+      four_plus_rate_pct: number | null;
+      prior_four_plus_rate_pct: number | null;
+      four_plus_yoy_pct: number | null;
+    };
+    new_customer: { sales_wan: number; prior_sales_wan: number; yoy_pct: number | null; share_pct: number | null };
+    old_customer: { sales_wan: number; prior_sales_wan: number; yoy_pct: number | null; share_pct: number | null };
+  };
+  rankings: {
+    line: RankingItem[];
+    supervisor: RankingItem[];
+    brand: RankingItem[];
+    biz_type: RankingItem[];
+  };
+  daily_trend: DailyTrendPoint[];
+  store_rows: OverviewStoreRow[];
+  caliber_notes: string[];
+}
+
+export interface OnlineStoreRow {
+  store_name: string;
+  supervisor: string;
+  total_sales_wan: number;
+  eeka_mall_qty: number;
+  eeka_mall_sales_wan: number;
+  eeka_mall_share_pct: number | null;
+  brand_mall_qty: number;
+  brand_mall_sales_wan: number;
+  brand_mall_share_pct: number | null;
+  new_member_paid_cnt: number;
+  wecom_added_cum_cnt: number;
+  wecom_added_period_cnt: number;
+  wecom_rate_pct: number | null;
+  exec_target_cnt: number;
+  exec_done_cnt: number;
+  exec_rate_pct: number | null;
+  invite_target_cnt: number;
+  invite_done_cnt: number;
+  invite_rate_pct: number | null;
+}
+
+export interface OnlineSalesResponse {
+  meta: DashboardMeta;
+  kpis: {
+    mall_sales: {
+      total_wan: number;
+      total_yuan: string;
+      total_qty: number;
+      share_of_total_sales_pct: number | null;
+      prior_mall_wan: number;
+      yoy_pct: number | null;
+    };
+    wecom: {
+      active_mode: string;
+      active_rate_pct: number | null;
+      cumulative_rate_pct: number | null;
+      period_rate_pct: number | null;
+      new_member_paid_cnt: number;
+      added_cum_cnt: number;
+      added_period_cnt: number;
+      unadded_cum_cnt: number;
+      unadded_period_cnt: number;
+    };
+    task_exec: { rate_pct: number | null; target_cnt: number; done_cnt: number; pending_cnt: number };
+    invite_maintenance: {
+      rate_pct: number | null;
+      target_cnt: number;
+      done_cnt: number;
+      pending_cnt: number;
+      task_scope_label: string;
+      selected_task_names: string[];
+    };
+  };
+  mall_breakdown: {
+    channels: {
+      key: string;
+      label: string;
+      qty: number;
+      sales_wan: number;
+      mall_share_pct: number | null;
+      total_sales_share_pct: number | null;
+    }[];
+    total: {
+      qty: number;
+      sales_wan: number;
+      mall_share_pct: number | null;
+      total_sales_share_pct: number | null;
+    };
+  };
+  task_progress: { key: string; label: string; target_cnt: number; done_cnt: number; rate_pct: number | null }[];
+  store_rows: OnlineStoreRow[];
+  caliber_notes: string[];
+}
+
+export interface MemberStructureStoreRow {
+  store_name: string;
+  supervisor: string;
+  member_total: number;
+  tier_black_gold: number;
+  tier_gold: number;
+  tier_silver: number;
+  tier_points: number;
+  gold_plus_cnt: number;
+  gold_plus_buy_cnt: number;
+  gold_plus_repurchase_rate_pct: number | null;
+  gold_plus_contrib_wan: number;
+  birthday_cnt: number;
+  birthday_buy_cnt: number;
+  birthday_repurchase_rate_pct: number | null;
+  birthday_contrib_wan: number;
+  seg_6a_cnt: number;
+  seg_6a_buy_cnt: number;
+  seg_6a_repurchase_rate_pct: number | null;
+  seg_6a_contrib_wan: number;
+}
+
+export interface MemberStructureResponse {
+  meta: DashboardMeta;
+  kpis: {
+    total_members: { count: number; buyer_ratio_pct: number | null; source: string };
+    purchasing_members: { count: number; prior_count: number; yoy_pct: number | null; source: string };
+    member_sales: { sales_wan: number; prior_sales_wan: number; yoy_pct: number | null; source: string };
+    avg_contrib: { per_buyer_yuan: number | null; prior_per_buyer_yuan: number | null; yoy_pct: number | null };
+    birthday: {
+      source: string;
+      count: number;
+      count_4104_all: number;
+      count_4302_active_dormant: number;
+      repurchase_buyer_cnt: number;
+      repurchase_rate_pct: number | null;
+      prior_repurchase_rate_pct: number | null;
+      repurchase_rate_yoy_pct: number | null;
+      gold_birthday_count: number | null;
+      gold_birthday_note: string;
+    };
+  };
+  tier_distribution: {
+    tier: string;
+    member_cnt: number;
+    member_share_pct: number | null;
+    buyer_cnt: number;
+    contrib_wan: number;
+    prior_contrib_wan: number;
+    yoy_pct: number | null;
+  }[];
+  duration_distribution: {
+    bucket: string;
+    label: string;
+    member_cnt: number;
+    member_share_pct: number | null;
+    buyer_cnt: number;
+    contrib_wan: number;
+    prior_contrib_wan: number;
+    yoy_pct: number | null;
+  }[];
+  store_rows: MemberStructureStoreRow[];
+  caliber_notes: string[];
+}
+
+export interface MemberAssetsStoreRow {
+  store_name: string;
+  supervisor: string;
+  recharge_wan: number;
+  pickup_wan: number;
+  stored_balance_wan: number;
+  points_gain_wan: number;
+  points_used_wan: number;
+  points_digestion_rate_pct: number | null;
+  gift_opening_stock: number;
+  gift_closing_stock: number;
+  gift_redeemed_cnt: number;
+  gift_usage_rate_pct: number | null;
+  gift_driven_sales_wan: number;
+}
+
+export interface MemberAssetsResponse {
+  meta: DashboardMeta;
+  kpis: {
+    recharge: { amount_wan: number; prior_amount_wan: number; yoy_pct: number | null; source: string };
+    pickup: { amount_wan: number; ratio_to_recharge_pct: number | null; source: string };
+    stored_balance: { amount_wan: number; net_recharge_minus_pickup_wan: number; source: string };
+    points_gain: { points: number; points_wan: number };
+    points_used: { points: number; points_wan: number; total_deduct_points: number; total_deduct_wan: number };
+    points_digestion: { rate_pct: number | null; mode: string; formula_note: string };
+  };
+  gift_redemption: {
+    opening_stock: number;
+    closing_stock: number;
+    redeemed_cnt: number;
+    gift_order_cnt: number;
+    store_net_order_cnt: number;
+    gift_order_rate_pct: number | null;
+    recipient_cnt: number;
+    buyer_cnt: number;
+    conversion_rate_pct: number | null;
+    driven_sales_wan: number;
+    source: string;
+  };
+  gold_birthday_gift: {
+    is_reference_caliber: boolean;
+    reference_label: string;
+    recipient_cnt: number;
+    buyer_cnt: number;
+    conversion_rate_pct: number | null;
+    driven_sales_wan: number;
+    source: string;
+  };
+  store_rows: MemberAssetsStoreRow[];
+  caliber_notes: string[];
+}
+
+export interface StoreDetailResponse {
+  meta: DashboardMeta;
+  profile: {
+    store_name: string;
+    store_code: string;
+    supervisor: string;
+    line: string;
+    brand: string;
+    brand_label: string;
+    biz_type: string;
+    store_level: string;
+    is_closed: boolean;
+  };
+  overview: {
+    sales_wan: number;
+    target_wan: number;
+    completion_rate_pct: number | null;
+    prior_wan: number;
+    yoy_pct: number | null;
+    atv_yuan: number | null;
+    upt: number | null;
+    big_order_cnt: number;
+    four_plus_rate_pct: number | null;
+  };
+  online: {
+    mall_total_wan: number;
+    mall_share_pct: number | null;
+    eeka_mall_wan: number;
+    brand_mall_wan: number;
+    new_member_paid_cnt: number;
+    wecom_added_cum_cnt: number;
+    wecom_added_period_cnt: number;
+    wecom_cum_rate_pct: number | null;
+    exec_rate_pct: number | null;
+    invite_rate_pct: number | null;
+  };
+  members: {
+    total_members: number;
+    tiers: { tier: string; member_cnt: number; buyer_cnt: number; contrib_wan: number; yoy_pct: number | null }[];
+    durations: { bucket: string; label: string; member_cnt: number; buyer_cnt: number; contrib_wan: number }[];
+  };
+  assets: {
+    recharge_wan: number;
+    pickup_wan: number;
+    stored_balance_wan: number;
+    points_gain_wan: number;
+    points_used_wan: number;
+    points_digestion_rate_pct: number | null;
+    gift_redeemed_cnt: number;
+    gift_usage_rate_pct: number | null;
+    gift_driven_sales_wan: number;
+  };
+  daily_trend: DailyTrendPoint[];
+}

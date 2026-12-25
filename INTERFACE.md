@@ -169,6 +169,11 @@
     - `POST /api/v1/snapshots/{version_id}/recompute`（`ADMIN`/`ANALYST`，强制重跑 24 表物化流水线）
     - `GET /api/v1/rules/active`（全角色）、`PUT /api/v1/rules/active`（`ADMIN`/`ANALYST`）、`POST /api/v1/rules/reset`（仅 `ADMIN`）
     - `GET /api/v1/dashboard/filters`、`GET /api/v1/dashboard/overview`、`GET /api/v1/dashboard/online-sales`、`GET /api/v1/dashboard/member-structure`、`GET /api/v1/dashboard/member-assets`、`GET /api/v1/dashboard/stores/{store_name}`（全角色，内置 `user.scope_supervisors` 行级数据隔离）
+  - R04 新增路由：
+    - `GET /api/v1/dashboard/export-xlsx`（参数 `page=overview|online_sales|member_structure|member_assets` 及全量筛选条件，全角色可读并执行行级隔离，返回 3 工作表含口径说明的 `.xlsx`）
+    - `GET /api/v1/auth/preferences`、`PUT /api/v1/auth/preferences`（持久化用户主题换肤偏好）
+    - SPA 静态托管（当 `frontend/dist/index.html` 存在时自动挂载根路径回退，`/api/*` 严格保留 404）
+- 启动入口：`backend/main.py`（暴露 `app`，支持环境变量引导初始管理员账号，生产模式缺失密码 fail-closed 不设弱默认密码）
 
 ## 13. `core/rules_store.py`（R03）
 
@@ -204,3 +209,15 @@
   - `get_member_structure(flt: DashboardFilter) -> dict[str, Any]`（第 3 页：5 KPI 卡含 `gold_birthday_count: None` + 4 档等级含 `4113_prior` 同比 + 4 档消费时长 + 19 列二级分组单店明细）
   - `get_member_assets(flt: DashboardFilter) -> dict[str, Any]`（第 4 页：6 KPI 卡含 `积分消化率 = 消化 ÷ 新增` + 礼品核销 `4406/4407` + 金卡+礼品参考标注 + 12 列单店明细）
   - `get_store_detail(store_name: str, flt: DashboardFilter) -> dict[str, Any]`（单店四页综合详情，严格执行 `scope_supervisors` 行级权限）
+
+## 16. `core/export_excel.py`（R04）
+
+- 类型：`ExportPageKind = Literal["overview", "online_sales", "member_structure", "member_assets"]`
+- 常量：`PAGE_LABELS`
+- `build_dashboard_export_xlsx(page: ExportPageKind, data: dict[str, Any]) -> tuple[str, bytes]`（生成含「单店明细」「汇总与结构」「指标口径与勾稽说明」三张工作表的标准化 `.xlsx`，零明文 PII）
+
+## 17. `frontend/`（R04 · Vue 3 + TypeScript + Vite + ECharts 5）
+
+- 主题系统（`frontend/src/themes.ts`）：6 组浅色主调预设（`teal`、`azure`、`sand`、`lilac`、`rose`、`obsidian`），CSS 变量与 ECharts 色板同步联动，支持 `localStorage` 与 `/api/v1/auth/preferences` 持久化。
+- 四页固定看板与单店抽屉：`OverviewPage.vue`、`OnlineSalesPage.vue`、`MemberStructurePage.vue`、`MemberAssetsPage.vue`、`StoreDetailDrawer.vue`、`CaliberModal.vue`。
+- 数据管理与版本快照中心：`DataCenterView.vue`、`UpstreamConnModal.vue`（支持 WebOperon V1.1.1「只读 API Key（推荐）」与「账号密码 JWT」双模式配置、连通探测、一键跨机拉数、手工 ZIP/单表上传、24 表清单与只读原件下载、版本激活/重算/删除）。

@@ -1,0 +1,268 @@
+import type {
+  DashboardPageKey,
+  FilterOptionsResponse,
+  FilterState,
+  MemberAssetsResponse,
+  MemberStructureResponse,
+  OnlineSalesResponse,
+  OverviewResponse,
+  ReportCatalogItem,
+  SnapshotVersion,
+  StoreDetailResponse,
+  TokenResponse,
+  UpstreamConnection,
+  UpstreamConnectionUpsertPayload,
+  UserProfile
+} from "./types";
+import type { ThemeId } from "./themes";
+
+const TOKEN_STORAGE_KEY = "retailinsight_jwt_v1";
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+let onUnauthorizedCb: (() => void) | null = null;
+
+export function setUnauthorizedHandler(cb: () => void): void {
+  onUnauthorizedCb = cb;
+}
+
+export function getStoredToken(): string {
+  try {
+    return localStorage.getItem(TOKEN_STORAGE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function setStoredToken(token: string): void {
+  try {
+    if (token) localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    else localStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+async function requestJson<T>(path: string, init: RequestInit = {}, auth = true): Promise<T> {
+  const headers = new Headers(init.headers || {});
+  if (auth) {
+    const token = getStoredToken();
+    if (token) headers.set("Authorization", `Bearer ${token}`);
+  }
+  if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  const resp = await fetch(path, { ...init, headers });
+  if (resp.status === 401 && auth) {
+    setStoredToken("");
+    if (onUnauthorizedCb) onUnauthorizedCb();
+  }
+  const text = await resp.text();
+  let parsed: unknown = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = { detail: text };
+    }
+  }
+  if (!resp.ok) {
+    const detail =
+      typeof parsed === "object" && parsed && "detail" in parsed
+        ? String((parsed as { detail: unknown }).detail)
+        : `请求失败 (HTTP ${resp.status})`;
+    throw new ApiError(resp.status, detail);
+  }
+  return parsed as T;
+}
+
+async function downloadBinary(path: string, fallbackName: string): Promise<void> {
+  const headers = new Headers();
+  const token = getStoredToken();
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  const resp = await fetch(path, { headers });
+  if (resp.status === 401) {
+    setStoredToken("");
+    if (onUnauthorizedCb) onUnauthorizedCb();
+    throw new ApiError(401, "登录已过期，请重新登录");
+  }
+  if (!resp.ok) {
+    const txt = await resp.text();
+    throw new ApiError(resp.status, txt || `下载失败 (HTTP ${resp.status})`);
+  }
+  const disp = resp.headers.get("Content-Disposition") || "";
+  let filename = fallbackName;
+  const mUtf = disp.match(/filename\*=UTF-8''([^;]+)/i);
+  if (mUtf && mUtf[1]) {
+    try {
+      filename = decodeURIComponent(mUtf[1]);
+    } catch {
+      // ignore
+    }
+  } else {
+    const mAscii = disp.match(/filename="([^"]+)"/i);
+    if (mAscii && mAscii[1]) filename = mAscii[1];
+  }
+  const blob = await resp.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+function buildFilterQuery(flt: Partial<FilterState>): string {
+  const qs = new URLSearchParams();
+  if (flt.version_id) qs.set("version_id", flt.version_id);
+  if (flt.line) qs.set("line", flt.line);
+  if (flt.supervisor) qs.set("supervisor", flt.supervisor);
+  if (flt.brand) qs.set("brand", flt.brand);
+  if (flt.biz_type) qs.set("biz_type", flt.biz_type);
+  if (flt.hide_closed_zero !== undefined) qs.set("hide_closed_zero", String(flt.hide_closed_zero));
+  if (flt.keyword) qs.set("keyword", flt.keyword);
+  if (flt.sort_by) qs.set("sort_by", flt.sort_by);
+  if (flt.sort_asc !== undefined) qs.set("sort_asc", String(flt.sort_asc));
+  const str = qs.toString();
+  return str ? `?${str}` : "";
+}
+
+export const api = {
+  health: () => requestJson<{ status: string; version: string; db_dialect: string }>("/health", {}, false),
+
+  login: (username: string, password: string) =>
+    requestJson<TokenResponse>(
+      "/api/v1/auth/login",
+      { method: "POST", body: JSON.stringify({ username, password }) },
+      false
+    ),
+
+  getMe: () => requestJson<UserProfile>("/api/v1/auth/me"),
+
+  getPreferences: () => requestJson<{ preferences: { theme?: string } }>("/api/v1/auth/preferences"),
+
+  saveThemePreference: (theme: ThemeId) =>
+    requestJson<{ preferences: { theme?: string } }>("/api/v1/auth/preferences", {
+      method: "PUT",
+      body: JSON.stringify({ theme })
+    }),
+
+  getReportCatalog: () => requestJson<{ total: number; reports: ReportCatalogItem[] }>("/api/v1/catalog/reports"),
+
+  listUpstreamConnections: () => requestJson<{ connections: UpstreamConnection[] }>("/api/v1/upstream/connections"),
+
+  upsertUpstreamConnection: (payload: UpstreamConnectionUpsertPayload) =>
+    requestJson<{ connection: UpstreamConnection }>("/api/v1/upstream/connections", {
+      method: "PUT",
+      body: JSON.stringify(payload)
+    }),
+
+  probeUpstreamConnection: (connection_name?: string) =>
+    requestJson<{
+      ok: boolean;
+      auth_mode: string;
+      base_url: string;
+      tenant_id: string;
+      default_area_code: string;
+      recent_jobs_count: number;
+      latest_job_id: string | null;
+    }>("/api/v1/upstream/connections/probe", {
+      method: "POST",
+      body: JSON.stringify(connection_name ? { connection_name } : {})
+    }),
+
+  listSnapshots: (limit = 50) => requestJson<{ versions: SnapshotVersion[] }>(`/api/v1/snapshots?limit=${limit}`),
+
+  getSnapshot: (versionId: string) =>
+    requestJson<{ version: SnapshotVersion }>(`/api/v1/snapshots/${encodeURIComponent(versionId)}`),
+
+  syncWebOperon: (payload: {
+    connection_name?: string | null;
+    target_month?: string | null;
+    area_code?: string | null;
+    force_resync?: boolean;
+    activate?: boolean;
+  }) =>
+    requestJson<{ idempotent_reused: boolean; fallback_keys: string[]; version: SnapshotVersion }>(
+      "/api/v1/snapshots/sync",
+      { method: "POST", body: JSON.stringify(payload) }
+    ),
+
+  uploadSnapshotZip: (file: File, opts: { target_month?: string; title?: string; activate?: boolean } = {}) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    if (opts.target_month) fd.append("target_month", opts.target_month);
+    if (opts.title) fd.append("title", opts.title);
+    fd.append("activate", String(opts.activate ?? true));
+    return requestJson<{ version: SnapshotVersion }>("/api/v1/snapshots/upload-zip", { method: "POST", body: fd });
+  },
+
+  uploadSnapshotFiles: (files: File[], opts: { target_month?: string; title?: string; activate?: boolean } = {}) => {
+    const fd = new FormData();
+    files.forEach((f) => fd.append("files", f));
+    if (opts.target_month) fd.append("target_month", opts.target_month);
+    if (opts.title) fd.append("title", opts.title);
+    fd.append("activate", String(opts.activate ?? true));
+    return requestJson<{ version: SnapshotVersion }>("/api/v1/snapshots/upload-files", { method: "POST", body: fd });
+  },
+
+  activateSnapshot: (versionId: string) =>
+    requestJson<{ version: SnapshotVersion }>(`/api/v1/snapshots/${encodeURIComponent(versionId)}/activate`, {
+      method: "POST"
+    }),
+
+  deleteSnapshot: (versionId: string) =>
+    requestJson<{ deleted: boolean; version_id: string }>(`/api/v1/snapshots/${encodeURIComponent(versionId)}`, {
+      method: "DELETE"
+    }),
+
+  recomputeSnapshot: (versionId: string) =>
+    requestJson<{
+      version_id: string;
+      store_count: number;
+      daily_row_count: number;
+      segment_row_count: number;
+      parsed_report_count: number;
+    }>(`/api/v1/snapshots/${encodeURIComponent(versionId)}/recompute`, { method: "POST" }),
+
+  downloadSnapshotFile: (versionId: string, reportKey: string, fallbackName: string) =>
+    downloadBinary(
+      `/api/v1/snapshots/${encodeURIComponent(versionId)}/files/${encodeURIComponent(reportKey)}`,
+      fallbackName
+    ),
+
+  getDashboardFilters: (versionId?: string) =>
+    requestJson<FilterOptionsResponse>(
+      `/api/v1/dashboard/filters${versionId ? `?version_id=${encodeURIComponent(versionId)}` : ""}`
+    ),
+
+  getOverview: (flt: FilterState) => requestJson<OverviewResponse>(`/api/v1/dashboard/overview${buildFilterQuery(flt)}`),
+
+  getOnlineSales: (flt: FilterState) =>
+    requestJson<OnlineSalesResponse>(`/api/v1/dashboard/online-sales${buildFilterQuery(flt)}`),
+
+  getMemberStructure: (flt: FilterState) =>
+    requestJson<MemberStructureResponse>(`/api/v1/dashboard/member-structure${buildFilterQuery(flt)}`),
+
+  getMemberAssets: (flt: FilterState) =>
+    requestJson<MemberAssetsResponse>(`/api/v1/dashboard/member-assets${buildFilterQuery(flt)}`),
+
+  getStoreDetail: (storeName: string, versionId?: string) =>
+    requestJson<StoreDetailResponse>(
+      `/api/v1/dashboard/stores/${encodeURIComponent(storeName)}${versionId ? `?version_id=${encodeURIComponent(versionId)}` : ""}`
+    ),
+
+  exportDashboardXlsx: (page: DashboardPageKey, flt: FilterState) => {
+    const base = buildFilterQuery(flt);
+    const sep = base ? "&" : "?";
+    return downloadBinary(`/api/v1/dashboard/export-xlsx${base}${sep}page=${encodeURIComponent(page)}`, `看板导出_${page}.xlsx`);
+  }
+};

@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import os
+from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
 
 from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Query, UploadFile, status
-from fastapi.responses import StreamingResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, Response, StreamingResponse
 import httpx
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
 
 from backend.auth import (
     AuthError,
@@ -32,14 +36,16 @@ from backend.schemas import (
     TokenResponse,
     UpstreamConnectionProbeRequest,
     UpstreamConnectionUpsertRequest,
+    UserPreferencesUpdateRequest,
     UserProfileResponse,
     WebOperonSyncRequest,
 )
 from backend.version import APP_VERSION
 from core.db_engine import create_db_engine
-from core.db_models import init_database
+from core.db_models import UserORM, init_database
 from core.etl_pipeline import EtlError, RetailEtlPipeline
 from core.excel_reader import ExcelSecurityError
+from core.export_excel import ExportPageKind, build_dashboard_export_xlsx
 from core.metrics_engine import DashboardFilter, MetricsEngine, MetricsNotFoundError
 from core.report_catalog import EXPECTED_REPORT_COUNT, REPORT_CATALOG
 from core.rules_store import RuleStore
@@ -95,6 +101,19 @@ def create_backend_app(
     )
 
     app = FastAPI(title="RetailInsight-Agent", version=APP_VERSION)
+    cors_raw = os.environ.get(
+        "CORS_ALLOW_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173" if cfg.model_env.lower() != "prod" else "",
+    ).strip()
+    cors_origins = [x.strip() for x in cors_raw.split(",") if x.strip()]
+    if cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=cors_origins,
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
     app.state.settings = cfg
     app.state.engine = db_engine
     app.state.auth_service = auth_service
@@ -154,6 +173,28 @@ def create_backend_app(
             role=user.role,
             scope_supervisors=list(user.scope_supervisors),
         )
+
+    @app.get("/api/v1/auth/preferences")
+    def get_preferences(user: AuthenticatedUser = Depends(authenticate_bearer)) -> dict[str, Any]:
+        with Session(db_engine) as session:
+            row = session.execute(select(UserORM).where(UserORM.id == user.user_id)).scalar_one_or_none()
+            prefs = json.loads((row.preferences_json if row else "{}") or "{}")
+            return {"preferences": prefs}
+
+    @app.put("/api/v1/auth/preferences")
+    def update_preferences(
+        payload: UserPreferencesUpdateRequest,
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        with Session(db_engine) as session:
+            row = session.execute(select(UserORM).where(UserORM.id == user.user_id)).scalar_one_or_none()
+            if row is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+            prefs = json.loads(row.preferences_json or "{}")
+            prefs["theme"] = payload.theme
+            row.preferences_json = json.dumps(prefs, ensure_ascii=False)
+            session.commit()
+            return {"preferences": prefs}
 
     # ------------------------------------------------------------------
     # 24 表标准目录
@@ -632,5 +673,67 @@ def create_backend_app(
             return metrics_engine.get_store_detail(store_name, flt)
         except MetricsNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+
+    @app.get("/api/v1/dashboard/export-xlsx")
+    def export_dashboard_xlsx(
+        page: ExportPageKind = Query(default="overview"),
+        version_id: str | None = Query(default=None),
+        line: str | None = Query(default=None),
+        supervisor: str | None = Query(default=None),
+        brand: str | None = Query(default=None),
+        biz_type: str | None = Query(default=None),
+        hide_closed_zero: bool = Query(default=True),
+        keyword: str = Query(default=""),
+        sort_by: str | None = Query(default=None),
+        sort_asc: bool = Query(default=False),
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> Response:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        flt = _build_dashboard_filter(
+            user,
+            version_id=version_id,
+            line=line,
+            supervisor=supervisor,
+            brand=brand,
+            biz_type=biz_type,
+            hide_closed_zero=hide_closed_zero,
+            keyword=keyword,
+            sort_by=sort_by,
+            sort_asc=sort_asc,
+        )
+        try:
+            if page == "overview":
+                payload = metrics_engine.get_overview(flt)
+            elif page == "online_sales":
+                payload = metrics_engine.get_online_sales(flt)
+            elif page == "member_structure":
+                payload = metrics_engine.get_member_structure(flt)
+            else:
+                payload = metrics_engine.get_member_assets(flt)
+        except MetricsNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+
+        filename, xlsx_bytes = build_dashboard_export_xlsx(page, payload)
+        return Response(
+            content=xlsx_bytes,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": _attachment_disposition(filename)},
+        )
+
+    # ------------------------------------------------------------------
+    # R04 · 静态前端构建产物 SPA 托管（存在 frontend/dist 时自动生效）
+    # ------------------------------------------------------------------
+    dist_dir = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+    if (dist_dir / "index.html").is_file():
+        dist_root = dist_dir.resolve()
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        def serve_spa(full_path: str) -> Any:
+            if full_path.startswith("api/") or full_path == "health":
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+            candidate = (dist_root / full_path).resolve()
+            if full_path and dist_root in candidate.parents and candidate.is_file():
+                return FileResponse(candidate)
+            return FileResponse(dist_root / "index.html")
 
     return app

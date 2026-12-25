@@ -85,3 +85,9 @@ class RecomputeSnapshotResponse(BaseModel):
     segment_row_count: int
     parsed_report_count: int
     already_materialized: bool
+
+
+class UserPreferencesUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    theme: str = Field(default="teal", min_length=1, max_length=32)

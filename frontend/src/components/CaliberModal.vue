@@ -1,0 +1,63 @@
+<script setup lang="ts">
+import type { FilterOptionsResponse } from "../types";
+
+const props = defineProps<{
+  visible: boolean;
+  options: FilterOptionsResponse | null;
+}>();
+
+const emit = defineEmits<{
+  (e: "close"): void;
+}>();
+</script>
+
+<template>
+  <div v-if="props.visible" class="modal-mask" @click.self="emit('close')">
+    <div class="modal-card">
+      <div class="dlg-h">
+        <h3>指标口径与 24 表确定性勾稽说明</h3>
+        <button type="button" class="btn" @click="emit('close')">关闭</button>
+      </div>
+      <div class="dlg-b">
+        <p v-if="props.options">
+          <b>当前版本</b>：<code>{{ props.options.version.version_id }}</code>
+          （上游批次 <code>{{ props.options.version.upstream_job_id || "手工上传" }}</code>，
+          周期 <b>{{ props.options.version.period_start }} ～ {{ props.options.version.period_end }}</b>，
+          规则哈希 <code>{{ props.options.rule.rule_hash }}</code>）。
+        </p>
+        <p v-if="props.options?.version.four_way_sales_wan">
+          <b>四方精确勾稽</b>：<code>2106</code> 全渠道总销售 = <code>4203</code> 区域 =
+          <code>2101</code> 区域/店铺 = <code>4406</code> 门店总销售 =
+          <b>{{ props.options.version.four_way_sales_wan }} 万元</b>（小数点后 6 位零误差，Decimal 核算）。
+        </p>
+        <ul>
+          <li>
+            <b>数据概览</b>：门店同期默认取 <code>2101_店铺明细</code>（确认为撤店差异，规则层支持切
+            <code>4204</code>）；品牌 <code>L</code> 自动并入 <code>N</code>，条线统一
+            <code>KR / N / XCEM</code>，全站统一称谓「运营负责人」；每日趋势取
+            <code>2106_current</code> 全渠道整体业绩并对照 <code>2106_prior</code> 去年同期。
+          </li>
+          <li>
+            <b>线上销售</b>：拆分「EEKA 商城」与「品牌商城小程序」业绩并展示占比总业绩，同比对照
+            <code>2106_prior</code>；企微添加双口径同返（累计已加 / 期间新加）；EC 朋友圈/群发已剔除「无需发送」与「创建失败」；邀约维护默认统计核心 5 类（金卡/黑金卡常规及 30 天降级 + 有效休眠生日维护）。
+          </li>
+          <li>
+            <b>会员结构</b>：全量会员数取 <code>4104</code>（已物理剥离合计行防双算），消费与卡级同比取
+            <code>4113</code> 当/同期；消费时长 400 天以上合并为「无效 (400天以上)」（<code>4302</code>
+            同源）；「金卡生日顾客人数」因 BI 无独立交叉数据源透明标 <code>—</code>，严禁倒推估算。
+          </li>
+          <li>
+            <b>会员资产</b>：储值充值取 <code>4404</code> 本金、提货取 <code>POS</code> 本金消费、储值余额取
+            <code>4404</code> 余额表；按客户拍板取消期初积分，统一按 <code>消化积分 ÷ 新增积分</code>
+            计算积分消化率；礼品核销取 <code>4406/4407</code>（已剥离「整体 - 汇总」末行），金卡生日礼品板块明确标注为「金卡+礼品参考（BI 暂无单独生日礼品维度）」。
+          </li>
+          <li>
+            <b>安全红线</b>：全部数值 100% 由确定性后端 <code>Decimal</code> 聚合后现算比率，分母为 0
+            统一展示 <code>—</code>；<code>4113/4407/4404/POS/2106</code> 敏感 PII 入库即执行加盐
+            HMAC-SHA256 脱敏哈希，原件落盘只读不可变。
+          </li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</template>
