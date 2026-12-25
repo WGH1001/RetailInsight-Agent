@@ -93,9 +93,18 @@ export interface SnapshotVersion {
   parsed_failed_count: number;
   reconciliation: Record<string, unknown> & {
     all_passed?: boolean;
+    core_sales_exact_match?: boolean;
+    bi_4406_sales_reference_match?: boolean | null;
+    bi_4406_sales_diff_wan?: string | null;
+    bi_4406_summary_match?: boolean;
+    bi_4407_summary_match?: boolean;
+    bi_4104_summary_match?: boolean;
     four_way_sales_wan?: {
       exact_match?: boolean;
+      core_exact_match?: boolean;
+      all_five_exact_match?: boolean;
       sources?: Record<string, string | null>;
+      core_sources?: Record<string, string | null>;
     };
   };
   files: SnapshotFileItem[];

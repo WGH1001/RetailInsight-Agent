@@ -24,9 +24,120 @@ const fileKw = ref("");
 const busyAction = ref("");
 const notice = ref<{ kind: "ok" | "err"; text: string } | null>(null);
 const connModalOpen = ref(false);
+const reconcileModalVersion = ref<SnapshotVersion | null>(null);
 const syncMonth = ref("");
 const zipInputRef = ref<HTMLInputElement | null>(null);
 const filesInputRef = ref<HTMLInputElement | null>(null);
+
+type ReconcileKind = "ok" | "warn" | "err" | "muted";
+interface ReconcileBadge {
+  label: string;
+  short: string;
+  kind: ReconcileKind;
+}
+
+function roleLabel(role: string): string {
+  if (role === "ADMIN") return "管理员";
+  if (role === "ANALYST") return "分析师";
+  if (role === "VIEWER") return "只读";
+  return role;
+}
+
+function systemLabel(sys: string): string {
+  if (sys === "ALL") return "全部 (24)";
+  if (sys === "bi_finereport") return "BI 常规报表";
+  if (sys === "bi_finebi") return "BI 仪表板";
+  if (sys === "pos") return "POS 系统";
+  if (sys === "ec") return "企微 EC";
+  return sys;
+}
+
+function getReconcileStatus(v: SnapshotVersion | null): ReconcileBadge {
+  if (!v) return { label: "暂无数据", short: "无数据", kind: "muted" };
+  if (v.parsed_ok_count < 24) {
+    return {
+      label: `存在缺表（${v.parsed_ok_count}/24）`,
+      short: `缺表(${v.parsed_ok_count}/24)`,
+      kind: "warn"
+    };
+  }
+  const rec = v.reconciliation;
+  if (!rec?.all_passed) {
+    return { label: "核心核对异常", short: "核对异常", kind: "err" };
+  }
+  if (rec.bi_4406_sales_reference_match === false) {
+    return { label: "核心通过 · 参考项有差", short: "核心通过(参考有差)", kind: "warn" };
+  }
+  return { label: "零误差通过", short: "零误差通过", kind: "ok" };
+}
+
+function openReconcileModal(v: SnapshotVersion | null): void {
+  if (!v) return;
+  reconcileModalVersion.value = v;
+}
+
+function formatSignedWanStr(diffStr: string | null | undefined): string {
+  if (!diffStr) return "—";
+  const clean = diffStr.trim();
+  if (!clean) return "—";
+  if (clean === "0.000000" || clean === "0" || Number(clean) === 0) return "0.000000（一致）";
+  return clean.startsWith("-") || clean.startsWith("+") ? `${clean} 万` : `+${clean} 万`;
+}
+
+const CORE_SOURCE_LABELS: { key: string; label: string }[] = [
+  { key: "bi_2106_current", label: "2106 商品及会员自由查询（全渠道）" },
+  { key: "bi_4203_current", label: "4203 区域销售计划达成" },
+  { key: "bi_2101_area_current", label: "2101 销售计划达成（区域）" },
+  { key: "bi_2101_store_current", label: "2101 销售计划达成（店铺明细汇总）" }
+];
+
+const reconcileDetail = computed(() => {
+  const v = reconcileModalVersion.value;
+  if (!v) return null;
+  const rec = v.reconciliation || {};
+  const fw = rec.four_way_sales_wan || { sources: {}, exact_match: false };
+  const allSrc = fw.sources || {};
+  const coreSrc = fw.core_sources || allSrc;
+  const baseline =
+    coreSrc.bi_2106_current ??
+    CORE_SOURCE_LABELS.map((x) => coreSrc[x.key]).find((val) => val !== null && val !== undefined) ??
+    null;
+
+  const coreRows = CORE_SOURCE_LABELS.map((item) => {
+    const val = coreSrc[item.key] ?? allSrc[item.key] ?? null;
+    let diffText = "—";
+    let matched: boolean | null = null;
+    if (val !== null && val !== undefined && baseline !== null && baseline !== undefined) {
+      if (val === baseline) {
+        diffText = "0.000000（一致）";
+        matched = true;
+      } else {
+        const diffNum = Number(val) - Number(baseline);
+        diffText = `${diffNum >= 0 ? "+" : ""}${diffNum.toFixed(6)} 万`;
+        matched = false;
+      }
+    }
+    return { key: item.key, label: item.label, val, diffText, matched };
+  });
+
+  const ref4406Val = allSrc.bi_4406_current ?? null;
+  const summaryChecks = [
+    { label: "4406 礼品核销门店表「整体 - 汇总」行核验", passed: rec.bi_4406_summary_match },
+    { label: "4407 礼品核销明细表「整体 - 汇总」行核验", passed: rec.bi_4407_summary_match },
+    { label: "4104 会员资产表合计行核验", passed: rec.bi_4104_summary_match }
+  ];
+
+  return {
+    version: v,
+    status: getReconcileStatus(v),
+    baseline,
+    coreRows,
+    ref4406Val,
+    ref4406Match: rec.bi_4406_sales_reference_match ?? null,
+    ref4406DiffText: formatSignedWanStr(rec.bi_4406_sales_diff_wan),
+    summaryChecks
+  };
+});
 
 const canWrite = computed(() => props.user.role === "ADMIN" || props.user.role === "ANALYST");
 const isAdmin = computed(() => props.user.role === "ADMIN");
@@ -79,13 +190,21 @@ const inspectedRows = computed(() => {
 });
 
 const inspectedStats = computed(() => {
-  const files = inspectedVersion.value?.files || [];
+  const ver = inspectedVersion.value;
+  const files = ver?.files || [];
   const totalRows = files.reduce((a, f) => a + (f.row_count || 0), 0);
   const totalBytes = files.reduce((a, f) => a + (f.size_bytes || 0), 0);
   const piiCount = catalog.value.filter((c) => c.contains_pii).length;
-  const fourWaySrc = inspectedVersion.value?.reconciliation?.four_way_sales_wan?.sources || {};
-  const fourWayVal = Object.values(fourWaySrc).find((v) => v !== null && v !== undefined) || null;
-  return { totalRows, totalBytes, piiCount, fourWayVal };
+  const rec = ver?.reconciliation;
+  const coreSrc = rec?.four_way_sales_wan?.core_sources || rec?.four_way_sales_wan?.sources || {};
+  const fourWayVal =
+    coreSrc.bi_2106_current ??
+    Object.values(coreSrc).find((v) => v !== null && v !== undefined) ??
+    null;
+  const status = getReconcileStatus(ver);
+  const refMatch = rec?.bi_4406_sales_reference_match ?? null;
+  const refDiff = rec?.bi_4406_sales_diff_wan ?? null;
+  return { totalRows, totalBytes, piiCount, fourWayVal, status, refMatch, refDiff };
 });
 
 async function loadMeta(): Promise<void> {
@@ -123,10 +242,10 @@ async function handleProbe(): Promise<void> {
   try {
     const res = await api.probeUpstreamConnection();
     showOk(
-      `WebOperon 连通成功（${res.base_url} · 认证：${res.auth_mode === "api_key" ? "只读 X-API-Key" : "JWT"} · 最新批次：${res.latest_job_id || "暂无"}）`
+      `行者采集（WebOperon）连通成功（${res.base_url} · 认证：${res.auth_mode === "api_key" ? "只读密钥" : "账号登录"} · 最新批次：${res.latest_job_id || "暂无"}）`
     );
   } catch (err) {
-    showErr(err, "探测上游连接失败");
+    showErr(err, "探测上游采集系统连接失败");
   } finally {
     busyAction.value = "";
   }
@@ -140,13 +259,13 @@ async function handleSync(): Promise<void> {
       target_month: syncMonth.value.trim() || null,
       activate: true
     });
-    const reused = res.idempotent_reused ? "（同批次 SHA-256 一致，已幂等复用）" : "";
-    const fb = res.fallback_keys.length ? `，单文件降级补拉 ${res.fallback_keys.length} 表` : "";
-    showOk(`拉数入库完成：版本 ${res.version.version_id}（${res.version.parsed_ok_count}/24 成功${fb}）${reused}`);
+    const reused = res.idempotent_reused ? "（同批次文件校验一致，已直接复用）" : "";
+    const fb = res.fallback_keys.length ? `，自动单表补拉 ${res.fallback_keys.length} 表` : "";
+    showOk(`同步入库完成：${res.version.title || res.version.version_id}（${res.version.parsed_ok_count}/24 成功${fb}）${reused}`);
     inspectedVersionId.value = res.version.version_id;
     emit("refresh-all");
   } catch (err) {
-    showErr(err, "WebOperon 跨机拉数失败");
+    showErr(err, "行者采集跨机拉数失败");
   } finally {
     busyAction.value = "";
   }
@@ -254,7 +373,7 @@ function onConnSaved(msg: string): void {
       <div class="title-wrap">
         <h1>数据管理与版本快照中心</h1>
         <span class="submeta">
-          WebOperon V1.1.1 跨机直采（支持只读 X-API-Key / JWT）· 手工 ZIP/单表兜底 · 原件只读不可变
+          行者采集（WebOperon）跨机同步（支持只读密钥 / 账号登录）· 手工 ZIP/Excel 兜底 · 原件只读保护
         </span>
       </div>
       <div class="filters">
@@ -269,14 +388,18 @@ function onConnSaved(msg: string): void {
       <div class="box kpi hero">
         <div class="k-lbl">
           <span>当前激活版本</span>
-          <span>原件只读不可变</span>
+          <span>原件只读保护</span>
         </div>
-        <div class="k-val" style="font-size: 19px; line-height: 1.45">
-          {{ activeVersion?.version_id || "尚未入库数据" }}
+        <div
+          class="k-val"
+          style="font-size: 17px; line-height: 1.45"
+          :title="activeVersion ? `版本编号：${activeVersion.version_id}${activeVersion.upstream_job_id ? ` · 批次：${activeVersion.upstream_job_id}` : ''}` : ''"
+        >
+          {{ activeVersion?.title || activeVersion?.version_id || "尚未入库数据" }}
         </div>
         <div class="k-sub">
           <span>周期 <b>{{ activeVersion ? `${activeVersion.period_start || activeVersion.target_month} ～ ${activeVersion.period_end || ""}` : "—" }}</b></span>
-          <span>{{ activeVersion?.upstream_job_id || activeVersion?.source_type || "待接入" }}</span>
+          <span>{{ activeVersion ? (activeVersion.source_type === "weboperon" ? "行者采集" : "手工上传") : "待接入" }}</span>
         </div>
       </div>
 
@@ -292,26 +415,38 @@ function onConnSaved(msg: string): void {
         </div>
       </div>
 
-      <div class="box kpi">
+      <div
+        class="box kpi"
+        :class="{ 'kpi-clickable': !!inspectedVersion }"
+        :title="inspectedVersion ? '点击查看各数据源精确万元数值与差额明细' : ''"
+        @click="openReconcileModal(inspectedVersion)"
+      >
         <div class="k-lbl">
-          <span>四方精确勾稽校验</span>
-          <span class="pill" :class="{ warn: inspectedVersion && !inspectedVersion.reconciliation?.all_passed }">
-            {{ inspectedVersion?.reconciliation?.all_passed ? "零误差通过" : "待完整24表" }}
+          <span>多源销售核对校验</span>
+          <span class="pill" :class="inspectedStats.status.kind">
+            {{ inspectedStats.status.label }}
           </span>
         </div>
         <div class="k-val" style="font-size: 24px">
           {{ inspectedStats.fourWayVal || "—" }}<span class="k-unit">万元</span>
         </div>
-        <div class="k-sub"><span>2106 = 4203 = 2101 = 4406（Decimal 6 位）</span></div>
+        <div class="k-sub">
+          <span v-if="inspectedStats.refMatch === false">
+            核心 4 表零误差 · 4406 参考差 {{ formatSignedWanStr(inspectedStats.refDiff) }}（点击查看 ↗）
+          </span>
+          <span v-else>
+            2106 = 4203 = 2101区域 = 2101店铺（高精度核对 · 点击查看 ↗）
+          </span>
+        </div>
       </div>
 
       <div class="box kpi">
         <div class="k-lbl">
-          <span>隐私安全与 PII 脱敏</span>
-          <span class="pill">0 明文 PII</span>
+          <span>隐私安全与客资脱敏</span>
+          <span class="pill">零明文隐私</span>
         </div>
-        <div class="k-val">{{ inspectedStats.piiCount }} / 24<span class="k-unit">表强制脱敏</span></div>
-        <div class="k-sub"><span>HMAC-SHA256 哈希 · 汇总行物理剥离</span></div>
+        <div class="k-val">{{ inspectedStats.piiCount }} / 24<span class="k-unit">表自动脱敏</span></div>
+        <div class="k-sub"><span>隐私加密脱敏 · 汇总行自动剔除</span></div>
       </div>
     </div>
 
@@ -319,20 +454,20 @@ function onConnSaved(msg: string): void {
     <div class="two-col eq">
       <div class="box">
         <div class="card-h">
-          <h2>数据接入控制面（WebOperon 跨机拉数 & 手工兜底）</h2>
-          <small v-if="!canWrite">当前角色 {{ props.user.role }} 仅可只读查看</small>
+          <h2>数据接入控制面（行者采集跨机拉数 & 手工上传）</h2>
+          <small v-if="!canWrite">当前角色「{{ roleLabel(props.user.role) }}」仅可只读查看</small>
         </div>
         <div class="chart-body">
           <div class="conn-summary">
             <div>
-              <b>当前上游连接：</b>
+              <b>当前上游采集系统：</b>
               <template v-if="defaultConn">
                 <code>{{ defaultConn.name }}</code> · {{ defaultConn.base_url }}
                 <span class="tag ok" style="margin-left: 6px">
-                  {{ defaultConn.auth_mode === "api_key" ? "只读 X-API-Key" : "账号密码 JWT" }}
+                  {{ defaultConn.auth_mode === "api_key" ? "只读密钥" : "账号登录" }}
                 </span>
               </template>
-              <span v-else style="color: var(--muted)">尚未配置 WebOperon 上游连接</span>
+              <span v-else style="color: var(--muted)">尚未配置行者采集（WebOperon）连接</span>
             </div>
             <div style="display: flex; gap: 6px">
               <button v-if="isAdmin" type="button" class="btn" @click="connModalOpen = true">
@@ -364,7 +499,7 @@ function onConnSaved(msg: string): void {
               :disabled="!canWrite || !defaultConn || !!busyAction"
               @click="handleSync"
             >
-              {{ busyAction === "sync" ? "正在拉取并核验 SHA-256..." : "一键跨机拉取 WebOperon 24 表" }}
+              {{ busyAction === "sync" ? "正在拉取并校验文件完整性..." : "一键拉取行者采集 24 表" }}
             </button>
             <button
               type="button"
@@ -387,9 +522,9 @@ function onConnSaved(msg: string): void {
           </div>
 
           <div class="sec-note">
-            <b>防幻觉与安全红线：</b>
-            跨机拉取自动强校验每份报表 <code>SHA-256</code>（缺件或异常自动降级单文件补拉，仍不匹配则 fail-closed 拒收）；
-            原件落盘置只读保护；<code>4113/4407/4404/POS/2106</code> 敏感 PII 入库即执行加盐 HMAC-SHA256 哈希。
+            <b>数据准确与隐私保护：</b>
+            跨机拉取自动核验每份报表文件校验码（缺件或异常自动单表补拉，仍不一致则校验异常自动拒收）；
+            原始报表落盘只读保护；<code>4113/4407/4404/POS/2106</code> 含客资报表入库即执行隐私加密脱敏。
           </div>
         </div>
       </div>
@@ -403,11 +538,11 @@ function onConnSaved(msg: string): void {
           <table>
             <thead>
               <tr>
-                <th>版本 ID / 标题</th>
+                <th>版本名称 / 编号</th>
                 <th>来源</th>
-                <th>周期</th>
+                <th>月份</th>
                 <th>表数</th>
-                <th>勾稽</th>
+                <th>核对状态</th>
                 <th>操作</th>
               </tr>
             </thead>
@@ -419,19 +554,29 @@ function onConnSaved(msg: string): void {
                   background: inspectedVersion?.version_id === v.version_id ? 'var(--tint)' : '',
                   cursor: 'pointer'
                 }"
+                :title="`版本编号：${v.version_id}${v.upstream_job_id ? ` · 上游批次：${v.upstream_job_id}` : ''}`"
                 @click="inspectedVersionId = v.version_id"
               >
                 <td>
-                  <code>{{ v.version_id }}</code>
-                  <div style="font-size: 11.5px; color: var(--muted)">{{ v.title }}</div>
+                  <div style="font-weight: 600">{{ v.title || v.version_id }}</div>
+                  <div style="font-size: 11px; color: var(--muted)">
+                    <code>{{ v.version_id }}</code>
+                    <span v-if="v.upstream_job_id"> · {{ v.upstream_job_id }}</span>
+                  </div>
                 </td>
-                <td>{{ v.source_type === "weboperon" ? "WebOperon" : "手工上传" }}</td>
+                <td>{{ v.source_type === "weboperon" ? "行者采集" : "手工上传" }}</td>
                 <td>{{ v.target_month || "—" }}</td>
                 <td><b>{{ v.parsed_ok_count }}</b> / {{ v.file_count }}</td>
-                <td>
-                  <span class="tag" :class="v.reconciliation?.all_passed ? 'ok' : 'pii'">
-                    {{ v.reconciliation?.all_passed ? "通过" : "部分" }}
-                  </span>
+                <td @click.stop>
+                  <button
+                    type="button"
+                    class="tag badge-btn"
+                    :class="getReconcileStatus(v).kind"
+                    title="点击查看各表高精度核对明细"
+                    @click="openReconcileModal(v)"
+                  >
+                    {{ getReconcileStatus(v).short }}
+                  </button>
                 </td>
                 <td @click.stop>
                   <span v-if="v.is_active" class="pill" style="margin-right: 4px">当前激活</span>
@@ -469,7 +614,7 @@ function onConnSaved(msg: string): void {
               </tr>
               <tr v-if="props.snapshots.length === 0">
                 <td colspan="6" style="text-align: center; padding: 24px; color: var(--muted)">
-                  暂无数据快照，请先点击左侧一键拉取 WebOperon 或上传 ZIP/Excel
+                  暂无数据快照，请先点击左侧一键拉取行者采集（WebOperon）或上传 ZIP/Excel
                 </td>
               </tr>
             </tbody>
@@ -495,15 +640,7 @@ function onConnSaved(msg: string): void {
               :class="{ on: sysFilter === sys }"
               @click="sysFilter = sys"
             >
-              {{
-                sys === "ALL"
-                  ? "全部 (24)"
-                  : sys === "bi_finereport"
-                    ? "BI FineReport"
-                    : sys === "bi_finebi"
-                      ? "BI FineBI"
-                      : sys.toUpperCase()
-              }}
+              {{ systemLabel(sys) }}
             </button>
           </div>
           <input v-model="fileKw" class="search" placeholder="搜索表号 / 报表名" />
@@ -522,7 +659,7 @@ function onConnSaved(msg: string): void {
               <th>解析行数</th>
               <th>文件大小</th>
               <th style="text-align: left">安全与清洗规则</th>
-              <th>SHA-256(前12位)</th>
+              <th>文件校验码</th>
               <th>状态 / 原件</th>
             </tr>
           </thead>
@@ -531,14 +668,14 @@ function onConnSaved(msg: string): void {
               <td>{{ row.idx }}</td>
               <td><code>{{ row.report_key }}</code></td>
               <td style="text-align: left; font-weight: 600">{{ row.name }}</td>
-              <td>{{ row.system }}</td>
+              <td>{{ systemLabel(row.system) }}</td>
               <td>{{ row.period }}</td>
               <td>{{ row.file ? fmtNum(row.file.row_count) : "—" }}</td>
               <td>{{ row.file ? fmtSize(row.file.size_bytes) : "—" }}</td>
               <td style="text-align: left">
-                <span v-if="row.contains_pii" class="tag pii">PII 哈希脱敏</span>
-                <span class="tag strip">剥离汇总行</span>
-                <span class="tag ok">{{ row.file_ext === ".xlsx" ? "reset_dimensions" : "xlrd" }}</span>
+                <span v-if="row.contains_pii" class="tag pii">隐私脱敏</span>
+                <span class="tag strip">剔除汇总行</span>
+                <span class="tag ok">{{ row.file_ext === ".xlsx" ? "全量读取校验" : "旧版表格兼容" }}</span>
               </td>
               <td><code>{{ row.file ? row.file.sha256.slice(0, 12) : "—" }}</code></td>
               <td>
@@ -563,8 +700,103 @@ function onConnSaved(msg: string): void {
       </div>
 
       <div class="foot-note">
-        <span>标准目录已锁定 WebOperon-Agent V1.1.0 / V1.1.1（W35.8）共 {{ catalogMap.size || 24 }} 份标准报表契约。</span>
+        <span>标准目录已锁定行者采集（WebOperon）共 {{ catalogMap.size || 24 }} 份标准报表契约。</span>
         <button type="button" class="btn" @click="emit('open-caliber')">查看完整口径说明 ↗</button>
+      </div>
+    </div>
+
+    <!-- 多源核对明细弹窗 -->
+    <div v-if="reconcileDetail" class="modal-mask" @click.self="reconcileModalVersion = null">
+      <div class="modal-card" style="max-width: 760px">
+        <div class="dlg-h">
+          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
+            <h3 style="margin: 0">多源销售与汇总核对明细</h3>
+            <span class="pill" :class="reconcileDetail.status.kind">{{ reconcileDetail.status.label }}</span>
+          </div>
+          <button type="button" class="btn" @click="reconcileModalVersion = null">关闭</button>
+        </div>
+        <div class="dlg-b">
+          <p style="margin-top: 0; font-size: 13px; color: var(--muted)">
+            <b>快照版本：</b>{{ reconcileDetail.version.title || reconcileDetail.version.version_id }}
+            （编号 <code>{{ reconcileDetail.version.version_id }}</code>
+            <template v-if="reconcileDetail.version.upstream_job_id">
+              · 上游批次 <code>{{ reconcileDetail.version.upstream_job_id }}</code>
+            </template>
+            · 已成功解析 <b>{{ reconcileDetail.version.parsed_ok_count }} / 24</b> 表）
+          </p>
+
+          <h4 class="rec-sec-title">一、核心四方销售核对（高精度 6 位小数）</h4>
+          <table class="rec-table">
+            <thead>
+              <tr>
+                <th style="text-align: left">数据源报表</th>
+                <th>核算销售额（万元）</th>
+                <th>与 2106 基准差额</th>
+                <th>核对结论</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="item in reconcileDetail.coreRows" :key="item.key">
+                <td style="text-align: left; font-weight: 600">{{ item.label }}</td>
+                <td><code>{{ item.val ?? "—" }}</code></td>
+                <td>{{ item.diffText }}</td>
+                <td>
+                  <span v-if="item.matched === true" class="tag ok">零误差一致</span>
+                  <span v-else-if="item.matched === false" class="tag err">存在差额</span>
+                  <span v-else class="tag strip">未包含</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+
+          <h4 class="rec-sec-title">二、参考交叉对照项（BI 礼品主题表）</h4>
+          <table class="rec-table">
+            <thead>
+              <tr>
+                <th style="text-align: left">参考数据源</th>
+                <th>参考门店总销售额（万元）</th>
+                <th>与核心四表差额</th>
+                <th>状态</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td style="text-align: left; font-weight: 600">4406 礼品核销门店表（参考总销售列）</td>
+                <td><code>{{ reconcileDetail.ref4406Val ?? "—" }}</code></td>
+                <td>{{ reconcileDetail.ref4406DiffText }}</td>
+                <td>
+                  <span v-if="reconcileDetail.ref4406Match === true" class="tag ok">与核心一致</span>
+                  <span v-else-if="reconcileDetail.ref4406Match === false" class="tag warn">刷新时差参考</span>
+                  <span v-else class="tag strip">未包含</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <div v-if="reconcileDetail.ref4406Match === false" class="sec-note" style="margin-top: 8px">
+            <b>差额说明：</b>4406 礼品核销门店表附带的「门店总销售额」列受 BI 主题表底层定时刷新时差影响，可能与 2106/4203/2101 等核心销售表存在差异；
+            系统仅将其作为参考交叉提示，不影响 24 表核心经营核算与销售总达成精度。
+          </div>
+
+          <h4 class="rec-sec-title">三、自带汇总行剥离自检</h4>
+          <table class="rec-table">
+            <thead>
+              <tr>
+                <th style="text-align: left">校验项目</th>
+                <th>核验结果</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="chk in reconcileDetail.summaryChecks" :key="chk.label">
+                <td style="text-align: left">{{ chk.label }}</td>
+                <td>
+                  <span v-if="chk.passed === true" class="tag ok">明细加总与汇总行一致</span>
+                  <span v-else-if="chk.passed === false" class="tag err">核验不一致</span>
+                  <span v-else class="tag strip">未包含该表</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
 
@@ -578,6 +810,53 @@ function onConnSaved(msg: string): void {
 </template>
 
 <style scoped>
+.kpi-clickable {
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.kpi-clickable:hover {
+  border-color: var(--accent);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
+}
+
+.badge-btn {
+  border: 0;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.badge-btn:hover {
+  filter: brightness(0.95);
+}
+
+.tag.warn,
+.pill.warn {
+  background: rgba(217, 119, 6, 0.12);
+  color: #b45309;
+}
+
+.pill.err {
+  background: rgba(220, 38, 38, 0.12);
+  color: #b91c1c;
+}
+
+.pill.ok {
+  background: rgba(22, 163, 74, 0.12);
+  color: #15803d;
+}
+
+.rec-sec-title {
+  margin: 14px 0 8px;
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+.rec-table {
+  width: 100%;
+  margin-bottom: 6px;
+}
+
 .conn-summary {
   display: flex;
   justify-content: space-between;

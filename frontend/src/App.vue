@@ -200,12 +200,23 @@ function toggleDim(dim: "line" | "supervisor" | "brand" | "biz_type", key: strin
 }
 
 function toggleSort(col: string): void {
-  if (filterState.sort_by === col) {
-    filterState.sort_asc = !filterState.sort_asc;
-  } else {
+  const textDefaultAsc = col === "store_name" || col === "supervisor";
+  if (filterState.sort_by !== col) {
     filterState.sort_by = col;
-    filterState.sort_asc = col === "store_name" || col === "supervisor";
+    filterState.sort_asc = textDefaultAsc;
+  } else if (filterState.sort_asc === textDefaultAsc) {
+    filterState.sort_asc = !textDefaultAsc;
+  } else {
+    filterState.sort_by = "";
+    filterState.sort_asc = false;
   }
+  void loadCurrentDashboardPage();
+}
+
+function resetSort(): void {
+  if (!filterState.sort_by) return;
+  filterState.sort_by = "";
+  filterState.sort_asc = false;
   void loadCurrentDashboardPage();
 }
 
@@ -265,7 +276,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div v-if="booting" class="empty-state" style="padding-top: 22vh">正在初始化 RetailInsight 看板...</div>
+  <div v-if="booting" class="empty-state" style="padding-top: 22vh">正在加载零售经营看板...</div>
 
   <LoginView v-else-if="!user" :app-version="appVersion" @logged-in="onLoggedIn" />
 
@@ -314,12 +325,12 @@ onMounted(async () => {
 
         <div v-if="snapshots.length === 0" class="box empty-state">
           <h3 style="margin-top: 0">当前尚无可用数据快照</h3>
-          <p>请前往「数据管理」一键拉取 WebOperon 24 表或手动上传 ZIP/Excel 报表。</p>
+          <p>请前往「数据管理」一键同步行者采集（WebOperon）24 表或手动上传 ZIP/Excel 报表。</p>
           <button type="button" class="btn primary" @click="selectPage('data_center')">进入数据管理中心</button>
         </div>
 
         <div v-else-if="pageLoading && !overviewData && !onlineData && !memberStructData && !memberAssetsData" class="box empty-state">
-          正在执行确定性指标核算...
+          正在加载经营数据...
         </div>
 
         <OverviewPage
@@ -332,6 +343,7 @@ onMounted(async () => {
           @toggle-dim="toggleDim"
           @update-filter="updateFilter"
           @toggle-sort="toggleSort"
+          @reset-sort="resetSort"
           @open-store="(s) => (activeStoreDrawer = s)"
           @open-caliber="caliberOpen = true"
           @export-xlsx="handleExportXlsx"
@@ -346,6 +358,7 @@ onMounted(async () => {
           :exporting="exporting"
           @update-filter="updateFilter"
           @toggle-sort="toggleSort"
+          @reset-sort="resetSort"
           @open-store="(s) => (activeStoreDrawer = s)"
           @open-caliber="caliberOpen = true"
           @export-xlsx="handleExportXlsx"
@@ -359,6 +372,7 @@ onMounted(async () => {
           :exporting="exporting"
           @update-filter="updateFilter"
           @toggle-sort="toggleSort"
+          @reset-sort="resetSort"
           @open-store="(s) => (activeStoreDrawer = s)"
           @open-caliber="caliberOpen = true"
           @export-xlsx="handleExportXlsx"
@@ -372,6 +386,7 @@ onMounted(async () => {
           :exporting="exporting"
           @update-filter="updateFilter"
           @toggle-sort="toggleSort"
+          @reset-sort="resetSort"
           @open-store="(s) => (activeStoreDrawer = s)"
           @open-caliber="caliberOpen = true"
           @export-xlsx="handleExportXlsx"

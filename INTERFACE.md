@@ -100,7 +100,7 @@
   - `REPORT_PARSERS: dict[str, ParserFn]`（24 个 `report_key` 全部注册）
   - `def parse_report_file(report_key: str, file_path: Path | str, *, pii_salt: str = ..., target_region: str = "东北区域", area_code: str = "QY1201") -> ParsedReportResult`
   - `def parse_manifest_batch(batch_dir: Path | str, *, pii_salt: str = ..., target_region: str = "东北区域", area_code: str = "QY1201") -> dict[str, ParsedReportResult]`
-  - `def verify_batch_reconciliation(parsed: Mapping[str, ParsedReportResult]) -> dict[str, Any]`（执行 `2106 == 4203 == 2101 == 4406` 四方精确勾稽、`4406/4407` 去汇总勾稽、`4104` 去合计勾稽等确定性校验）
+  - `def verify_batch_reconciliation(parsed: Mapping[str, ParsedReportResult]) -> dict[str, Any]`（R05.1 分级校验：核心销售四方勾稽 `2106 == 4203 == 2101区域 == 2101店铺` 返回 `core_sales_exact_match` / `four_way_sales_wan.core_exact_match` / `four_way_sales_wan.exact_match` / `four_way_sales_wan.all_five_exact_match`，配合 `4406/4407/4104` 汇总行自检决定 `all_passed`；`bi_4406_current` 自带门店总销售额作为参考交叉项单独输出 `bi_4406_sales_reference_match` 与 6 位小数差额 `bi_4406_sales_diff_wan`，避免 BI 主题表刷新时差否决 24 表状态）
 
 ## 9. `core/crypto.py`（R02）
 
@@ -130,16 +130,16 @@
   - `download_report_file(job_id: str, report_key: str) -> bytes`
   - `pull_batch_to_dir(dest_dir: Path, *, job_id: str | None = None, target_month: str | None = None, area_code: str | None = None) -> PulledBatchResult`（ZIP 路径穿越与 Zip Bomb 防护 + 逐文件 SHA-256 校验 + 缺件/校验异常自动降级 `/files/{report_key}` 补拉 + 仍不匹配 fail-closed）
 
-## 11. `core/snapshot_service.py`（R02 / R02.1）
+## 11. `core/snapshot_service.py`（R02 / R02.1 / R05.1）
 
 - 异常：`SnapshotError(RuntimeError)`、`SnapshotNotFoundError(SnapshotError)`、`SnapshotConflictError(SnapshotError)`
 - `@dataclass(frozen=True) class SyncOutcome`: `version: dict[str, Any]`, `idempotent_reused: bool`, `fallback_keys: tuple[str, ...]`
 - 工具函数：`infer_report_key_from_filename(filename: str) -> str | None`
 - `class SnapshotService`:
-  - `upsert_upstream_connection(..., username="", password=None, api_key=None, clear_api_key=False, clear_password=False, ...) -> dict[str, Any]`（采用版本化凭证信封经 AES-256-GCM 静态加密，不改动 `UpstreamConnectionORM` 表结构且 100% 向后兼容旧版纯密码密文；支持纯 `api_key`、纯账号密码及切换清除；响应仅返回 `auth_mode`/`has_api_key`/`api_key_masked`/`has_password`/`password_masked`，零明文回显）
+  - `upsert_upstream_connection(..., username="", password=None, api_key=None, clear_api_key=False, clear_password=False, ...) -> dict[str, Any]`（自动规范化 `base_url` 并剔除误粘贴的末尾 `/collect`；采用版本化凭证信封经 AES-256-GCM 静态加密，不改动 `UpstreamConnectionORM` 表结构且 100% 向后兼容旧版纯密码密文；支持纯 `api_key`、纯账号密码及切换清除；响应仅返回 `auth_mode`/`has_api_key`/`api_key_masked`/`has_password`/`password_masked`，零明文回显）
   - `list_upstream_connections() -> list[dict[str, Any]]`
   - `probe_upstream_connection(*, connection_name: str | None = None) -> dict[str, Any]`（`api_key` 模式跳过 `login()` 直连 `/jobs` 并返回 `auth_mode`）
-  - `sync_from_weboperon(*, connection_name=None, job_id=None, target_month=None, area_code=None, title=None, activate=True, force_resync=False, actor_username="system", actor_role="ANALYST") -> SyncOutcome`（同 `upstream_job_id` + SHA-256 清单一致幂等复用；原件只读锁死；入库同步执行 R01 解析与四方勾稽）
+  - `sync_from_weboperon(*, connection_name=None, job_id=None, target_month=None, area_code=None, title=None, activate=True, force_resync=False, actor_username="system", actor_role="ANALYST") -> SyncOutcome`（同 `upstream_job_id` + SHA-256 清单一致幂等复用；默认标题精简为中文周期+同步时间，不含冗长 `bc_` 编号；原件只读锁死；入库同步执行 R01 解析与分级勾稽）
   - `ingest_uploaded_zip(*, zip_bytes, filename, target_month="", area_code="", title=None, activate=True, actor_username="system", actor_role="ANALYST") -> dict[str, Any]`
   - `ingest_uploaded_files(*, files, target_month="", area_code="", title=None, activate=True, actor_username="system", actor_role="ANALYST") -> dict[str, Any]`
   - `list_versions(*, limit: int = 50) -> list[dict[str, Any]]`
@@ -224,9 +224,9 @@
 - 常量：`PAGE_LABELS`
 - `build_dashboard_export_xlsx(page: ExportPageKind, data: dict[str, Any]) -> tuple[str, bytes]`（生成含「单店明细」「汇总与结构」「指标口径与勾稽说明」三张工作表的标准化 `.xlsx`，零明文 PII）
 
-## 17. `frontend/`（R04 · Vue 3 + TypeScript + Vite + ECharts 5）
+## 17. `frontend/`（R04 / R05 / R05.1 · Vue 3 + TypeScript + Vite + ECharts 5）
 
 - 主题系统（`frontend/src/themes.ts`）：6 组浅色主调预设（`teal`、`azure`、`sand`、`lilac`、`rose`、`obsidian`），CSS 变量与 ECharts 色板同步联动，支持 `localStorage` 与 `/api/v1/auth/preferences` 持久化。
-- 四页固定看板与单店抽屉：`OverviewPage.vue`、`OnlineSalesPage.vue`、`MemberStructurePage.vue`、`MemberAssetsPage.vue`、`StoreDetailDrawer.vue`、`CaliberModal.vue`。
-- 数据管理与版本快照中心：`DataCenterView.vue`、`UpstreamConnModal.vue`（支持 WebOperon V1.1.1「只读 API Key（推荐）」与「账号密码 JWT」双模式配置、连通探测、一键跨机拉数、手工 ZIP/单表上传、24 表清单与只读原件下载、版本激活/重算/删除）。
-- 自助规则工作台（R05）：`RuleWorkbenchView.vue`（5 项口径开关、EC 13 类邀约白名单、门店归属覆写表、品牌合并/条线/渠道字典、红黄绿阈值联动、实时试算对比 Diff 与历史规则一键回滚）；开发默认端口锁定 Vite `5175`、代理后端 `8015`。
+- 四页固定看板与单店抽屉：`OverviewPage.vue`、`OnlineSalesPage.vue`、`MemberStructurePage.vue`、`MemberAssetsPage.vue`、`StoreDetailDrawer.vue`、`CaliberModal.vue`（R05.1：四页单店表支持三态排序循环与「恢复默认排序」一键复位、顶栏版本下拉精简化、全站业务中文化）。
+- 数据管理与版本快照中心：`DataCenterView.vue`、`UpstreamConnModal.vue`（默认地址 `http://10.0.2.103` 并自动剔除末尾 `/collect`，支持行者采集「只读密钥（推荐）」与「账号登录」双模式配置、连通探测、一键跨机拉数、手工 ZIP/单表上传、分级核对状态与可点击「多源销售与汇总核对明细弹窗」、24 表清单与原件下载、版本激活/重算/删除）。
+- 自助规则工作台（R05）：`RuleWorkbenchView.vue`（5 项口径开关、EC 13 类邀约白名单、门店归属覆写表、品牌合并/条线/渠道字典、红黄绿阈值联动、实时试算对比预览与历史规则一键回滚）；开发默认端口锁定 Vite `5175`、代理后端 `8015`。

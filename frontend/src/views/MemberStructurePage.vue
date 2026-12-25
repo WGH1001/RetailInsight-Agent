@@ -16,6 +16,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: "update-filter", patch: Partial<FilterState>): void;
   (e: "toggle-sort", col: string): void;
+  (e: "reset-sort"): void;
   (e: "open-store", storeName: string): void;
   (e: "open-caliber"): void;
   (e: "export-xlsx"): void;
@@ -234,8 +235,16 @@ function sortArrow(col: string): string {
             />
             隐藏零业绩撤店
           </label>
+          <button
+            v-if="props.filterState.sort_by"
+            type="button"
+            class="btn"
+            @click="emit('reset-sort')"
+          >
+            恢复默认排序
+          </button>
           <button type="button" class="btn primary" :disabled="props.exporting" @click="emit('export-xlsx')">
-            {{ props.exporting ? "导出中..." : "导出 Excel (.xlsx)" }}
+            {{ props.exporting ? "导出中..." : "导出 Excel" }}
           </button>
         </div>
       </div>

@@ -353,6 +353,32 @@ function fmtDiffVal(val: number | null, unit: string): string {
   if (unit === "万元") return `${fmtWan(val)} 万`;
   return `${fmtNum(val)} ${unit}`;
 }
+
+function roleLabel(role: string): string {
+  if (role === "ADMIN") return "管理员";
+  if (role === "ANALYST") return "分析师";
+  if (role === "VIEWER") return "只读";
+  return role;
+}
+
+function channelLabel(key: string): string {
+  if (key === "eeka_mall") return "EEKA 商城";
+  if (key === "brand_mall") return "品牌商城小程序";
+  if (key === "offline") return "线下门店";
+  return key;
+}
+
+function wecomModeLabel(mode: string): string {
+  return mode === "period_new" ? "期间新加" : "累计已加";
+}
+
+function birthdaySourceLabel(src: string): string {
+  return src === "4302_active_dormant" ? "4302有效休眠" : "4104全量";
+}
+
+function pickupSourceLabel(src: string): string {
+  return src === "cs_card" ? "CS卡消费" : "POS本金";
+}
 </script>
 
 <template>
@@ -361,7 +387,7 @@ function fmtDiffVal(val: number | null, unit: string): string {
       <div class="title-wrap">
         <h1>自助规则与口径配置工作台</h1>
         <span class="submeta">
-          规则哈希 <code>{{ activeRecord?.rule_hash || "—" }}</code> · 已覆写 {{ overriddenCount }} 家门店 · 修改后支持毫秒级试算与全局热生效
+          规则指纹 <code>{{ activeRecord?.rule_hash || "—" }}</code> · 已覆写 {{ overriddenCount }} 家门店 · 修改后支持实时试算与全局热生效
         </span>
       </div>
       <div class="filters">
@@ -379,7 +405,7 @@ function fmtDiffVal(val: number | null, unit: string): string {
     </div>
 
     <div v-if="notice" class="banner" :class="notice.kind">{{ notice.text }}</div>
-    <div v-if="!canWrite" class="banner">当前角色 <b>{{ props.user.role }}</b> 为只读权限：可查看规则并运行「实时试算预览」，保存与回滚需 ADMIN 或 ANALYST 权限。</div>
+    <div v-if="!canWrite" class="banner">当前角色「<b>{{ roleLabel(props.user.role) }}</b>」为只读权限：可查看规则并运行「实时试算预览」，保存与回滚需管理员或分析师权限。</div>
 
     <div v-if="loading || !draft" class="box empty-state">正在加载规则档案...</div>
 
@@ -388,12 +414,12 @@ function fmtDiffVal(val: number | null, unit: string): string {
       <div v-if="previewData" class="box" style="margin-bottom: 14px; border-color: var(--accent)">
         <div class="card-h" style="background: var(--tint)">
           <h2>
-            实时试算对比预览（Dry-Run Diff）
+            实时试算对比预览（不影响当前看板）
             <span class="pill">{{ previewData.changed_metric_count }} 项 KPI 变动</span>
           </h2>
           <div style="display: flex; align-items: center; gap: 8px">
             <small>
-              线上哈希 <code>{{ previewData.active_rule_hash }}</code> → 草稿哈希 <code>{{ previewData.draft_rule_hash }}</code>
+              线上指纹 <code>{{ previewData.active_rule_hash }}</code> → 草稿指纹 <code>{{ previewData.draft_rule_hash }}</code>
             </small>
             <button type="button" class="btn" style="height: 28px" @click="previewData = null">收起预览</button>
           </div>
@@ -429,7 +455,7 @@ function fmtDiffVal(val: number | null, unit: string): string {
                           v-if="m.changed && m.delta !== null"
                           :class="m.delta >= 0 ? 'up' : 'down'"
                         >
-                          {{ m.delta >= 0 ? "+" : "−" }}{{ Math.abs(m.delta) }}{{ m.unit === "%" ? "pp" : m.unit }}
+                          {{ m.delta >= 0 ? "+" : "−" }}{{ Math.abs(m.delta) }}{{ m.unit === "%" ? "个百分点" : m.unit }}
                         </span>
                         <span v-else style="color: var(--muted)">无变化</span>
                       </td>
@@ -788,7 +814,7 @@ function fmtDiffVal(val: number | null, unit: string): string {
                 </thead>
                 <tbody>
                   <tr v-for="(kwList, chKey) in draft.channel_rules" :key="chKey">
-                    <td><code>{{ chKey }}</code></td>
+                    <td><b>{{ channelLabel(String(chKey)) }}</b></td>
                     <td style="text-align: left">
                       <input
                         class="cell-inp"
@@ -864,7 +890,7 @@ function fmtDiffVal(val: number | null, unit: string): string {
             </div>
             <div class="cal-card">
               <div class="cal-title">销售同比下滑预警线 (%)</div>
-              <small>同比低于该负数阈值将纳入 R06 重点关注异常清单</small>
+              <small>同比低于该负数阈值将纳入经营异常重点关注清单</small>
               <input v-model="draft.thresholds.yoy_warn_pct" type="number" step="1" class="thr-inp" :disabled="!canWrite" />
             </div>
             <div class="cal-card">
@@ -893,7 +919,7 @@ function fmtDiffVal(val: number | null, unit: string): string {
                 <tr>
                   <th>版本 #</th>
                   <th>规则名称</th>
-                  <th>规则哈希</th>
+                  <th>规则指纹</th>
                   <th>门店覆写数</th>
                   <th>核心口径摘要</th>
                   <th>操作人 / 时间</th>
@@ -907,10 +933,10 @@ function fmtDiffVal(val: number | null, unit: string): string {
                   <td><code>{{ h.rule_hash }}</code></td>
                   <td>{{ h.store_override_count ?? Object.keys(h.config.store_overrides || {}).length }}</td>
                   <td style="text-align: left">
-                    <span class="tag strip">同期:{{ h.config.caliber.prior_sales_source }}</span>
-                    <span class="tag strip">企微:{{ h.config.caliber.wecom_mode }}</span>
-                    <span class="tag strip">生日:{{ h.config.caliber.birthday_source }}</span>
-                    <span class="tag strip">提货:{{ h.config.caliber.recharge_pickup_source }}</span>
+                    <span class="tag strip">同期：{{ h.config.caliber.prior_sales_source }}</span>
+                    <span class="tag strip">企微：{{ wecomModeLabel(h.config.caliber.wecom_mode) }}</span>
+                    <span class="tag strip">生日：{{ birthdaySourceLabel(h.config.caliber.birthday_source) }}</span>
+                    <span class="tag strip">提货：{{ pickupSourceLabel(h.config.caliber.recharge_pickup_source) }}</span>
                   </td>
                   <td>{{ h.updated_by }} · {{ (h.updated_at || "").slice(0, 19).replace("T", " ") }}</td>
                   <td>

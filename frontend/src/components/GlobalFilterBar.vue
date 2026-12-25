@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import type { FilterOptionsResponse, FilterState, SnapshotVersion } from "../types";
 
 const props = defineProps<{
@@ -18,6 +19,38 @@ function onSelect(field: keyof FilterState, ev: Event): void {
   const val = (ev.target as HTMLSelectElement).value;
   emit("update-filter", { [field]: val, sort_by: "" });
 }
+
+function formatShortTime(iso: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(5, 16).replace("T", " ");
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mi = String(d.getMinutes()).padStart(2, "0");
+  return `${mm}-${dd} ${hh}:${mi}`;
+}
+
+function formatVersionLabel(v: SnapshotVersion): string {
+  const month = v.target_month || (v.period_start ? v.period_start.slice(0, 7) : "未标月");
+  const period =
+    v.period_start && v.period_end && v.period_start.length >= 10 && v.period_end.length >= 10
+      ? `${v.period_start.slice(5).replace("-", ".")}~${v.period_end.slice(5).replace("-", ".")}`
+      : "";
+  const stamp = formatShortTime(v.created_at);
+  const srcPrefix = v.source_type === "weboperon" ? "" : "手工上传 ";
+  const innerParts = [period, stamp ? `${srcPrefix}${stamp}` : srcPrefix.trim()].filter(Boolean);
+  const suffix = v.is_active ? " · 当前" : "";
+  return innerParts.length > 0 ? `${month}（${innerParts.join(" · ")}）${suffix}` : `${month}${suffix}`;
+}
+
+const currentVersionTooltip = computed(() => {
+  const id = props.filterState.version_id || props.options?.version.version_id || "";
+  const v = props.snapshots.find((x) => x.version_id === id);
+  if (!v) return "";
+  const batch = v.upstream_job_id ? ` | 上游批次：${v.upstream_job_id}` : " | 来源：手工上传";
+  return `版本编号：${v.version_id}${batch}`;
+});
 </script>
 
 <template>
@@ -36,11 +69,12 @@ function onSelect(field: keyof FilterState, ev: Event): void {
       <select
         v-if="props.snapshots.length > 0"
         aria-label="数据版本"
+        :title="currentVersionTooltip"
         :value="props.filterState.version_id || props.options?.version.version_id || ''"
         @change="onSelect('version_id', $event)"
       >
         <option v-for="v in props.snapshots" :key="v.version_id" :value="v.version_id">
-          {{ v.target_month || "未知月" }} · {{ v.title }}{{ v.is_active ? "（激活）" : "" }}
+          {{ formatVersionLabel(v) }}
         </option>
       </select>
 

@@ -244,4 +244,101 @@ def test_synthetic_4406_4407_4115_and_reconciliation(tmp_path: Path) -> None:
     }
     rec = verify_batch_reconciliation(parsed)
     assert rec["all_passed"] is True
+    assert rec["core_sales_exact_match"] is True
     assert rec["four_way_sales_wan"]["exact_match"] is True
+    assert rec["four_way_sales_wan"]["core_exact_match"] is True
+    assert rec["four_way_sales_wan"]["all_five_exact_match"] is True
+    assert rec["bi_4406_sales_reference_match"] is True
+    assert rec["bi_4406_sales_diff_wan"] == "0.000000"
+
+
+def test_reconciliation_tiers_4406_reference_lag_and_rejects_core_mismatch(tmp_path: Path) -> None:
+    """R05.1 · 验证 4 张核心销售表零误差通过而 4406 存在刷新时差时的分级勾稽判定，以及核心表不一致必判 False。"""
+    p2106 = _make_xlsx(
+        tmp_path / "2106_lag.xlsx",
+        {
+            "商品及会员自由查询": [
+                ["销售日期", "渠道三级名称_区域", "店铺名称", "订单来源系统", "销售件数", "销售金额"],
+                ["2026-12-24", "东北区域", "沈阳中兴K", "POS", 20, 17639965.74],
+                ["合计", "", "", "", 20, 17639965.74],
+            ]
+        },
+    )
+    p4203 = _make_xlsx(
+        tmp_path / "4203_lag.xlsx",
+        {
+            "sheet1": [
+                ["表头1"],
+                ["表头2"],
+                ["区域", "当期销售(万)", "销售目标(万)"],
+                ["合计", 1763.996574, 2000],
+                ["东北区域", 1763.996574, 2000],
+            ]
+        },
+    )
+    p2101a = _make_xlsx(
+        tmp_path / "2101a_lag.xlsx",
+        {
+            "销售计划达成-消费区域": [
+                ["渠道三级名称_区域", "销售目标_当期(万)", "销售金额_当期(万)", "销售金额_同期(万)"],
+                ["合计", 2000, 1763.996574, 2100],
+                ["东北区域", 2000, 1763.996574, 2100],
+            ]
+        },
+    )
+    p2101s = _make_xlsx(
+        tmp_path / "2101s_lag.xlsx",
+        {
+            "销售计划达成-店铺明细": [
+                ["渠道三级名称_区域", "业态大类", "战队名称", "分管督导", "店铺编码", "店铺名称", "销售目标_当期(万)", "销售金额_当期(万)", "销售金额_同期(万)"],
+                ["合计", "", "", "", "", "", 2000, 1763.996574, 2100],
+                ["东北区域", "百货店", "东北KR组", "王宇", "1350", "沈阳中兴K", 2000, 1763.996574, 2100],
+            ]
+        },
+    )
+    # 4406 礼品表因 BI 主题表刷新时差显示 1845.849855 万（差额 +81.853281 万），但其自身汇总行核验通过
+    p4406_lag = _make_xlsx(
+        tmp_path / "4406_lag.xlsx",
+        {
+            "sheet1": [
+                ["消费区域", "消费门店", "礼品期初库存", "礼品期末库存", "店铺等级", "督导", "礼品核销量", "带动销售额", "门店总销售额", "带动销售额占比", "有礼品订单数", "门店总净单数", "有礼品订单数占比"],
+                ["东北区域", "沈阳中兴K", 50, 40, "特甲", "王宇", 10, 500000.00, 18458498.55, 0.03, 8, 200, 0.04],
+                ["整体 - 汇总", "", 50, 40, "", "", 10, 500000.00, 18458498.55, 0.03, 8, 200, 0.04],
+            ]
+        },
+    )
+    parsed = {
+        "bi_2106_current": parse_report_file("bi_2106_current", p2106),
+        "bi_4203_current": parse_report_file("bi_4203_current", p4203),
+        "bi_2101_area_current": parse_report_file("bi_2101_area_current", p2101a),
+        "bi_2101_store_current": parse_report_file("bi_2101_store_current", p2101s),
+        "bi_4406_current": parse_report_file("bi_4406_current", p4406_lag),
+    }
+    rec = verify_batch_reconciliation(parsed)
+    assert rec["core_sales_exact_match"] is True
+    assert rec["all_passed"] is True
+    assert rec["four_way_sales_wan"]["core_exact_match"] is True
+    assert rec["four_way_sales_wan"]["exact_match"] is True
+    assert rec["four_way_sales_wan"]["all_five_exact_match"] is False
+    assert rec["bi_4406_sales_reference_match"] is False
+    assert rec["bi_4406_sales_diff_wan"] == "81.853281"
+    assert rec["bi_4406_summary_match"] is True
+
+    # 若核心 4 表之一（如 4203）自身与 2106 不一致，则必须严格判定为不通过
+    p4203_bad = _make_xlsx(
+        tmp_path / "4203_bad.xlsx",
+        {
+            "sheet1": [
+                ["表头1"],
+                ["表头2"],
+                ["区域", "当期销售(万)", "销售目标(万)"],
+                ["合计", 1760.000000, 2000],
+                ["东北区域", 1760.000000, 2000],
+            ]
+        },
+    )
+    parsed_bad = dict(parsed)
+    parsed_bad["bi_4203_current"] = parse_report_file("bi_4203_current", p4203_bad)
+    rec_bad = verify_batch_reconciliation(parsed_bad)
+    assert rec_bad["core_sales_exact_match"] is False
+    assert rec_bad["all_passed"] is False

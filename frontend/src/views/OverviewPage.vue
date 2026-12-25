@@ -21,6 +21,7 @@ const emit = defineEmits<{
   (e: "toggle-dim", dim: "line" | "supervisor" | "brand" | "biz_type", key: string): void;
   (e: "update-filter", patch: Partial<FilterState>): void;
   (e: "toggle-sort", col: string): void;
+  (e: "reset-sort"): void;
   (e: "open-store", storeName: string): void;
   (e: "open-caliber"): void;
   (e: "export-xlsx"): void;
@@ -75,7 +76,7 @@ const trendOption = computed<EChartsCoreOption>(() => {
       right: 12,
       top: 0,
       textStyle: { color: t.axisText, fontSize: 12 },
-      data: ["本期全渠道（2106）", "去年同期（2106_prior）"]
+      data: ["本期全渠道（2106）", "去年同期（2106同期）"]
     },
     grid: { left: 50, right: 20, top: 38, bottom: 28 },
     xAxis: {
@@ -127,7 +128,7 @@ const trendOption = computed<EChartsCoreOption>(() => {
             : undefined
       },
       {
-        name: "去年同期（2106_prior）",
+        name: "去年同期（2106同期）",
         type: "line",
         smooth: 0.22,
         symbol: "none",
@@ -156,7 +157,7 @@ function printPage(): void {
       <div class="box kpi hero">
         <div class="k-lbl">
           <span>销售达成</span>
-          <span>{{ props.data.kpis.sales.four_way_reconciled ? "4方精确勾稽" : "确定性核算" }}</span>
+          <span>{{ props.data.kpis.sales.four_way_reconciled ? "四方核对一致" : "高精度核算" }}</span>
         </div>
         <div class="k-val" :title="`精确值：${props.data.kpis.sales.achieved_wan_exact} 万元`">
           {{ fmtWan(props.data.kpis.sales.achieved_wan) }}<span class="k-unit">万元</span>
@@ -324,7 +325,7 @@ function printPage(): void {
           每日销售趋势 · 全量整体业绩额
           <small>（单位：万元 · {{ props.data.meta.period_start }} ～ {{ props.data.meta.period_end }}）</small>
         </h2>
-        <small>含 2106_prior 去年同期对照线与双商城占比提示</small>
+        <small>含去年同期（2106同期）对照线与双商城占比提示</small>
       </div>
       <div class="chart-body">
         <EChartBox :option="trendOption" height="255px" />
@@ -350,9 +351,17 @@ function printPage(): void {
             />
             隐藏零业绩撤店
           </label>
+          <button
+            v-if="props.filterState.sort_by"
+            type="button"
+            class="btn"
+            @click="emit('reset-sort')"
+          >
+            恢复默认排序
+          </button>
           <button type="button" class="btn" @click="printPage">打印</button>
           <button type="button" class="btn primary" :disabled="props.exporting" @click="emit('export-xlsx')">
-            {{ props.exporting ? "导出中..." : "导出 Excel (.xlsx)" }}
+            {{ props.exporting ? "导出中..." : "导出 Excel" }}
           </button>
         </div>
       </div>

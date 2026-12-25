@@ -14,8 +14,8 @@ const emit = defineEmits<{
 }>();
 
 const authMode = ref<"api_key" | "password">("api_key");
-const name = ref("weboperon-prod");
-const baseUrl = ref("http://10.0.2.103:8080");
+const name = ref("行者采集-生产");
+const baseUrl = ref("http://10.0.2.103");
 const tenantId = ref("tenant_a");
 const defaultAreaCode = ref("QY1201");
 const apiKeyInput = ref("");
@@ -23,6 +23,14 @@ const username = ref("");
 const passwordInput = ref("");
 const saving = ref(false);
 const errorMsg = ref("");
+
+function normalizeBaseUrl(raw: string): string {
+  let clean = raw.trim().replace(/\/+$/, "");
+  if (clean.toLowerCase().endsWith("/collect")) {
+    clean = clean.slice(0, -8).replace(/\/+$/, "");
+  }
+  return clean;
+}
 
 watch(
   () => [props.visible, props.existing],
@@ -39,8 +47,8 @@ watch(
       username.value = props.existing.username || "";
       authMode.value = props.existing.auth_mode === "password" ? "password" : "api_key";
     } else {
-      name.value = "weboperon-prod";
-      baseUrl.value = "http://10.0.2.103:8080";
+      name.value = "行者采集-生产";
+      baseUrl.value = "http://10.0.2.103";
       tenantId.value = "tenant_a";
       defaultAreaCode.value = "QY1201";
       username.value = "";
@@ -52,18 +60,20 @@ watch(
 
 async function submit(andProbe: boolean): Promise<void> {
   errorMsg.value = "";
-  if (!name.value.trim() || !baseUrl.value.trim().startsWith("http")) {
-    errorMsg.value = "请填写合法的连接名称和上游地址（http:// 或 https://）";
+  const cleanedUrl = normalizeBaseUrl(baseUrl.value);
+  baseUrl.value = cleanedUrl;
+  if (!name.value.trim() || !cleanedUrl.startsWith("http")) {
+    errorMsg.value = "请填写合法的连接名称和上游地址（如 http://10.0.2.103）";
     return;
   }
   if (authMode.value === "api_key") {
     if (!apiKeyInput.value.trim() && !props.existing?.has_api_key) {
-      errorMsg.value = "请输入 WebOperon V1.1.1 只读 API Key";
+      errorMsg.value = "请输入上游采集只读密钥";
       return;
     }
   } else {
     if (!username.value.trim()) {
-      errorMsg.value = "账号密码模式需填写用户名";
+      errorMsg.value = "账号登录模式需填写用户名";
       return;
     }
     if (!passwordInput.value && !props.existing?.has_password) {
@@ -76,7 +86,7 @@ async function submit(andProbe: boolean): Promise<void> {
   try {
     await api.upsertUpstreamConnection({
       name: name.value.trim(),
-      base_url: baseUrl.value.trim(),
+      base_url: cleanedUrl,
       tenant_id: tenantId.value.trim() || "tenant_a",
       default_area_code: defaultAreaCode.value.trim() || "QY1201",
       username: authMode.value === "password" ? username.value.trim() : username.value.trim(),
@@ -91,10 +101,10 @@ async function submit(andProbe: boolean): Promise<void> {
       const probe = await api.probeUpstreamConnection(name.value.trim());
       emit(
         "saved",
-        `连接已保存并探测成功（认证：${probe.auth_mode === "api_key" ? "只读 X-API-Key" : "JWT"}，最近批次：${probe.latest_job_id || "暂无"}）`
+        `连接已保存并探测成功（认证：${probe.auth_mode === "api_key" ? "只读密钥" : "账号登录"}，最新批次：${probe.latest_job_id || "暂无"}）`
       );
     } else {
-      emit("saved", `上游连接「${name.value.trim()}」已加密保存（零明文回显）`);
+      emit("saved", `上游连接「${name.value.trim()}」已加密保存`);
     }
     emit("close");
   } catch (err) {
@@ -109,7 +119,7 @@ async function submit(andProbe: boolean): Promise<void> {
   <div v-if="props.visible" class="modal-mask" @click.self="emit('close')">
     <div class="modal-card" style="max-width: 560px">
       <div class="dlg-h">
-        <h3>配置 WebOperon 上游采集连接（AES-256-GCM 静态加密）</h3>
+        <h3>配置上游采集连接（行者采集 · 密钥加密存储）</h3>
         <button type="button" class="btn" @click="emit('close')">关闭</button>
       </div>
 
@@ -123,8 +133,8 @@ async function submit(andProbe: boolean): Promise<void> {
             :class="{ on: authMode === 'api_key' }"
             @click="authMode = 'api_key'"
           >
-            <b>只读 API Key（推荐）</b>
-            <small>WebOperon V1.1.1 · 走 X-API-Key 头直连 6 个只读接口，避开生产登录验证码</small>
+            <b>只读密钥（推荐）</b>
+            <small>适用于行者采集生产环境，直连只读报表接口，免登录验证码</small>
           </button>
           <button
             type="button"
@@ -132,59 +142,62 @@ async function submit(andProbe: boolean): Promise<void> {
             :class="{ on: authMode === 'password' }"
             @click="authMode = 'password'"
           >
-            <b>账号密码（JWT）</b>
-            <small>调用 /api/v1/auth/login 获取 Bearer Token，适用于测试/无验证码环境</small>
+            <b>账号登录</b>
+            <small>使用账号与密码登录获取凭证，适用于无验证码的测试环境</small>
           </button>
         </div>
 
         <div class="form-grid">
           <label>
             <span>连接名称</span>
-            <input v-model="name" type="text" placeholder="weboperon-prod" />
+            <input v-model="name" type="text" placeholder="行者采集-生产" />
           </label>
           <label>
             <span>默认区域编码</span>
             <input v-model="defaultAreaCode" type="text" placeholder="QY1201" />
           </label>
           <label class="full">
-            <span>WebOperon 服务地址</span>
-            <input v-model="baseUrl" type="text" placeholder="http://10.0.2.103:8080" />
+            <span>上游采集服务地址</span>
+            <input v-model="baseUrl" type="text" placeholder="http://10.0.2.103" />
+            <small style="font-weight: 400; color: var(--muted); font-size: 11.5px">
+              填写服务根地址即可（生产默认 80 端口，如 http://10.0.2.103）；若误粘贴了末尾 /collect 将自动清理
+            </small>
           </label>
           <label>
-            <span>租户 ID（tenant_id）</span>
+            <span>租户标识</span>
             <input v-model="tenantId" type="text" placeholder="tenant_a" />
           </label>
 
           <template v-if="authMode === 'api_key'">
             <label class="full">
               <span>
-                只读 API Key（X-API-Key）
+                只读密钥
                 <em v-if="props.existing?.has_api_key" class="saved-hint">已加密存储 ********（留空保留原值）</em>
               </span>
               <input
                 v-model="apiKeyInput"
                 type="password"
                 autocomplete="off"
-                :placeholder="props.existing?.has_api_key ? '留空则沿用已加密保存的 Key' : '粘贴 WebOperon 只读 API Key'"
+                :placeholder="props.existing?.has_api_key ? '留空则沿用已加密保存的密钥' : '粘贴行者采集只读密钥'"
               />
             </label>
           </template>
 
           <template v-else>
             <label>
-              <span>服务账号（username）</span>
-              <input v-model="username" type="text" placeholder="sync_bot" />
+              <span>采集系统账号</span>
+              <input v-model="username" type="text" placeholder="输入采集服务账号" />
             </label>
             <label class="full">
               <span>
-                登录密码（password）
+                登录密码
                 <em v-if="props.existing?.has_password" class="saved-hint">已加密存储 ********（留空保留原值）</em>
               </span>
               <input
                 v-model="passwordInput"
                 type="password"
                 autocomplete="off"
-                :placeholder="props.existing?.has_password ? '留空则沿用已加密保存的密码' : '输入服务账号密码'"
+                :placeholder="props.existing?.has_password ? '留空则沿用已加密保存的密码' : '输入采集账号密码'"
               />
             </label>
           </template>

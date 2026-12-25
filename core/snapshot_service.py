@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import io
 import json
 import os
@@ -156,6 +156,38 @@ def _extract_period_bounds(parsed: Mapping[str, Any]) -> tuple[str, str]:
     return "", ""
 
 
+def _normalize_upstream_base_url(raw_url: str) -> str:
+    clean = (raw_url or "").strip().rstrip("/")
+    if clean.lower().endswith("/collect"):
+        clean = clean[:-8].rstrip("/")
+    return clean
+
+
+def _format_default_snapshot_title(
+    *,
+    source_type: str,
+    target_month: str,
+    period_start: str,
+    period_end: str,
+    file_count: int,
+    manual_kind: str = "",
+) -> str:
+    cn_now = datetime.now(timezone.utc) + timedelta(hours=8)
+    stamp = cn_now.strftime("%m-%d %H:%M")
+    month = target_month or (period_start[:7] if period_start else "")
+    period_txt = ""
+    if len(period_start) == 10 and len(period_end) == 10:
+        period_txt = f"{period_start[5:].replace('-', '.')}~{period_end[5:].replace('-', '.')}"
+    if source_type == "weboperon":
+        prefix = "自动采集"
+    elif manual_kind == "files":
+        prefix = f"单表上传({file_count}表)"
+    else:
+        prefix = "手工上传"
+    detail = f"{period_txt} · {stamp}" if period_txt else stamp
+    return f"{month} {prefix}（{detail}）".strip()
+
+
 _CRED_ENVELOPE_MARKER = "__ri_cred_v2__"
 
 
@@ -246,7 +278,7 @@ class SnapshotService:
         actor_role: str = "ADMIN",
     ) -> dict[str, Any]:
         clean_name = name.strip()
-        clean_url = base_url.strip().rstrip("/")
+        clean_url = _normalize_upstream_base_url(base_url)
         clean_tenant = tenant_id.strip() or "tenant_a"
         clean_user = (username or "").strip()
         if not clean_name or not clean_url.startswith(("http://", "https://")):
@@ -438,7 +470,7 @@ class SnapshotService:
                 _rmtree_readonly(self.snapshots_root / version_id)
                 raise
 
-        ver_title = (title or "").strip() or f"WebOperon同步 · {pulled.target_month or '未知月'} ({pulled.job_id})"
+        ver_title = (title or "").strip()
         ver_dict = self._finalize_snapshot_from_files(
             version_id=version_id,
             title=ver_title,
@@ -549,7 +581,7 @@ class SnapshotService:
 
             eff_month = target_month.strip() or str(manifest.get("target_month") or "")
             eff_area = area_code.strip() or str(manifest.get("area_code") or self.settings.default_area_code)
-            ver_title = (title or "").strip() or f"手动ZIP上传 · {eff_month or _safe_basename(filename)}"
+            ver_title = (title or "").strip()
             return self._finalize_snapshot_from_files(
                 version_id=version_id,
                 title=ver_title,
@@ -564,6 +596,7 @@ class SnapshotService:
                 actor_username=actor_username,
                 actor_role=actor_role,
                 extra_audit={"upload_filename": _safe_basename(filename), "file_count": len(file_map)},
+                manual_kind="zip",
             )
         except Exception:
             _rmtree_readonly(self.snapshots_root / version_id)
@@ -605,7 +638,7 @@ class SnapshotService:
                 file_map[key] = out_path
 
             eff_area = area_code.strip() or self.settings.default_area_code
-            ver_title = (title or "").strip() or f"手动文件上传 · {target_month or version_id} ({len(file_map)}表)"
+            ver_title = (title or "").strip()
             return self._finalize_snapshot_from_files(
                 version_id=version_id,
                 title=ver_title,
@@ -620,6 +653,7 @@ class SnapshotService:
                 actor_username=actor_username,
                 actor_role=actor_role,
                 extra_audit={"file_keys": sorted(file_map.keys())},
+                manual_kind="files",
             )
         except Exception:
             _rmtree_readonly(self.snapshots_root / version_id)
@@ -644,6 +678,7 @@ class SnapshotService:
         actor_username: str,
         actor_role: str,
         extra_audit: Mapping[str, Any] | None = None,
+        manual_kind: str = "",
     ) -> dict[str, Any]:
         # 1. 原件立即置只读（原件不可变红线）
         for p in file_map.values():
@@ -702,16 +737,25 @@ class SnapshotService:
 
         period_start, period_end = _extract_period_bounds(parsed_ok)
         ver_status = "ready" if len(parsed_ok) > 0 and failed_count == 0 else ("failed" if not parsed_ok else "ready")
+        resolved_month = target_month[:7] if target_month else (period_start[:7] if period_start else "")
+        resolved_title = (title or "").strip() or _format_default_snapshot_title(
+            source_type=source_type,
+            target_month=resolved_month,
+            period_start=period_start,
+            period_end=period_end,
+            file_count=len(file_map),
+            manual_kind=manual_kind,
+        )
 
         with Session(self.engine) as session:
             if activate and ver_status == "ready":
                 session.execute(update(DatasetVersionORM).values(is_active=False))
             ver_orm = DatasetVersionORM(
                 version_id=version_id,
-                title=title[:128],
+                title=resolved_title[:128],
                 source_type=source_type,
                 upstream_job_id=upstream_job_id,
-                target_month=target_month[:7] if target_month else (period_start[:7] if period_start else ""),
+                target_month=resolved_month,
                 period_start=period_start,
                 period_end=period_end,
                 area_code=area_code,

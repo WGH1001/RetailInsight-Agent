@@ -40,13 +40,13 @@ async function handleSubmit(): Promise<void> {
       <div class="login-brand">
         <span class="logo-mark">RI</span>
         <div>
-          <h1>RetailInsight-Agent</h1>
-          <small>零售经营数据分析智能体 · V{{ props.appVersion }}</small>
+          <h1>零售经营数据分析系统</h1>
+          <small>经营看板与多源数据管理平台 · V{{ props.appVersion }}</small>
         </div>
       </div>
 
       <p class="login-desc">
-        确定性 24 表四方精确勾稽 · 全程 Decimal 精算 · 零明文 PII 安全合规
+        24 份业务报表自动汇算 · 高精度核对 · 零明文隐私保护
       </p>
 
       <div v-if="errorMsg" class="banner err">{{ errorMsg }}</div>
@@ -71,7 +71,7 @@ async function handleSubmit(): Promise<void> {
       </form>
 
       <div class="login-foot">
-        三角色 RBAC（ADMIN / ANALYST / VIEWER）· 支持运营负责人行级数据隔离
+        分级权限管理（管理员 / 分析师 / 只读）· 支持运营负责人分区域查看
       </div>
     </div>
   </div>

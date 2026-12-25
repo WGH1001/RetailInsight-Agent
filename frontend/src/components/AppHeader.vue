@@ -24,6 +24,16 @@ const DASH_TABS: { key: PageKey; label: string }[] = [
   { key: "member_assets", label: "会员资产" }
 ];
 
+const ROLE_LABELS: Record<string, string> = {
+  ADMIN: "管理员",
+  ANALYST: "分析师",
+  VIEWER: "只读"
+};
+
+function roleLabel(role: string): string {
+  return ROLE_LABELS[role] || role;
+}
+
 const themeMenuOpen = ref(false);
 const themeWrapRef = ref<HTMLDivElement | null>(null);
 
@@ -47,7 +57,7 @@ onBeforeUnmount(() => document.removeEventListener("click", onDocClick));
     <div class="logo">
       <span class="logo-mark">RI</span>
       <span>零售经营看板</span>
-      <span class="badge">V{{ props.appVersion }} · 24表确定性内核</span>
+      <span class="badge">V{{ props.appVersion }} · 24表精准核算</span>
     </div>
 
     <nav class="nav-tabs" aria-label="主导航">
@@ -112,9 +122,9 @@ onBeforeUnmount(() => document.removeEventListener("click", onDocClick));
         </div>
       </div>
 
-      <span class="user-chip" :title="`当前账号：${props.user.username}（${props.user.role}）`">
+      <span class="user-chip" :title="`当前账号：${props.user.username}（${roleLabel(props.user.role)}）`">
         {{ props.user.display_name }}
-        <small>{{ props.user.role }}</small>
+        <small>{{ roleLabel(props.user.role) }}</small>
       </span>
       <button type="button" class="tbtn" @click="emit('logout')">退出</button>
     </div>

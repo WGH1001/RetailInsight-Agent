@@ -554,3 +554,39 @@ def test_weboperon_x_api_key_probe_sync_invalid_401_and_zero_plaintext(tmp_path:
     assert r_switch.json()["connection"]["auth_mode"] == "password"
     assert r_switch.json()["connection"]["has_api_key"] is False
     assert r_switch.json()["connection"]["has_password"] is True
+
+
+def test_r05_1_upstream_url_strip_collect_and_compact_default_title(tmp_path: Path) -> None:
+    """R05.1 · 验证上游连接自动剔除末尾 /collect 路径与快照默认标题精简化（不直接拼超长 bc_ 编号）。"""
+    files_map = _build_synthetic_four_way_files()
+    transport = _make_mock_weboperon_transport(files_map, job_id="bc_20261225110253_44763b")
+    client, tokens = _setup_app(tmp_path, transport)
+    h_admin = {"Authorization": f"Bearer {tokens['admin']}"}
+    h_analyst = {"Authorization": f"Bearer {tokens['analyst']}"}
+
+    r_conn = client.put(
+        "/api/v1/upstream/connections",
+        json={
+            "name": "weboperon-103",
+            "base_url": "http://10.0.2.103/collect/",
+            "tenant_id": "tenant_a",
+            "username": "sync_bot",
+            "password": "SuperSecret#2026",
+            "default_area_code": "QY1201",
+        },
+        headers=h_admin,
+    )
+    assert r_conn.status_code == 200
+    assert r_conn.json()["connection"]["base_url"] == "http://10.0.2.103"
+
+    r_sync = client.post(
+        "/api/v1/snapshots/sync",
+        json={"target_month": "2026-12"},
+        headers=h_analyst,
+    )
+    assert r_sync.status_code == 201
+    ver = r_sync.json()["version"]
+    assert ver["upstream_job_id"] == "bc_20261225110253_44763b"
+    assert "bc_" not in ver["title"]
+    assert ver["title"].startswith("2026-12 自动采集（")
+    assert "12.01~12.01" in ver["title"]

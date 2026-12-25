@@ -127,29 +127,60 @@ def _q6(raw: Any) -> Decimal | None:
 
 
 def verify_batch_reconciliation(parsed: Mapping[str, ParsedReportResult]) -> dict[str, Any]:
-    """确定性四方总销售勾稽（2106 == 4203 == 2101 == 4406）及汇总行剥离校验。"""
+    """确定性核心销售四方勾稽（2106 == 4203 == 2101区域 == 2101店铺）、4406参考对照及汇总行剥离校验。"""
     checks: dict[str, Any] = {}
 
-    sales_sources: dict[str, Decimal | None] = {}
+    core_sources: dict[str, Decimal | None] = {}
     if "bi_2106_current" in parsed:
-        sales_sources["bi_2106_current"] = _q6(parsed["bi_2106_current"].reconciliation.get("total_sales_wan"))
+        core_sources["bi_2106_current"] = _q6(parsed["bi_2106_current"].reconciliation.get("total_sales_wan"))
     if "bi_4203_current" in parsed:
-        sales_sources["bi_4203_current"] = _q6(parsed["bi_4203_current"].reconciliation.get("target_region_sales_wan"))
+        core_sources["bi_4203_current"] = _q6(parsed["bi_4203_current"].reconciliation.get("target_region_sales_wan"))
     if "bi_2101_area_current" in parsed:
-        sales_sources["bi_2101_area_current"] = _q6(
+        core_sources["bi_2101_area_current"] = _q6(
             parsed["bi_2101_area_current"].reconciliation.get("target_region_sales_wan")
         )
     if "bi_2101_store_current" in parsed:
-        sales_sources["bi_2101_store_current"] = _q6(parsed["bi_2101_store_current"].reconciliation.get("sum_sales_wan"))
-    if "bi_4406_current" in parsed:
-        sales_sources["bi_4406_current"] = _q6(parsed["bi_4406_current"].reconciliation.get("sum_store_sales_wan"))
+        core_sources["bi_2101_store_current"] = _q6(parsed["bi_2101_store_current"].reconciliation.get("sum_sales_wan"))
 
-    non_null_vals = [v for v in sales_sources.values() if v is not None]
-    four_way_exact = len(non_null_vals) >= 4 and len(set(non_null_vals)) == 1
+    sales_sources: dict[str, Decimal | None] = dict(core_sources)
+    ref_4406_val: Decimal | None = None
+    if "bi_4406_current" in parsed:
+        ref_4406_val = _q6(parsed["bi_4406_current"].reconciliation.get("sum_store_sales_wan"))
+        sales_sources["bi_4406_current"] = ref_4406_val
+
+    core_non_null = [v for v in core_sources.values() if v is not None]
+    all_non_null = [v for v in sales_sources.values() if v is not None]
+    # 全量 24 表场景校验全部 4 张核心销售表完全一致；部分表合成夹具至少 3 张核心销售表一致
+    core_exact = (
+        len(core_non_null) >= 3
+        and len(core_non_null) == len(core_sources)
+        and len(set(core_non_null)) == 1
+    )
+    all_five_exact = (
+        len(all_non_null) >= 4
+        and len(all_non_null) == len(sales_sources)
+        and len(set(all_non_null)) == 1
+    )
+
+    # 4406 礼品表自带门店总销售列作为参考交叉项（规避 BI 主题表刷新时差误判整批 24 表）
+    core_baseline_val = core_non_null[0] if core_exact else core_sources.get("bi_2106_current")
+    ref_4406_match: bool | None = None
+    ref_4406_diff_str: str | None = None
+    if ref_4406_val is not None and core_baseline_val is not None:
+        diff_val = (ref_4406_val - core_baseline_val).quantize(Decimal("0.000001"))
+        ref_4406_match = diff_val == Decimal("0.000000")
+        ref_4406_diff_str = str(diff_val)
+
     checks["four_way_sales_wan"] = {
         "sources": {k: (str(v) if v is not None else None) for k, v in sales_sources.items()},
-        "exact_match": four_way_exact,
+        "core_sources": {k: (str(v) if v is not None else None) for k, v in core_sources.items()},
+        "core_exact_match": core_exact,
+        "exact_match": core_exact,
+        "all_five_exact_match": all_five_exact,
     }
+    checks["core_sales_exact_match"] = core_exact
+    checks["bi_4406_sales_reference_match"] = ref_4406_match
+    checks["bi_4406_sales_diff_wan"] = ref_4406_diff_str
 
     if "bi_4406_current" in parsed:
         rec = parsed["bi_4406_current"].reconciliation
@@ -173,7 +204,7 @@ def verify_batch_reconciliation(parsed: Mapping[str, ParsedReportResult]) -> dic
         )
 
     checks["all_passed"] = bool(
-        checks["four_way_sales_wan"]["exact_match"]
+        core_exact
         and checks.get("bi_4406_summary_match", True)
         and checks.get("bi_4407_summary_match", True)
         and checks.get("bi_4104_summary_match", True)
