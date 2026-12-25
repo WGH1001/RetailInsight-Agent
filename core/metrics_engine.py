@@ -7,13 +7,14 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 import json
-from typing import Any
+from typing import Any, Sequence
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from core.db_models import (
+    DatasetFileORM,
     DatasetVersionORM,
     DimStoreORM,
     FactMemberSegmentORM,
@@ -1824,4 +1825,241 @@ class MetricsEngine:
             "overridden_store_count": len(draft_config.store_overrides),
             "metrics": metrics_diff,
             "ranking_diffs": ranking_diffs,
+        }
+
+    # ------------------------------------------------------------------
+    # R09 · 已知运营负责人名单（供管理员账号权限分配勾选）与跨月趋势对比
+    # ------------------------------------------------------------------
+    def list_known_supervisors(self) -> list[str]:
+        sup_set: set[str] = set()
+        try:
+            ver = self._resolve_version(None)
+            if not self.etl.is_materialized(ver.version_id):
+                self.etl.materialize_version(ver.version_id)
+            with Session(self.engine) as session:
+                dims = session.execute(
+                    select(DimStoreORM.supervisor).where(DimStoreORM.version_id == ver.version_id).distinct()
+                ).scalars().all()
+            for s in dims:
+                clean = (s or "").strip()
+                if clean and clean != "未分配":
+                    sup_set.add(clean)
+        except MetricsNotFoundError:
+            pass
+        _rid, _rname, rule = self.rule_store.get_active_profile()
+        for ov in rule.store_overrides.values():
+            clean = (ov.supervisor or "").strip()
+            if clean and clean != "未分配":
+                sup_set.add(clean)
+        return sorted(sup_set)
+
+    def get_multi_month_trend(
+        self,
+        flt: DashboardFilter,
+        *,
+        months: Sequence[str] = (),
+    ) -> dict[str, Any]:
+        """R09 · 跨月历史快照确定性趋势对比（按月自动取激活/最新完整快照，Decimal 现算环比 MoM 与同比 YoY）。"""
+        with Session(self.engine) as session:
+            versions = (
+                session.execute(
+                    select(DatasetVersionORM)
+                    .where(DatasetVersionORM.status == "ready")
+                    .order_by(DatasetVersionORM.created_at.desc())
+                )
+                .scalars()
+                .all()
+            )
+            ok_counts_rows = session.execute(
+                select(DatasetFileORM.version_id, func.count(DatasetFileORM.id))
+                .where(DatasetFileORM.parse_status == "ok")
+                .group_by(DatasetFileORM.version_id)
+            ).all()
+            ok_count_map = {str(vid): int(cnt or 0) for vid, cnt in ok_counts_rows}
+
+        if not versions:
+            raise MetricsNotFoundError("No ready dataset version available")
+
+        # 按 target_month（回退 period_start[:7]）归组，每月选代表版本：优先激活版 -> 解析通过表数多 -> 最新入库
+        by_month: dict[str, list[DatasetVersionORM]] = defaultdict(list)
+        for v in versions:
+            mkey = (v.target_month or (v.period_start[:7] if v.period_start else "")).strip()
+            if len(mkey) == 7 and mkey[4] == "-":
+                by_month[mkey].append(v)
+
+        if not by_month:
+            # 兜底：若历史测试版本未填 YYYY-MM，使用最新单个版本
+            v0 = versions[0]
+            fallback_m = (v0.target_month or "current").strip() or "current"
+            by_month[fallback_m] = [v0]
+
+        rep_by_month: dict[str, DatasetVersionORM] = {}
+        available_months: list[dict[str, Any]] = []
+        for mkey in sorted(by_month.keys()):
+            cands = by_month[mkey]
+            cands_sorted = sorted(
+                cands,
+                key=lambda v: (
+                    1 if v.is_active else 0,
+                    ok_count_map.get(v.version_id, 0),
+                    v.created_at.isoformat() if v.created_at else "",
+                ),
+                reverse=True,
+            )
+            best = cands_sorted[0]
+            rep_by_month[mkey] = best
+            available_months.append(
+                {
+                    "month": mkey,
+                    "version_id": best.version_id,
+                    "title": best.title,
+                    "period_start": best.period_start,
+                    "period_end": best.period_end,
+                    "is_active": bool(best.is_active),
+                    "parsed_ok_count": ok_count_map.get(best.version_id, 0),
+                }
+            )
+
+        requested = [m.strip() for m in months if m and m.strip() in rep_by_month]
+        if requested:
+            selected_months = sorted(dict.fromkeys(requested))
+        else:
+            selected_months = sorted(rep_by_month.keys())[-12:]
+
+        series: list[dict[str, Any]] = []
+        raw_sales_yuan_list: list[Decimal] = []
+        prev_sales_yuan: Decimal | None = None
+        prev_mall_yuan: Decimal | None = None
+        prev_recharge_yuan: Decimal | None = None
+        prev_completion_pct: Decimal | None = None
+        prev_wecom_pct: Decimal | None = None
+        prev_pts_pct: Decimal | None = None
+
+        def _pp_delta(cur_val: float | None, prev_dec: Decimal | None) -> float | None:
+            if cur_val is None or prev_dec is None:
+                return None
+            return float(_q2(Decimal(str(cur_val)) - prev_dec))
+
+        for mkey in selected_months:
+            rep = rep_by_month[mkey]
+            m_flt = DashboardFilter(
+                version_id=rep.version_id,
+                line=flt.line,
+                supervisor=flt.supervisor,
+                brand=flt.brand,
+                biz_type=flt.biz_type,
+                hide_closed_zero=flt.hide_closed_zero,
+                scope_supervisors=flt.scope_supervisors,
+                rule_override=flt.rule_override,
+            )
+            p1 = self.get_overview(m_flt)
+            p2 = self.get_online_sales(m_flt)
+            p3 = self.get_member_structure(m_flt)
+            p4 = self.get_member_assets(m_flt)
+
+            cur_sales_yuan = _d(p1["kpis"]["sales"]["achieved_yuan"])
+            cur_mall_yuan = _d(p2["kpis"]["mall_sales"]["total_yuan"])
+            cur_recharge_yuan = _d(p4["kpis"]["recharge"]["amount_yuan"])
+            cur_comp_pct = p1["kpis"]["completion"]["rate_pct"]
+            cur_wecom_pct = p2["kpis"]["wecom"]["active_rate_pct"]
+            cur_pts_pct = p4["kpis"]["points_digestion"]["rate_pct"]
+
+            ch_map = {c["key"]: c for c in (p2.get("mall_breakdown") or {}).get("channels", [])}
+            eeka_wan = ch_map.get("eeka_mall", {}).get("sales_wan", 0.0)
+            brand_mall_wan = ch_map.get("brand_mall", {}).get("sales_wan", 0.0)
+
+            raw_sales_yuan_list.append(cur_sales_yuan)
+            series.append(
+                {
+                    "month": mkey,
+                    "version_id": rep.version_id,
+                    "version_title": rep.title,
+                    "period_start": rep.period_start,
+                    "period_end": rep.period_end,
+                    "matched_store_count": p1["meta"]["matched_store_count"],
+                    "sales_wan": p1["kpis"]["sales"]["achieved_wan"],
+                    "target_wan": p1["kpis"]["completion"]["target_wan"],
+                    "completion_rate_pct": cur_comp_pct,
+                    "prior_sales_wan": p1["kpis"]["prior_sales"]["prior_wan"],
+                    "sales_yoy_pct": p1["kpis"]["sales"]["yoy_pct"],
+                    "sales_mom_pct": _yoy_pct(cur_sales_yuan, prev_sales_yuan) if prev_sales_yuan is not None else None,
+                    "completion_mom_pp": _pp_delta(cur_comp_pct, prev_completion_pct),
+                    "mall_sales_wan": p2["kpis"]["mall_sales"]["total_wan"],
+                    "eeka_mall_wan": eeka_wan,
+                    "brand_mall_wan": brand_mall_wan,
+                    "mall_share_pct": p2["kpis"]["mall_sales"]["share_of_total_sales_pct"],
+                    "mall_yoy_pct": p2["kpis"]["mall_sales"]["yoy_pct"],
+                    "mall_mom_pct": _yoy_pct(cur_mall_yuan, prev_mall_yuan) if prev_mall_yuan is not None else None,
+                    "wecom_rate_pct": cur_wecom_pct,
+                    "wecom_mom_pp": _pp_delta(cur_wecom_pct, prev_wecom_pct),
+                    "task_exec_rate_pct": p2["kpis"]["task_exec"]["rate_pct"],
+                    "invite_rate_pct": p2["kpis"]["invite_maintenance"]["rate_pct"],
+                    "total_members": p3["kpis"]["total_members"]["count"],
+                    "purchasing_members": p3["kpis"]["purchasing_members"]["count"],
+                    "member_sales_wan": p3["kpis"]["member_sales"]["sales_wan"],
+                    "recharge_wan": p4["kpis"]["recharge"]["amount_wan"],
+                    "recharge_mom_pct": _yoy_pct(cur_recharge_yuan, prev_recharge_yuan) if prev_recharge_yuan is not None else None,
+                    "pickup_wan": p4["kpis"]["pickup"]["amount_wan"],
+                    "stored_balance_wan": p4["kpis"]["stored_balance"]["amount_wan"],
+                    "points_digestion_rate_pct": cur_pts_pct,
+                    "points_digestion_mom_pp": _pp_delta(cur_pts_pct, prev_pts_pct),
+                    "gift_driven_sales_wan": p4["gift_redemption"]["driven_sales_wan"],
+                    "coupon_driven_sales_wan": p4["coupon_redemption"]["total_driven_sales_wan"],
+                }
+            )
+            prev_sales_yuan = cur_sales_yuan
+            prev_mall_yuan = cur_mall_yuan
+            prev_recharge_yuan = cur_recharge_yuan
+            prev_completion_pct = Decimal(str(cur_comp_pct)) if cur_comp_pct is not None else None
+            prev_wecom_pct = Decimal(str(cur_wecom_pct)) if cur_wecom_pct is not None else None
+            prev_pts_pct = Decimal(str(cur_pts_pct)) if cur_pts_pct is not None else None
+
+        cum_sales_yuan = sum(raw_sales_yuan_list, ZERO)
+        avg_sales_yuan = (cum_sales_yuan / Decimal(len(series))) if series else ZERO
+        latest = series[-1]
+        prev_item = series[-2] if len(series) >= 2 else None
+        is_single = len(series) <= 1
+
+        return {
+            "meta": {
+                "selected_months": selected_months,
+                "month_count": len(series),
+                "matched_store_count": latest["matched_store_count"],
+                "filters": {
+                    "line": (flt.line or "").strip() or None,
+                    "supervisor": (flt.supervisor or "").strip() or None,
+                    "brand": (flt.brand or "").strip().upper() or None,
+                    "biz_type": (flt.biz_type or "").strip() or None,
+                    "hide_closed_zero": bool(flt.hide_closed_zero),
+                },
+                "scope_supervisors": list(flt.scope_supervisors),
+            },
+            "available_months": available_months,
+            "summary": {
+                "month_count": len(series),
+                "is_single_month": is_single,
+                "single_month_hint": (
+                    "当前仅入库 1 个月份快照，已展示当月经营基线；入库多个月份快照后将自动呈现跨月环比曲线。"
+                    if is_single
+                    else ""
+                ),
+                "latest_month": latest["month"],
+                "prev_month": prev_item["month"] if prev_item else None,
+                "latest_sales_wan": latest["sales_wan"],
+                "latest_sales_mom_pct": latest["sales_mom_pct"],
+                "latest_sales_yoy_pct": latest["sales_yoy_pct"],
+                "latest_completion_rate_pct": latest["completion_rate_pct"],
+                "latest_completion_mom_pp": latest["completion_mom_pp"],
+                "latest_mall_wan": latest["mall_sales_wan"],
+                "latest_mall_mom_pct": latest["mall_mom_pct"],
+                "latest_mall_share_pct": latest["mall_share_pct"],
+                "cumulative_sales_wan": _wan(cum_sales_yuan),
+                "avg_monthly_sales_wan": _wan(avg_sales_yuan),
+            },
+            "series": series,
+            "caliber_notes": [
+                "跨月对比按目标月份自动选取当月已激活或最新最完整的就绪快照，支持自由勾选对比月份。",
+                "月度环比（MoM）基于各月精确 Decimal 销售额（元）汇总后现算，分母为 0 或首月显示 —。",
+                "所有多月聚合指标严格服从顶栏筛选维度及当前账号的运营负责人行级权限范围。",
+            ],
         }

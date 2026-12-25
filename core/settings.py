@@ -48,6 +48,7 @@ class AppSettings(BaseModel):
     private_base_url: str = ""
     inner_llm_host_whitelist: str = ""
     llm_timeout_sec: float = Field(default=60.0, gt=1.0, le=300.0)
+    auto_sync_background_enabled: bool = False
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "AppSettings":
@@ -87,4 +88,5 @@ class AppSettings(BaseModel):
             private_base_url=src.get("PRIVATE_BASE_URL", "").strip(),
             inner_llm_host_whitelist=src.get("INNER_LLM_HOST_WHITELIST", "").strip(),
             llm_timeout_sec=max(5.0, min(timeout_val, 300.0)),
+            auto_sync_background_enabled=_parse_bool(src.get("AUTO_SYNC_BACKGROUND_ENABLED"), False),
         )

@@ -1,7 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, reactive, ref } from "vue";
 import { api, ApiError } from "../api";
-import type { ReportCatalogItem, SnapshotVersion, UpstreamConnection, UserProfile } from "../types";
+import type {
+  AutoSyncStatusResponse,
+  ReportCatalogItem,
+  SnapshotVersion,
+  UpstreamConnection,
+  UserProfile
+} from "../types";
 import { fmtDateTimeCn, fmtNum, fmtShortTimeCn, fmtSize } from "../utils/format";
 import UpstreamConnModal from "../components/UpstreamConnModal.vue";
 
@@ -28,6 +34,36 @@ const reconcileModalVersionId = ref<string | null>(null);
 const syncMonth = ref("");
 const zipInputRef = ref<HTMLInputElement | null>(null);
 const filesInputRef = ref<HTMLInputElement | null>(null);
+
+// R09: 自动同步调度状态与配置草稿
+const autoSyncStatus = ref<AutoSyncStatusResponse | null>(null);
+const autoSyncForm = reactive({
+  enabled: false,
+  interval_minutes: 30,
+  area_code: "QY1201",
+  schedule_window: "all_day" as "all_day" | "work_hours",
+  work_start_hour: 8,
+  work_end_hour: 22
+});
+
+function applyAutoSyncToForm(st: AutoSyncStatusResponse): void {
+  autoSyncStatus.value = st;
+  autoSyncForm.enabled = st.config.enabled;
+  autoSyncForm.interval_minutes = st.config.interval_minutes;
+  autoSyncForm.area_code = st.config.area_code || "QY1201";
+  autoSyncForm.schedule_window = st.config.schedule_window;
+  autoSyncForm.work_start_hour = st.config.work_start_hour;
+  autoSyncForm.work_end_hour = st.config.work_end_hour;
+}
+
+function autoSyncResultLabel(res: string): { text: string; kind: string } {
+  if (res === "new_snapshot") return { text: "已拉取新批次", kind: "ok" };
+  if (res === "up_to_date") return { text: "已是最新（零下载跳过）", kind: "ok" };
+  if (res === "skipped_window") return { text: "非工作时段跳过", kind: "strip" };
+  if (res === "no_connection") return { text: "未配置上游连接", kind: "warn" };
+  if (res === "error") return { text: "最近轮询异常", kind: "err" };
+  return { text: "待首次检查", kind: "strip" };
+}
 
 type ReconcileKind = "ok" | "warn" | "err" | "muted";
 interface ReconcileBadge {
@@ -230,6 +266,62 @@ async function loadMeta(): Promise<void> {
     } catch {
       // ignore
     }
+  }
+  try {
+    const syncSt = await api.getAutoSyncStatus();
+    applyAutoSyncToForm(syncSt);
+  } catch {
+    // ignore
+  }
+}
+
+async function handleSaveAutoSync(): Promise<void> {
+  if (!isAdmin.value) return;
+  busyAction.value = "autosync_save";
+  notice.value = null;
+  try {
+    const updated = await api.updateAutoSyncConfig({
+      enabled: autoSyncForm.enabled,
+      interval_minutes: Math.max(5, Math.min(1440, Number(autoSyncForm.interval_minutes) || 30)),
+      area_code: autoSyncForm.area_code.trim() || "QY1201",
+      connection_name: null,
+      schedule_window: autoSyncForm.schedule_window,
+      work_start_hour: Number(autoSyncForm.work_start_hour),
+      work_end_hour: Number(autoSyncForm.work_end_hour)
+    });
+    applyAutoSyncToForm(updated);
+    showOk(
+      updated.config.enabled
+        ? `自动轮询调度已开启：每 ${updated.config.interval_minutes} 分钟检查上游最新批次（同批次零下载跳过）。`
+        : "已暂停后台自动轮询调度。"
+    );
+  } catch (err) {
+    showErr(err, "保存自动同步调度配置失败");
+  } finally {
+    busyAction.value = "";
+  }
+}
+
+async function handleRunAutoSyncNow(): Promise<void> {
+  if (!canWrite.value) return;
+  busyAction.value = "autosync_run";
+  notice.value = null;
+  try {
+    const res = await api.runAutoSyncNow();
+    applyAutoSyncToForm(res.status);
+    if (res.run.result === "error") {
+      notice.value = { kind: "err", text: res.run.summary };
+    } else {
+      showOk(res.run.summary);
+      if (res.run.result === "new_snapshot") {
+        if (res.run.version_id) inspectedVersionId.value = res.run.version_id;
+        emit("refresh-all");
+      }
+    }
+  } catch (err) {
+    showErr(err, "触发上游自动轮询检查失败");
+  } finally {
+    busyAction.value = "";
   }
 }
 
@@ -534,6 +626,85 @@ function onConnSaved(msg: string): void {
             <b>数据准确与隐私保护：</b>
             跨机拉取自动核验每份报表文件校验码（缺件或异常自动单表补拉，仍不一致则校验异常自动拒收）；
             原始报表落盘只读保护；<code>4113/4407/4404/POS/2106</code> 含客资报表入库即执行隐私加密脱敏。
+          </div>
+
+          <!-- R09 自动同步调度控制区 -->
+          <div v-if="autoSyncStatus" class="autosync-box">
+            <div class="as-hd">
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+                <b>定时自动同步调度</b>
+                <span class="pill" :class="autoSyncStatus.config.enabled ? 'ok' : ''">
+                  {{ autoSyncStatus.config.enabled ? `已启用 · 每 ${autoSyncStatus.config.interval_minutes} 分钟` : "未开启" }}
+                </span>
+                <span class="tag" :class="autoSyncResultLabel(autoSyncStatus.state.last_result).kind">
+                  {{ autoSyncResultLabel(autoSyncStatus.state.last_result).text }}
+                </span>
+              </div>
+              <button
+                v-if="canWrite"
+                type="button"
+                class="btn"
+                style="height: 26px; padding: 0 10px; font-size: 12px"
+                :disabled="!!busyAction"
+                @click="handleRunAutoSyncNow"
+              >
+                {{ busyAction === "autosync_run" ? "正在检查上游新批次..." : "立即检查拉取" }}
+              </button>
+            </div>
+
+            <div class="as-controls">
+              <label style="display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px">
+                <input v-model="autoSyncForm.enabled" type="checkbox" :disabled="!isAdmin" />
+                启用自动轮询
+              </label>
+              <label class="as-field">
+                <span>间隔(分)</span>
+                <input
+                  v-model.number="autoSyncForm.interval_minutes"
+                  type="number"
+                  min="5"
+                  max="1440"
+                  class="as-input"
+                  style="width: 68px"
+                  :disabled="!isAdmin"
+                />
+              </label>
+              <label class="as-field">
+                <span>区域</span>
+                <input
+                  v-model="autoSyncForm.area_code"
+                  class="as-input"
+                  style="width: 82px"
+                  :disabled="!isAdmin"
+                />
+              </label>
+              <label class="as-field">
+                <span>时段</span>
+                <select v-model="autoSyncForm.schedule_window" class="as-input" :disabled="!isAdmin">
+                  <option value="all_day">全天运行</option>
+                  <option value="work_hours">工作时段（{{ autoSyncForm.work_start_hour }}:00–{{ autoSyncForm.work_end_hour }}:00）</option>
+                </select>
+              </label>
+              <button
+                v-if="isAdmin"
+                type="button"
+                class="btn primary"
+                style="height: 28px; padding: 0 10px; font-size: 12px"
+                :disabled="!!busyAction"
+                @click="handleSaveAutoSync"
+              >
+                {{ busyAction === "autosync_save" ? "保存中..." : "保存调度" }}
+              </button>
+            </div>
+
+            <div class="as-meta">
+              <span>最近检查：<b>{{ autoSyncStatus.state.last_run_at ? fmtDateTimeCn(autoSyncStatus.state.last_run_at) : "尚未执行" }}</b></span>
+              <span v-if="autoSyncStatus.config.enabled && autoSyncStatus.state.next_run_at">
+                下次预计：<b>{{ fmtShortTimeCn(autoSyncStatus.state.next_run_at) }}</b>
+              </span>
+              <span>累计新入库：<b>{{ autoSyncStatus.state.total_synced_new }}</b> 次</span>
+            </div>
+            <div class="as-summary">{{ autoSyncStatus.state.last_summary }}</div>
           </div>
         </div>
       </div>
@@ -922,5 +1093,63 @@ function onConnSaved(msg: string): void {
   border-color: var(--accent);
   color: var(--accent);
   font-weight: 600;
+}
+
+.autosync-box {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+}
+
+.as-hd {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+
+.as-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.as-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.as-input {
+  height: 28px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  border-radius: 6px;
+  padding: 0 7px;
+  font-size: 12px;
+}
+
+.as-meta {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.as-summary {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--ink);
 }
 </style>

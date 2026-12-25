@@ -3,6 +3,7 @@ export type PageKey =
   | "online_sales"
   | "member_structure"
   | "member_assets"
+  | "multi_month"
   | "ai_brief"
   | "data_center"
   | "rules";
@@ -1047,4 +1048,161 @@ export interface FormulaValidateResponse {
   expression: string;
   referenced_columns: string[];
   samples: { store_name: string; supervisor: string; value: number | null }[];
+}
+
+export interface AdminUserRecord {
+  user_id: number;
+  username: string;
+  display_name: string;
+  role: UserRole;
+  scope_supervisors: string[];
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface AdminUserCreatePayload {
+  username: string;
+  display_name: string;
+  password: string;
+  role: UserRole;
+  scope_supervisors: string[];
+  is_active?: boolean;
+}
+
+export interface AdminUserUpdatePayload {
+  display_name?: string;
+  role?: UserRole;
+  scope_supervisors?: string[];
+  is_active?: boolean;
+  new_password?: string | null;
+}
+
+export interface AutoSyncConfig {
+  enabled: boolean;
+  interval_minutes: number;
+  area_code: string;
+  connection_name: string | null;
+  schedule_window: "all_day" | "work_hours";
+  work_start_hour: number;
+  work_end_hour: number;
+}
+
+export interface AutoSyncState {
+  last_run_at: string;
+  last_result: "idle" | "new_snapshot" | "up_to_date" | "skipped_window" | "no_connection" | "error" | string;
+  last_summary: string;
+  last_error: string;
+  last_job_id: string;
+  last_version_id: string;
+  next_run_at: string;
+  is_running_now: boolean;
+  total_runs: number;
+  total_synced_new: number;
+}
+
+export interface AutoSyncStatusResponse {
+  config: AutoSyncConfig;
+  state: AutoSyncState;
+  scheduler_running: boolean;
+  background_enabled: boolean;
+  updated_by: string;
+  updated_at: string;
+  can_manage: boolean;
+  can_trigger: boolean;
+}
+
+export interface AutoSyncRunNowResponse {
+  run: {
+    result: string;
+    summary: string;
+    idempotent_reused: boolean;
+    version_id: string;
+    job_id: string;
+    ran_at: string;
+    error?: string;
+  };
+  status: AutoSyncStatusResponse;
+}
+
+export interface MultiMonthOption {
+  month: string;
+  version_id: string;
+  title: string;
+  period_start: string;
+  period_end: string;
+  is_active: boolean;
+  parsed_ok_count: number;
+}
+
+export interface MultiMonthPoint {
+  month: string;
+  version_id: string;
+  version_title: string;
+  period_start: string;
+  period_end: string;
+  matched_store_count: number;
+  sales_wan: number;
+  target_wan: number;
+  completion_rate_pct: number | null;
+  prior_sales_wan: number;
+  sales_yoy_pct: number | null;
+  sales_mom_pct: number | null;
+  completion_mom_pp: number | null;
+  mall_sales_wan: number;
+  eeka_mall_wan: number;
+  brand_mall_wan: number;
+  mall_share_pct: number | null;
+  mall_yoy_pct: number | null;
+  mall_mom_pct: number | null;
+  wecom_rate_pct: number | null;
+  wecom_mom_pp: number | null;
+  task_exec_rate_pct: number | null;
+  invite_rate_pct: number | null;
+  total_members: number;
+  purchasing_members: number;
+  member_sales_wan: number;
+  recharge_wan: number;
+  recharge_mom_pct: number | null;
+  pickup_wan: number;
+  stored_balance_wan: number;
+  points_digestion_rate_pct: number | null;
+  points_digestion_mom_pp: number | null;
+  gift_driven_sales_wan: number;
+  coupon_driven_sales_wan: number;
+}
+
+export interface MultiMonthTrendResponse {
+  meta: {
+    selected_months: string[];
+    month_count: number;
+    matched_store_count: number;
+    filters: {
+      line: string | null;
+      supervisor: string | null;
+      brand: string | null;
+      biz_type: string | null;
+      hide_closed_zero: boolean;
+    };
+    scope_supervisors: string[];
+  };
+  available_months: MultiMonthOption[];
+  summary: {
+    month_count: number;
+    is_single_month: boolean;
+    single_month_hint: string;
+    latest_month: string;
+    prev_month: string | null;
+    latest_sales_wan: number;
+    latest_sales_mom_pct: number | null;
+    latest_sales_yoy_pct: number | null;
+    latest_completion_rate_pct: number | null;
+    latest_completion_mom_pp: number | null;
+    latest_mall_wan: number;
+    latest_mall_mom_pct: number | null;
+    latest_mall_share_pct: number | null;
+    cumulative_sales_wan: number;
+    avg_monthly_sales_wan: number;
+  };
+  series: MultiMonthPoint[];
+  caliber_notes: string[];
 }

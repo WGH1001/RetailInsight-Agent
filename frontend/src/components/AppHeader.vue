@@ -15,6 +15,7 @@ const emit = defineEmits<{
   (e: "select-theme", id: ThemeId): void;
   (e: "open-caliber"): void;
   (e: "open-model-config"): void;
+  (e: "open-user-access"): void;
   (e: "logout"): void;
 }>();
 
@@ -23,6 +24,7 @@ const DASH_TABS: { key: PageKey; label: string }[] = [
   { key: "online_sales", label: "线上销售" },
   { key: "member_structure", label: "会员结构" },
   { key: "member_assets", label: "会员资产" },
+  { key: "multi_month", label: "多月趋势" },
   { key: "ai_brief", label: "经营简报" }
 ];
 
@@ -91,6 +93,15 @@ onBeforeUnmount(() => document.removeEventListener("click", onDocClick));
         @click="emit('select-page', 'data_center')"
       >
         数据管理
+      </button>
+
+      <button
+        v-if="props.user.role === 'ADMIN'"
+        type="button"
+        class="tbtn"
+        @click="emit('open-user-access')"
+      >
+        账号权限
       </button>
 
       <button type="button" class="tbtn" @click="emit('open-model-config')">模型配置</button>

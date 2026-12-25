@@ -29,19 +29,22 @@ import ModelConfigModal from "./components/ModelConfigModal.vue";
 import NlViewBar from "./components/NlViewBar.vue";
 import SavedViewsModal from "./components/SavedViewsModal.vue";
 import StoreDetailDrawer from "./components/StoreDetailDrawer.vue";
+import UserAccessModal from "./components/UserAccessModal.vue";
 import DataCenterView from "./views/DataCenterView.vue";
 import AiBriefView from "./views/AiBriefView.vue";
 import MemberAssetsPage from "./views/MemberAssetsPage.vue";
 import MemberStructurePage from "./views/MemberStructurePage.vue";
+import MultiMonthTrendPage from "./views/MultiMonthTrendPage.vue";
 import OnlineSalesPage from "./views/OnlineSalesPage.vue";
 import OverviewPage from "./views/OverviewPage.vue";
 import RuleWorkbenchView from "./views/RuleWorkbenchView.vue";
 
-const PAGE_TITLES: Record<DashboardPageKey | "ai_brief", string> = {
+const PAGE_TITLES: Record<DashboardPageKey | "ai_brief" | "multi_month", string> = {
   overview: "区域经营数据概览",
   online_sales: "线上销售与运营执行",
   member_structure: "全量会员结构分析",
   member_assets: "会员资产与礼品核销",
+  multi_month: "多月历史趋势对比",
   ai_brief: "经营简报与重点关注清单"
 };
 
@@ -56,6 +59,7 @@ const activePage = ref<PageKey>("overview");
 const caliberOpen = ref(false);
 const modelConfigOpen = ref(false);
 const modelConfigVersion = ref(0);
+const userAccessOpen = ref(false);
 const activeStoreDrawer = ref<string | null>(null);
 
 // R08.1: 视图实例保活（懒挂载 + v-show），通过 userSessionKey 在登录/退出时彻底隔离重置
@@ -65,6 +69,7 @@ const visitedPages = reactive<Record<PageKey, boolean>>({
   online_sales: false,
   member_structure: false,
   member_assets: false,
+  multi_month: false,
   ai_brief: false,
   data_center: false,
   rules: false
@@ -75,6 +80,7 @@ function resetVisitedPages(): void {
   visitedPages.online_sales = false;
   visitedPages.member_structure = false;
   visitedPages.member_assets = false;
+  visitedPages.multi_month = false;
   visitedPages.ai_brief = false;
   visitedPages.data_center = false;
   visitedPages.rules = false;
@@ -113,6 +119,7 @@ const pageLoading = ref(false);
 const pageError = ref("");
 const exporting = ref(false);
 const aiBriefMatchedCount = ref<number | null>(null);
+const multiMonthMatchedCount = ref<number | null>(null);
 
 // R07: 自然语言视角 + 行高亮 + TopN + 撤销栈 + 常用视角
 interface ViewUndoEntry {
@@ -197,6 +204,7 @@ const matchedStoreCount = computed(() => {
   if (activePage.value === "online_sales" && onlineData.value) return onlineData.value.meta.matched_store_count;
   if (activePage.value === "member_structure" && memberStructData.value) return memberStructData.value.meta.matched_store_count;
   if (activePage.value === "member_assets" && memberAssetsData.value) return memberAssetsData.value.meta.matched_store_count;
+  if (activePage.value === "multi_month" && multiMonthMatchedCount.value !== null) return multiMonthMatchedCount.value;
   if (activePage.value === "ai_brief" && aiBriefMatchedCount.value !== null) return aiBriefMatchedCount.value;
   return filterOptions.value?.total_store_count || 0;
 });
@@ -223,6 +231,7 @@ function handleLogout(): void {
   reportLayout.value = null;
   columnConfigOpen.value = false;
   modelConfigOpen.value = false;
+  userAccessOpen.value = false;
   activePage.value = "overview";
   resetVisitedPages();
   userSessionKey.value += 1;
@@ -298,7 +307,7 @@ async function loadSnapshotsAndFilters(): Promise<void> {
 }
 
 async function loadCurrentDashboardPage(): Promise<void> {
-  if (!user.value || activePage.value === "data_center" || activePage.value === "rules" || activePage.value === "ai_brief") return;
+  if (!user.value || !isDashboardPage.value) return;
   if (snapshots.value.length === 0) return;
   pageLoading.value = true;
   pageError.value = "";
@@ -557,10 +566,10 @@ function openSavedViewsModal(mode: "list" | "save"): void {
 }
 
 async function handleExportXlsx(): Promise<void> {
-  if (activePage.value === "data_center" || activePage.value === "rules" || activePage.value === "ai_brief") return;
+  if (!isDashboardPage.value) return;
   exporting.value = true;
   try {
-    await api.exportDashboardXlsx(activePage.value, { ...filterState });
+    await api.exportDashboardXlsx(activePage.value as DashboardPageKey, { ...filterState });
   } catch (err) {
     pageError.value = err instanceof ApiError ? err.message : "导出 Excel 失败";
   } finally {
@@ -615,6 +624,7 @@ onMounted(async () => {
       @select-theme="selectTheme"
       @open-caliber="caliberOpen = true"
       @open-model-config="modelConfigOpen = true"
+      @open-user-access="userAccessOpen = true"
       @logout="handleLogout"
     />
 
@@ -680,6 +690,16 @@ onMounted(async () => {
         </div>
 
         <template v-else>
+          <MultiMonthTrendPage
+            v-if="visitedPages.multi_month"
+            v-show="activePage === 'multi_month'"
+            :filter-state="filterState"
+            :theme="themePreset"
+            :active="activePage === 'multi_month'"
+            @matched-count="(n) => (multiMonthMatchedCount = n)"
+            @open-caliber="caliberOpen = true"
+          />
+
           <AiBriefView
             v-if="visitedPages.ai_brief"
             v-show="activePage === 'ai_brief'"
@@ -796,6 +816,12 @@ onMounted(async () => {
       :visible="modelConfigOpen"
       @close="modelConfigOpen = false"
       @updated="handleModelConfigUpdated"
+    />
+
+    <UserAccessModal
+      v-if="user.role === 'ADMIN'"
+      :visible="userAccessOpen"
+      @close="userAccessOpen = false"
     />
 
     <ColumnConfigModal

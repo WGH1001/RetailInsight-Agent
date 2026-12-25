@@ -73,6 +73,7 @@ def _bootstrap_initial_admin_if_empty(app) -> None:
 
 def build_runtime_app():
     load_dotenv_file()
+    os.environ.setdefault("AUTO_SYNC_BACKGROUND_ENABLED", "true")
     app = create_backend_app()
     _bootstrap_initial_admin_if_empty(app)
     return app

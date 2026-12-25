@@ -2,6 +2,7 @@
 """R02 · RetailInsight-Agent FastAPI 应用装配与认证/上游拉数/快照路由。"""
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import json
 import mimetypes
 import os
@@ -25,11 +26,18 @@ from backend.auth import (
     PERM_SNAPSHOT_READ,
     PERM_SNAPSHOT_WRITE,
     PERM_UPSTREAM_MANAGE,
+    PERM_USER_MANAGE,
+    UserConflictError,
+    UserManagementError,
+    UserNotFoundError,
     assert_permission,
     authenticate_bearer,
 )
 from backend.schemas import (
+    AdminUserCreateRequest,
+    AdminUserUpdateRequest,
     AiBriefGenerateRequest,
+    AutoSyncConfigUpdateRequest,
     FormulaValidateRequest,
     LoginRequest,
     ModelConfigProbeRequest,
@@ -61,6 +69,7 @@ from core.ast_formula import (
     evaluate_formula_decimal,
     validate_formula_expression,
 )
+from core.auto_sync_scheduler import AutoSyncScheduler
 from core.db_engine import create_db_engine
 from core.db_models import UserORM, init_database
 from core.etl_pipeline import EtlError, RetailEtlPipeline
@@ -155,8 +164,23 @@ def create_backend_app(
         llm_gateway=gateway,
     )
     report_layout_service = ReportLayoutService(engine=db_engine)
+    auto_sync_scheduler = AutoSyncScheduler(
+        engine=db_engine,
+        settings=cfg,
+        snapshot_service=snap_service,
+        etl_pipeline=etl_pipeline,
+    )
 
-    app = FastAPI(title="RetailInsight-Agent", version=APP_VERSION)
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI):
+        if cfg.auto_sync_background_enabled:
+            auto_sync_scheduler.start()
+        try:
+            yield
+        finally:
+            auto_sync_scheduler.stop()
+
+    app = FastAPI(title="RetailInsight-Agent", version=APP_VERSION, lifespan=_lifespan)
     cors_raw = os.environ.get(
         "CORS_ALLOW_ORIGINS",
         "http://localhost:5175,http://127.0.0.1:5175,http://localhost:5173,http://127.0.0.1:5173"
@@ -183,6 +207,7 @@ def create_backend_app(
     app.state.ai_brief_service = ai_brief_service
     app.state.nl_view_service = nl_view_service
     app.state.report_layout_service = report_layout_service
+    app.state.auto_sync_scheduler = auto_sync_scheduler
 
     # ------------------------------------------------------------------
     # 健康检查
@@ -259,6 +284,66 @@ def create_backend_app(
             return {"preferences": prefs}
 
     # ------------------------------------------------------------------
+    # R09 · 管理员账号与运营负责人行级权限管理（仅 ADMIN 可操作，零密码回显）
+    # ------------------------------------------------------------------
+    @app.get("/api/v1/admin/users")
+    def list_admin_users(user: AuthenticatedUser = Depends(authenticate_bearer)) -> dict[str, Any]:
+        assert_permission(user, PERM_USER_MANAGE)
+        return {
+            "users": auth_service.list_users(),
+            "available_supervisors": metrics_engine.list_known_supervisors(),
+        }
+
+    @app.post("/api/v1/admin/users", status_code=status.HTTP_201_CREATED)
+    def create_admin_user(
+        payload: AdminUserCreateRequest,
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_USER_MANAGE)
+        try:
+            created = auth_service.create_user(
+                username=payload.username,
+                display_name=payload.display_name,
+                password=payload.password,
+                role=payload.role,
+                scope_supervisors=payload.scope_supervisors,
+                is_active=payload.is_active,
+                actor_username=user.username,
+                actor_role=user.role,
+            )
+            return {"user": created}
+        except UserConflictError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
+        except UserManagementError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
+
+    @app.put("/api/v1/admin/users/{user_id}")
+    def update_admin_user(
+        user_id: int,
+        payload: AdminUserUpdateRequest,
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_USER_MANAGE)
+        try:
+            updated = auth_service.update_user(
+                user_id,
+                display_name=payload.display_name,
+                role=payload.role,
+                scope_supervisors=payload.scope_supervisors,
+                is_active=payload.is_active,
+                new_password=payload.new_password,
+                actor_username=user.username,
+                actor_role=user.role,
+            )
+            return {"user": updated}
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+        except UserConflictError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
+        except UserManagementError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
+
+    # ------------------------------------------------------------------
     # 24 表标准目录
     # ------------------------------------------------------------------
     @app.get("/api/v1/catalog/reports")
@@ -329,6 +414,39 @@ def create_backend_app(
             raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from None
         except WebOperonClientError as exc:
             raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from None
+
+    # ------------------------------------------------------------------
+    # R09 · 上游自动轮询拉数调度配置与手动立即触发
+    # ------------------------------------------------------------------
+    @app.get("/api/v1/upstream/auto-sync")
+    def get_upstream_auto_sync(user: AuthenticatedUser = Depends(authenticate_bearer)) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        return auto_sync_scheduler.get_status(role=user.role)
+
+    @app.put("/api/v1/upstream/auto-sync")
+    def update_upstream_auto_sync(
+        payload: AutoSyncConfigUpdateRequest,
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_UPSTREAM_MANAGE)
+        return auto_sync_scheduler.update_config(
+            payload,
+            actor_username=user.username,
+            actor_role=user.role,
+        )
+
+    @app.post("/api/v1/upstream/auto-sync/run-now")
+    def run_upstream_auto_sync_now(user: AuthenticatedUser = Depends(authenticate_bearer)) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_WRITE)
+        run_res = auto_sync_scheduler.run_once(
+            manual=True,
+            actor_username=user.username,
+            actor_role=user.role,
+        )
+        return {
+            "run": run_res,
+            "status": auto_sync_scheduler.get_status(role=user.role),
+        }
 
     # ------------------------------------------------------------------
     # 跨机拉数 & 手动 ZIP / 单表上传 & 版本快照生命周期
@@ -809,6 +927,31 @@ def create_backend_app(
         flt = _build_dashboard_filter(user, version_id=version_id)
         try:
             return metrics_engine.get_store_detail(store_name, flt)
+        except MetricsNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+
+    @app.get("/api/v1/dashboard/multi-month-trend")
+    def get_dashboard_multi_month_trend(
+        months: str = Query(default=""),
+        line: str | None = Query(default=None),
+        supervisor: str | None = Query(default=None),
+        brand: str | None = Query(default=None),
+        biz_type: str | None = Query(default=None),
+        hide_closed_zero: bool = Query(default=True),
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        month_list = [x.strip() for x in months.split(",") if x.strip()]
+        flt = _build_dashboard_filter(
+            user,
+            line=line,
+            supervisor=supervisor,
+            brand=brand,
+            biz_type=biz_type,
+            hide_closed_zero=hide_closed_zero,
+        )
+        try:
+            return metrics_engine.get_multi_month_trend(flt, months=month_list)
         except MetricsNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
 

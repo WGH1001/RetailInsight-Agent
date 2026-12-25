@@ -9,16 +9,20 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
-from typing import Literal
+from typing import Any, Literal, Sequence
 
 from fastapi import HTTPException, Request, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from core.db_models import UserORM
+from core.db_models import AuditLogORM, UserORM
 from core.settings import AppSettings
+from core.time_utils import format_cn_iso
+
+_USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,64}$")
 
 RoleKind = Literal["ADMIN", "ANALYST", "VIEWER"]
 
@@ -45,6 +49,18 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
 
 class AuthError(PermissionError):
     """认证或鉴权失败。"""
+
+
+class UserManagementError(ValueError):
+    """账号与权限管理校验失败。"""
+
+
+class UserConflictError(UserManagementError):
+    """账号冲突（如用户名重复或尝试停用/降权最后一名活跃管理员）。"""
+
+
+class UserNotFoundError(LookupError):
+    """目标账号不存在。"""
 
 
 @dataclass(frozen=True)
@@ -197,6 +213,171 @@ class AuthService:
             role=row.role,
             scope_supervisors=tuple(str(s) for s in scopes),
         )
+
+    def _clean_scopes(self, scope_supervisors: Sequence[str] | None) -> list[str]:
+        out: list[str] = []
+        seen: set[str] = set()
+        for raw in scope_supervisors or ():
+            clean = str(raw or "").strip()
+            if clean and clean not in seen:
+                out.append(clean)
+                seen.add(clean)
+        return out
+
+    def _orm_to_admin_dict(self, row: UserORM) -> dict[str, Any]:
+        """管理视图序列化：严禁返回 password_hash 与 password_salt，时间统一东八区。"""
+        scopes = self._clean_scopes(json.loads(row.scope_supervisors_json or "[]"))
+        return {
+            "user_id": row.id,
+            "username": row.username,
+            "display_name": row.display_name,
+            "role": row.role,
+            "scope_supervisors": scopes,
+            "is_active": bool(row.is_active),
+            "created_at": format_cn_iso(row.created_at),
+        }
+
+    def list_users(self) -> list[dict[str, Any]]:
+        with Session(self.engine) as session:
+            rows = session.execute(select(UserORM).order_by(UserORM.id.asc())).scalars().all()
+            role_rank = {"ADMIN": 0, "ANALYST": 1, "VIEWER": 2}
+            rows_sorted = sorted(rows, key=lambda r: (role_rank.get(r.role, 9), r.id))
+            return [self._orm_to_admin_dict(r) for r in rows_sorted]
+
+    def create_user(
+        self,
+        *,
+        username: str,
+        display_name: str,
+        password: str,
+        role: RoleKind = "VIEWER",
+        scope_supervisors: Sequence[str] = (),
+        is_active: bool = True,
+        actor_username: str = "admin",
+        actor_role: str = "ADMIN",
+    ) -> dict[str, Any]:
+        clean_user = (username or "").strip()
+        if not _USERNAME_RE.match(clean_user):
+            raise UserManagementError("用户名须为 3-64 位字母、数字、下划线、点或连字符。")
+        clean_name = (display_name or "").strip() or clean_user
+        clean_scopes = self._clean_scopes(scope_supervisors)
+        try:
+            pw_hash, salt = hash_password(password)
+        except ValueError as exc:
+            raise UserManagementError("初始密码长度至少为 8 位。") from exc
+
+        with Session(self.engine) as session:
+            existing = session.execute(select(UserORM).where(UserORM.username == clean_user)).scalar_one_or_none()
+            if existing is not None:
+                raise UserConflictError(f"用户名「{clean_user}」已存在，请更换。")
+            row = UserORM(
+                username=clean_user,
+                display_name=clean_name,
+                role=role,
+                password_hash=pw_hash,
+                password_salt=salt,
+                scope_supervisors_json=json.dumps(clean_scopes, ensure_ascii=False),
+                is_active=bool(is_active),
+            )
+            session.add(row)
+            session.flush()
+            session.add(
+                AuditLogORM(
+                    actor_username=actor_username,
+                    actor_role=actor_role,
+                    action="USER_CREATED",
+                    target_type="user",
+                    target_id=clean_user,
+                    detail_json=json.dumps(
+                        {
+                            "user_id": row.id,
+                            "role": role,
+                            "scope_supervisors": clean_scopes,
+                            "is_active": bool(is_active),
+                        },
+                        ensure_ascii=False,
+                    ),
+                )
+            )
+            session.commit()
+            session.refresh(row)
+            return self._orm_to_admin_dict(row)
+
+    def update_user(
+        self,
+        user_id: int,
+        *,
+        display_name: str | None = None,
+        role: RoleKind | None = None,
+        scope_supervisors: Sequence[str] | None = None,
+        is_active: bool | None = None,
+        new_password: str | None = None,
+        actor_username: str = "admin",
+        actor_role: str = "ADMIN",
+    ) -> dict[str, Any]:
+        with Session(self.engine) as session:
+            row = session.execute(select(UserORM).where(UserORM.id == user_id)).scalar_one_or_none()
+            if row is None:
+                raise UserNotFoundError(f"账号不存在（ID={user_id}）。")
+
+            next_role = role if role is not None else row.role
+            next_active = bool(is_active) if is_active is not None else bool(row.is_active)
+
+            # 防误操作红线：禁止停用或降权系统中最后一名活跃管理员
+            if row.role == "ADMIN" and row.is_active and (next_role != "ADMIN" or not next_active):
+                active_admins = int(
+                    session.execute(
+                        select(func.count())
+                        .select_from(UserORM)
+                        .where(UserORM.role == "ADMIN", UserORM.is_active.is_(True))
+                    ).scalar_one()
+                    or 0
+                )
+                if active_admins <= 1:
+                    raise UserConflictError("系统至少须保留一名活跃管理员，禁止停用或降权最后一名管理员。")
+
+            if display_name is not None:
+                clean_name = display_name.strip()
+                if not clean_name:
+                    raise UserManagementError("显示名称不能为空。")
+                row.display_name = clean_name
+            row.role = next_role
+            row.is_active = next_active
+            if scope_supervisors is not None:
+                row.scope_supervisors_json = json.dumps(self._clean_scopes(scope_supervisors), ensure_ascii=False)
+
+            pwd_reset = False
+            if new_password is not None and new_password != "":
+                try:
+                    pw_hash, salt = hash_password(new_password)
+                except ValueError as exc:
+                    raise UserManagementError("新密码长度至少为 8 位。") from exc
+                row.password_hash = pw_hash
+                row.password_salt = salt
+                pwd_reset = True
+
+            session.add(
+                AuditLogORM(
+                    actor_username=actor_username,
+                    actor_role=actor_role,
+                    action="USER_UPDATED",
+                    target_type="user",
+                    target_id=row.username,
+                    detail_json=json.dumps(
+                        {
+                            "user_id": row.id,
+                            "role": row.role,
+                            "scope_supervisors": self._clean_scopes(json.loads(row.scope_supervisors_json or "[]")),
+                            "is_active": bool(row.is_active),
+                            "password_reset": pwd_reset,
+                        },
+                        ensure_ascii=False,
+                    ),
+                )
+            )
+            session.commit()
+            session.refresh(row)
+            return self._orm_to_admin_dict(row)
 
 
 def assert_permission(user: AuthenticatedUser, permission: str) -> None:

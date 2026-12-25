@@ -1,6 +1,12 @@
 import type {
+  AdminUserCreatePayload,
+  AdminUserRecord,
+  AdminUserUpdatePayload,
   AiBriefCurrentResponse,
   AiBriefReport,
+  AutoSyncConfig,
+  AutoSyncRunNowResponse,
+  AutoSyncStatusResponse,
   DashboardPageKey,
   DerivedColumnSpec,
   FilterOptionsResponse,
@@ -13,6 +19,7 @@ import type {
   ModelConfigProbeResult,
   ModelConfigUpdatePayload,
   ModelConfigView,
+  MultiMonthTrendResponse,
   NLViewPatchResponse,
   OnlineSalesResponse,
   OverviewResponse,
@@ -453,5 +460,45 @@ export const api = {
         digits: payload.digits ?? 2,
         version_id: payload.version_id || null
       })
-    })
+    }),
+
+  listAdminUsers: () =>
+    requestJson<{ users: AdminUserRecord[]; available_supervisors: string[] }>("/api/v1/admin/users"),
+
+  createAdminUser: (payload: AdminUserCreatePayload) =>
+    requestJson<{ user: AdminUserRecord }>("/api/v1/admin/users", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    }),
+
+  updateAdminUser: (userId: number, payload: AdminUserUpdatePayload) =>
+    requestJson<{ user: AdminUserRecord }>(`/api/v1/admin/users/${userId}`, {
+      method: "PUT",
+      body: JSON.stringify(payload)
+    }),
+
+  getAutoSyncStatus: () => requestJson<AutoSyncStatusResponse>("/api/v1/upstream/auto-sync"),
+
+  updateAutoSyncConfig: (payload: AutoSyncConfig) =>
+    requestJson<AutoSyncStatusResponse>("/api/v1/upstream/auto-sync", {
+      method: "PUT",
+      body: JSON.stringify(payload)
+    }),
+
+  runAutoSyncNow: () =>
+    requestJson<AutoSyncRunNowResponse>("/api/v1/upstream/auto-sync/run-now", {
+      method: "POST"
+    }),
+
+  getMultiMonthTrend: (flt: FilterState, months: string[] = []) => {
+    const qs = new URLSearchParams();
+    if (months.length > 0) qs.set("months", months.join(","));
+    if (flt.line) qs.set("line", flt.line);
+    if (flt.supervisor) qs.set("supervisor", flt.supervisor);
+    if (flt.brand) qs.set("brand", flt.brand);
+    if (flt.biz_type) qs.set("biz_type", flt.biz_type);
+    qs.set("hide_closed_zero", String(flt.hide_closed_zero));
+    const qstr = qs.toString();
+    return requestJson<MultiMonthTrendResponse>(`/api/v1/dashboard/multi-month-trend${qstr ? `?${qstr}` : ""}`);
+  }
 };

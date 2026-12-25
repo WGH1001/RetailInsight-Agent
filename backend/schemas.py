@@ -2,11 +2,12 @@
 """R02 · FastAPI 请求与响应 Pydantic v2 模型（输入一律 extra='forbid'）。"""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from core.ast_formula import DerivedColumnSpec, PageReportLayout
+from core.auto_sync_scheduler import AutoSyncConfig
 from core.llm_gateway import LLMProbeDraft, LLMRuntimeConfigUpdate
 from core.nl_view_service import DashboardPageKey, SavedViewSpec
 from core.rules_store import RuleProfileConfig
@@ -176,4 +177,29 @@ class ModelConfigUpdateRequest(LLMRuntimeConfigUpdate):
 
 
 class ModelConfigProbeRequest(LLMProbeDraft):
+    model_config = ConfigDict(extra="forbid")
+
+
+class AdminUserCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    username: str = Field(min_length=3, max_length=64)
+    display_name: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=8, max_length=256)
+    role: Literal["ADMIN", "ANALYST", "VIEWER"] = "VIEWER"
+    scope_supervisors: list[str] = Field(default_factory=list, max_length=64)
+    is_active: bool = True
+
+
+class AdminUserUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    display_name: str | None = Field(default=None, min_length=1, max_length=64)
+    role: Literal["ADMIN", "ANALYST", "VIEWER"] | None = None
+    scope_supervisors: list[str] | None = Field(default=None, max_length=64)
+    is_active: bool | None = None
+    new_password: str | None = Field(default=None, max_length=256)
+
+
+class AutoSyncConfigUpdateRequest(AutoSyncConfig):
     model_config = ConfigDict(extra="forbid")

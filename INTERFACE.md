@@ -27,7 +27,7 @@
   - `default_area_code: str = "QY1201"`
   - `default_region_name: str = "东北区域"`
   - `live_batch_dir: str = ""`（`RETAILINSIGHT_LIVE_BATCH_DIR`，仅用于本机/验收只读挂载）
-  - R06/R06.1/R08.1 LLM 网关配置字段：`llm_config_path`（`LLM_CONFIG_PATH`，默认 `config/models.yaml`）、`llm_model`、`llm_base_url`、`llm_api_key: SecretStr`、`zhipu_api_key: SecretStr`、`zhipu_base_url`、`siliconflow_api_key: SecretStr`、`siliconflow_base_url`、`private_api_key: SecretStr`、`private_base_url`、`inner_llm_host_whitelist`、`llm_timeout_sec`（默认 `60.0`）；全部密钥字段以 Pydantic `SecretStr` 屏蔽 `repr`/`str`/日志明文回显
+  - R06/R06.1/R08.1/R09 扩展配置：`llm_config_path`（默认 `config/models.yaml`）、`llm_model`、`llm_base_url`、`llm_api_key: SecretStr`、`zhipu_api_key: SecretStr`、`zhipu_base_url`、`siliconflow_api_key: SecretStr`、`siliconflow_base_url`、`private_api_key: SecretStr`、`private_base_url`、`inner_llm_host_whitelist`、`llm_timeout_sec`（默认 `60.0`）、`auto_sync_background_enabled: bool = False`（`AUTO_SYNC_BACKGROUND_ENABLED`，测试环境默认关闭防污染 pytest，`backend/main.py` 生产运行默认开启）；全部密钥字段以 Pydantic `SecretStr` 屏蔽 `repr`/`str`/日志明文回显
   - `@classmethod def from_env(cls, env: Mapping[str, str] | None = None) -> "AppSettings"`
 
 ## 3. `core/pii.py`（R01）
@@ -152,10 +152,11 @@
 
 ## 12. `backend/auth.py`、`backend/schemas.py`、`backend/app.py`（R02）
 
-- 权限矩阵（`backend/auth.py`）：
+- 权限矩阵（`backend/auth.py`，R02 / R09）：
   - 角色：`ADMIN`、`ANALYST`、`VIEWER`
   - 权限常量：`PERM_UPSTREAM_MANAGE`、`PERM_SNAPSHOT_WRITE`、`PERM_SNAPSHOT_READ`、`PERM_AUDIT_READ`、`PERM_USER_MANAGE`
-  - `hash_password` / `verify_password`（`scrypt`）、`AuthService`（HS256 JWT 签发与校验）、`assert_permission`、`authenticate_bearer`
+  - 异常：`AuthError`、`UserManagementError`、`UserConflictError`、`UserNotFoundError`
+  - `hash_password` / `verify_password`（`scrypt`）、`AuthService`（HS256 JWT 签发与校验；R09 新增 `list_users()`、`create_user()`、`update_user()`，零密码哈希/盐值回显，禁止停用或降权最后一名活跃管理员，写审计日志，时间输出东八区 `+08:00`）、`assert_permission`、`authenticate_bearer`
 - 应用工厂：`create_backend_app(*, settings=None, engine=None, snapshot_service=None, master_key=None, jwt_secret=None, transport_factory=None) -> FastAPI`
 - R02 REST 契约：
   - `GET /health`（数据库 `SELECT 1` 探针 + `version = APP_VERSION`）
@@ -198,7 +199,12 @@
     - `PUT /api/v1/ai/model-config`（仅 `ADMIN`，`ModelConfigUpdateRequest(extra="forbid")`，密钥经 AES-256-GCM 静态加密存 `RuleProfileORM(rule_type="llm_runtime_config")` 并立即热生效、写审计日志）
     - `POST /api/v1/ai/model-config/reset`（仅 `ADMIN`，一键恢复回 `config/models.yaml` + `.env` 默认并写审计日志）
     - `POST /api/v1/ai/model-config/probe`（`ADMIN`/`ANALYST`，`ModelConfigProbeRequest(extra="forbid")`，发送轻量探测校验当前或草稿配置连通性与延迟，严格受 `STRICT_INNER_MODEL_ONLY` 403 拦截）
-- 启动入口：`backend/main.py`（暴露 `load_dotenv_file()` 与 `app`；启动时自动加载项目根目录 `.env` 且不覆盖显式进程环境变量，支持引导初始管理员账号，生产模式缺失密码 fail-closed 不设弱默认密码）
+  - R09 新增路由与生命周期挂载：
+    - `GET /api/v1/admin/users`、`POST /api/v1/admin/users`、`PUT /api/v1/admin/users/{user_id}`（仅 `ADMIN` / `PERM_USER_MANAGE`，输入一律 `extra="forbid"`，支持运营负责人 `scope_supervisors` 行级白名单分配、密码重置与启用停用，零密码回显，防停用/降权最后活跃管理员返回 409）
+    - `GET /api/v1/upstream/auto-sync`（全角色可读）、`PUT /api/v1/upstream/auto-sync`（仅 `ADMIN`，`AutoSyncConfigUpdateRequest(extra="forbid")`）、`POST /api/v1/upstream/auto-sync/run-now`（`ADMIN`/`ANALYST` 立即执行一次轮询检查）
+    - `GET /api/v1/dashboard/multi-month-trend`（全角色可读，支持 `months` 逗号勾选及全量顶栏筛选，严格受 `scope_supervisors` 隔离，返回跨月 `Decimal` 环比 MoM、同比 YoY 与单月友好降级提示）
+    - 应用 `lifespan` 挂载 `AutoSyncScheduler`：仅当 `cfg.auto_sync_background_enabled=True` 启动后台守护线程，退出时优雅停止
+- 启动入口：`backend/main.py`（暴露 `load_dotenv_file()` 与 `app`；启动时自动加载项目根目录 `.env` 且不覆盖显式进程环境变量，默认设置 `AUTO_SYNC_BACKGROUND_ENABLED=true`，支持引导初始管理员账号，生产模式缺失密码 fail-closed 不设弱默认密码）
 
 ## 13. `core/rules_store.py`（R03）
 
@@ -239,6 +245,8 @@
   - `get_store_detail(store_name: str, flt: DashboardFilter) -> dict[str, Any]`（单店四页综合详情，严格执行 `scope_supervisors` 行级权限）
   - `list_store_dimensions(*, version_id=None, scope_supervisors=()) -> dict[str, Any]`（R05）
   - `preview_rule_diff(draft_config: RuleProfileConfig, *, version_id=None, scope_supervisors=()) -> dict[str, Any]`（R05，零落库、零重读实时试算对比）
+  - `list_known_supervisors() -> list[str]`（R09，提取当前激活快照与规则覆写中的运营负责人清单供账号权限分配）
+  - `get_multi_month_trend(flt: DashboardFilter, *, months=()) -> dict[str, Any]`（R09，按月选取激活/最新最完整就绪快照，全 `Decimal` 汇总跨月销售、完成率、双商城、企微、会员、储值/积分消化率与券带动并现算月度环比 MoM/同比 YoY，严格执行 `scope_supervisors` 行级隔离，单月友好返回基线提示）
 
 ## 16. `core/export_excel.py`（R04 / R08）
 
@@ -288,7 +296,17 @@
 - `class ReportLayoutService`（零表结构变更：个人布局复用 `UserORM.preferences_json["report_layout"]`，团队共享派生列复用 `RuleProfileORM(rule_type="shared_derived_columns")`）：
   - `get_shared_derived_map()`、`get_personal_layout(user_id)`、`get_effective_page_bundle(user_id, page)`、`get_full_layout_payload(user_id, role)`、`update_personal_page_layout(...)`、`reset_personal_layout(...)`、`update_shared_derived_columns(...)`
 
-## 20. `frontend/`（R04 / R05 / R05.1 / R06 / R07 / R08 · Vue 3 + TypeScript + Vite + ECharts 5）
+## 20. `core/auto_sync_scheduler.py`（R09）
+
+- 常量：`AUTO_SYNC_RULE_TYPE = "auto_sync_config"`、`AUTO_SYNC_RULE_NAME`
+- Pydantic v2 模型：`AutoSyncConfig(extra="forbid")`（`enabled`、`interval_minutes: 5..1440`、`area_code`、`connection_name`、`schedule_window: all_day|work_hours`、`work_start_hour`、`work_end_hour`）
+- `class AutoSyncScheduler`（复用 `RuleProfileORM` 持久化配置与最近运行状态，零表结构变更）：
+  - `get_status(*, role="VIEWER") -> dict[str, Any]`（返回配置、东八区最近检查/下次预计时间、结果摘要与累计新入库次数）
+  - `update_config(new_cfg, *, actor_username, actor_role) -> dict[str, Any]`（持久化配置、写入审计并唤醒守护线程重算下次间隔）
+  - `run_once(*, manual=False, actor_username="auto_sync", actor_role="SYSTEM", now_dt=None) -> dict[str, Any]`（线程锁保护、工作时段判定、依赖 R02 同批次 SHA-256 幂等去重实现无新批次零下载跳过、发现新批次自动拉取校验入库并调用 `etl_pipeline.materialize_version()` 自动物化激活）
+  - `start() -> bool` / `stop(timeout=2.0) -> None`（仅当 `settings.auto_sync_background_enabled=True` 时启动守护线程，支持毫秒级优雅退出）
+
+## 21. `frontend/`（R04 / R05 / R05.1 / R06 / R07 / R08 / R08.1 / R09 · Vue 3 + TypeScript + Vite + ECharts 5）
 
 - 主题系统（`frontend/src/themes.ts`）：6 组浅色主调预设（`teal`、`azure`、`sand`、`lilac`、`rose`、`obsidian`），CSS 变量与 ECharts 色板同步联动，支持 `localStorage` 与 `/api/v1/auth/preferences` 持久化。
 - 统一时间格式化、行高亮与动态列工具（`frontend/src/utils/format.ts`、`frontend/src/utils/highlight.ts`、`frontend/src/utils/tableLayout.ts`）：`fmtDateTimeCn()` / `fmtShortTimeCn()` 兼容历史库无时区后缀的 UTC 字符串自动补 `Z` 转东八区北京时间展示；`matchesHighlightRule()` / `rowHighlightClass()` / `applyTopN()` 支持确定性单店行高亮与前 N 条聚焦；`resolveVisibleColumns()` / `formatDerivedCell()` / `layoutCustomBadge()` 支持四页单店明细动态列显隐、列序与派生列渲染。
@@ -298,3 +316,4 @@
 - 数据管理与版本快照中心：`DataCenterView.vue`、`UpstreamConnModal.vue`（默认地址 `http://10.0.2.103` 并自动剔除末尾 `/collect`，支持行者采集「只读密钥（推荐）」与「账号登录」双模式配置、连通探测、一键跨机拉数、手工 ZIP/单表上传、分级核对状态与可点击「多源销售与汇总核对明细弹窗」、24 表清单与原件下载、版本激活/重算/删除）。
 - 自助规则工作台（R05）：`RuleWorkbenchView.vue`（5 项口径开关、EC 13 类邀约白名单、门店归属覆写表、品牌合并/条线/渠道字典、红黄绿阈值联动、实时试算对比预览与历史规则一键回滚）；开发默认端口锁定 Vite `5175`、代理后端 `8015`。
 - 模型配置管理与多页保活（R08.1）：顶栏与「经营简报」均提供「模型配置」入口与 `ModelConfigModal.vue`（一键套用 `models.yaml` 预设、自定义地址/模型/加密密钥/思考深度/单价、连通探测、恢复默认与即时状态刷新）；`App.vue` 通过懒挂载 + `v-show` 保活 `DataCenterView` / `RuleWorkbenchView` / `AiBriefView` / 四页看板，保留规则草稿与后台进行中任务状态，登录/退出经会话 `key` 隔离重置；`DataCenterView.vue` 核对明细弹窗兼容识别旧版口径快照并提示点击「重算」升级。
+- 账号权限、自动同步调度与多月趋势（R09）：顶栏管理员专属「账号权限」入口与 `UserAccessModal.vue`（账号创建/编辑、角色分配、`scope_supervisors` 运营负责人多选勾选、密码重置与启停保护）；`DataCenterView.vue` 新增「定时自动同步调度」控制卡片（启用开关、间隔、时段窗口、立即检查拉取与东八区最近检查摘要）；顶栏新增「多月趋势」页签与 `MultiMonthTrendPage.vue`（对比月份勾选条、单月基线友好提示、双 ECharts 组合趋势图与月度对比明细表，同样保活并服从顶栏筛选与行级隔离）。
