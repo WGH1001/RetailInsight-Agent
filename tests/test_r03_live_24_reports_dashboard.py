@@ -3,73 +3,28 @@
 from __future__ import annotations
 
 import json
-import os
-from pathlib import Path
 import re
+from typing import Any
 
 from fastapi.testclient import TestClient
-import pytest
 
 from backend.app import create_backend_app
 from core.crypto import generate_master_key
-from core.db_engine import create_db_engine
-from core.db_models import DatasetVersionORM, init_database
-from core.etl_pipeline import RetailEtlPipeline
-from core.parsers import parse_manifest_batch, verify_batch_reconciliation
-from core.settings import AppSettings
-from sqlalchemy.orm import Session
 
-DEFAULT_LIVE_BATCH_DIR = Path(r"E:\agent\5.数据分析\零售经营数据采集_2026-12_QY1201_20261224114904_2a0238")
 _PHONE_RE = re.compile(r"(?<![0-9a-fA-F])1[3-9]\d{9}(?![0-9a-fA-F])")
 
 
-def _resolve_live_batch_dir() -> Path:
-    env_dir = os.environ.get("RETAILINSIGHT_LIVE_BATCH_DIR", "").strip()
-    return Path(env_dir) if env_dir else DEFAULT_LIVE_BATCH_DIR
+def test_live_24_reports_materialize_and_four_page_dashboard_parity(
+    live_24_parsed: dict[str, Any],
+    live_24_db_copy: tuple[Any, Any, str, dict[str, Any]],
+) -> None:
+    cfg, engine, _ver_id, template = live_24_db_copy
 
-
-@pytest.mark.skipif(
-    not (_resolve_live_batch_dir() / "manifest.json").is_file(),
-    reason="Live 24-report batch directory not mounted locally",
-)
-def test_live_24_reports_materialize_and_four_page_dashboard_parity(tmp_path: Path) -> None:
-    batch_dir = _resolve_live_batch_dir()
-    cfg = AppSettings(
-        sqlite_db_path=str(tmp_path / "r03_live.db"),
-        snapshots_dir=str(tmp_path / "snaps"),
-        pii_hash_salt="r03-live-verify-salt",
-    )
-    engine = create_db_engine(settings=cfg)
-    init_database(engine)
-
-    # 1. 解析外部只读 24 表并写入快照元数据，物化至 4 张事实/维表
-    parsed = parse_manifest_batch(batch_dir, pii_salt=cfg.pii_hash_salt)
-    assert len(parsed) == 24
-    recon = verify_batch_reconciliation(parsed)
+    # 1. 验证会话共享 24 表解析与预物化结果（单测使用独立拷贝 SQLite 零污染）
+    assert len(live_24_parsed) == 24
+    recon = template["recon"]
     assert recon["all_passed"] is True
-
-    ver_id = "ver_live_2a0238"
-    with Session(engine) as session:
-        session.add(
-            DatasetVersionORM(
-                version_id=ver_id,
-                title="2026-12 东北区域24表真机验收",
-                source_type="weboperon",
-                upstream_job_id="bc_20261224114904_2a0238",
-                target_month="2026-12",
-                period_start="2026-12-01",
-                period_end="2026-12-23",
-                area_code="QY1201",
-                status="ready",
-                is_active=True,
-                snapshot_dir=str(batch_dir),
-                reconciliation_json=json.dumps(recon, ensure_ascii=False),
-            )
-        )
-        session.commit()
-
-    etl = RetailEtlPipeline(engine=engine, settings=cfg)
-    mat = etl.materialize_version(ver_id, parsed_reports=parsed, force=True)
+    mat = template["mat"]
     assert mat.store_count >= 110
     assert mat.daily_row_count > 1000
     assert mat.segment_row_count > 500

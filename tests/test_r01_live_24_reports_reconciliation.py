@@ -3,38 +3,16 @@
 from __future__ import annotations
 
 from decimal import Decimal
-import json
-import os
-from pathlib import Path
 import re
 
-import pytest
-
-from core.parsers import parse_manifest_batch, verify_batch_reconciliation
+from core.parsers import verify_batch_reconciliation
 from core.report_catalog import EXPECTED_REPORT_COUNT
 
-DEFAULT_LIVE_DIR = Path(r"E:\agent\5.数据分析\零售经营数据采集_2026-12_QY1201_20261224114904_2a0238")
 _PHONE_RE = re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")
 
 
-def _resolve_live_batch_dir() -> Path:
-    env_val = os.environ.get("RETAILINSIGHT_LIVE_BATCH_DIR", "").strip()
-    return Path(env_val) if env_val else DEFAULT_LIVE_DIR
-
-
-LIVE_DIR = _resolve_live_batch_dir()
-pytestmark = pytest.mark.skipif(
-    not (LIVE_DIR.is_dir() and (LIVE_DIR / "manifest.json").is_file()),
-    reason=f"External live 24-report batch dir not present: {LIVE_DIR}",
-)
-
-
-@pytest.fixture(scope="module")
-def parsed_24() -> dict:
-    return parse_manifest_batch(LIVE_DIR, pii_salt="r01-live-verify-salt", target_region="东北区域", area_code="QY1201")
-
-
-def test_all_24_reports_parsed_and_four_way_reconciled(parsed_24: dict) -> None:
+def test_all_24_reports_parsed_and_four_way_reconciled(live_24_parsed: dict) -> None:
+    parsed_24 = live_24_parsed
     assert len(parsed_24) == EXPECTED_REPORT_COUNT == 24
 
     recon = verify_batch_reconciliation(parsed_24)
@@ -50,7 +28,8 @@ def test_all_24_reports_parsed_and_four_way_reconciled(parsed_24: dict) -> None:
         assert recon["four_way_sales_wan"]["sources"][src_key] == "1757.377213"
 
 
-def test_2106_current_and_prior_exact_caliber(parsed_24: dict) -> None:
+def test_2106_current_and_prior_exact_caliber(live_24_parsed: dict) -> None:
+    parsed_24 = live_24_parsed
     cur = parsed_24["bi_2106_current"]
     assert cur.row_count == 17378
     assert Decimal(cur.reconciliation["total_sales_wan"]).quantize(Decimal("0.000001")) == Decimal("1757.377213")
@@ -66,7 +45,8 @@ def test_2106_current_and_prior_exact_caliber(parsed_24: dict) -> None:
     assert Decimal(pri.reconciliation["dual_mall_sales_wan"]).quantize(Decimal("0.0001")) == Decimal("15.8757")
 
 
-def test_4406_and_4407_summary_stripped_and_zero_pii(parsed_24: dict) -> None:
+def test_4406_and_4407_summary_stripped_and_zero_pii(live_24_parsed: dict) -> None:
+    parsed_24 = live_24_parsed
     r4406 = parsed_24["bi_4406_current"]
     assert r4406.row_count == 66
     assert len(r4406.summary_rows) == 1
@@ -109,7 +89,8 @@ def test_4406_and_4407_summary_stripped_and_zero_pii(parsed_24: dict) -> None:
                     assert _PHONE_RE.search(str(v)) is None, f"Plaintext phone leaked in {pii_key}.{k}: {v!r}"
 
 
-def test_4113_prior_and_4115_and_4104_exact_checks(parsed_24: dict) -> None:
+def test_4113_prior_and_4115_and_4104_exact_checks(live_24_parsed: dict) -> None:
+    parsed_24 = live_24_parsed
     r4113_p = parsed_24["bi_4113_prior"]
     assert r4113_p.row_count == 5525
 

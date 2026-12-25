@@ -353,45 +353,17 @@ def test_ai_brief_fallback_llm_fact_verification_rbac_scope_and_timezone_e2e(tmp
     assert any(a["metric_label"] == "整体目标完成率" and a["severity"] == "red" for a in cur_after["scan"]["anomalies"])
 
 
-def test_live_24_reports_anomaly_scan_and_deterministic_brief(tmp_path: Path) -> None:
+def test_live_24_reports_anomaly_scan_and_deterministic_brief(live_24_db_copy) -> None:
     """真机 24 表端到端：物化后执行确定性异常扫描与规则简报生成，验证 1757.38 万精确一致、零 PII 与事实核验全通过。"""
-    default_live = Path(r"E:\agent\5.数据分析\零售经营数据采集_2026-12_QY1201_20261224114904_2a0238")
-    live_dir = Path(os.environ.get("RETAILINSIGHT_LIVE_BATCH_DIR", str(default_live)))
-    if not (live_dir / "manifest.json").exists():
-        pytest.skip("Live 24-report directory not present")
-
-    import zipfile
-
-    settings = AppSettings(
-        sqlite_db_path=str(tmp_path / "r06_live.db"),
-        snapshots_dir=str(tmp_path / "snapshots"),
-        pii_hash_salt="r06-live-salt",
-        model_env="demo",
-    )
+    settings, engine, ver_id, _template = live_24_db_copy
     app = create_backend_app(
         settings=settings,
+        engine=engine,
         llm_gateway=LLMGateway(settings=settings, env_overrides={}),
         master_key=generate_master_key(),
         jwt_secret="r06-live-jwt-secret-key-at-least-32-bytes!",
     )
-    snap_svc = app.state.snapshot_service
-    manifest = json.loads((live_dir / "manifest.json").read_text(encoding="utf-8"))
-    zpath = tmp_path / "live24.zip"
-    with zipfile.ZipFile(zpath, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        zf.write(live_dir / "manifest.json", "manifest.json")
-        for item in manifest["reports"]:
-            if item["status"] == "success":
-                f = live_dir / item["filename"]
-                if f.exists():
-                    zf.write(f, item["filename"])
-
-    ver = snap_svc.ingest_uploaded_zip(
-        zip_bytes=zpath.read_bytes(),
-        filename="live24.zip",
-        target_month="2026-12",
-        area_code="QY1201",
-        activate=True,
-    )
+    ver = app.state.snapshot_service.get_version(ver_id)
     assert ver["parsed_ok_count"] == 24
     assert ver["created_at"].endswith("+08:00")
 

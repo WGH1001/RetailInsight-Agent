@@ -1,11 +1,33 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import type { EChartsCoreOption } from "echarts";
 import type { ThemePreset } from "../themes";
-import type { FilterState, MemberAssetsResponse, ViewHighlightRule } from "../types";
+import type {
+  DerivedColumnSpec,
+  FilterState,
+  MemberAssetsResponse,
+  PageReportLayout,
+  ViewHighlightRule
+} from "../types";
 import { fmtNum, fmtPct, fmtSignedPct, fmtSignedWan, fmtWan, yoyClass } from "../utils/format";
 import { applyTopN, rowHighlightClass } from "../utils/highlight";
+import { formatDerivedCell, layoutCustomBadge, resolveVisibleColumns, type BuiltinColDef } from "../utils/tableLayout";
 import EChartBox from "../components/EChartBox.vue";
+
+const BUILTIN_COLS: BuiltinColDef[] = [
+  { key: "store_name", label: "店铺" },
+  { key: "supervisor", label: "运营负责人" },
+  { key: "recharge_wan", label: "储值金额 / 万" },
+  { key: "pickup_wan", label: "提货金额 / 万" },
+  { key: "stored_balance_wan", label: "储值余额 / 万" },
+  { key: "points_gain_wan", label: "新增积分 / 万分" },
+  { key: "points_used_wan", label: "消化积分 / 万分" },
+  { key: "points_digestion_rate_pct", label: "积分消化率" },
+  { key: "gift_closing_stock", label: "礼品数量(期初/期末)" },
+  { key: "gift_redeemed_cnt", label: "发放数量(核销)" },
+  { key: "gift_usage_rate_pct", label: "使用率(有礼订单占比)" },
+  { key: "gift_driven_sales_wan", label: "带动金额 / 万" }
+];
 
 const props = defineProps<{
   data: MemberAssetsResponse;
@@ -13,10 +35,16 @@ const props = defineProps<{
   theme: ThemePreset;
   highlightRule?: ViewHighlightRule | null;
   topN?: number | null;
+  pageLayout?: PageReportLayout | null;
+  derivedColumns?: DerivedColumnSpec[] | null;
   exporting: boolean;
 }>();
 
+const couponExpanded = ref(true);
 const visibleRows = computed(() => applyTopN(props.data.store_rows, props.topN));
+const effectiveDerived = computed(() => props.derivedColumns || props.data.derived_columns || []);
+const visibleCols = computed(() => resolveVisibleColumns(BUILTIN_COLS, props.pageLayout, effectiveDerived.value));
+const customBadge = computed(() => layoutCustomBadge(props.pageLayout, effectiveDerived.value));
 
 const emit = defineEmits<{
   (e: "update-filter", patch: Partial<FilterState>): void;
@@ -24,6 +52,7 @@ const emit = defineEmits<{
   (e: "reset-sort"): void;
   (e: "open-store", storeName: string): void;
   (e: "open-caliber"): void;
+  (e: "open-column-config"): void;
   (e: "export-xlsx"): void;
 }>();
 
@@ -86,6 +115,60 @@ const giftGoldOption = computed(() =>
     props.theme.series[1]
   )
 );
+
+const couponBarOption = computed<EChartsCoreOption>(() => {
+  const t = props.theme;
+  const cats = [...(props.data.coupon_redemption?.categories || [])].reverse();
+  return {
+    tooltip: {
+      trigger: "axis",
+      axisPointer: { type: "shadow" },
+      backgroundColor: t.tooltipBg,
+      borderWidth: 0,
+      textStyle: { color: t.tooltipText, fontSize: 12 },
+      formatter: (params: unknown) => {
+        const list = Array.isArray(params) ? params : [];
+        const idx = list[0]?.dataIndex ?? 0;
+        const c = cats[idx];
+        if (!c) return "";
+        return [
+          `<b>${c.category}</b>`,
+          `带动销售额：<b>${fmtWan(c.driven_sales_wan)} 万元</b>（同比 ${fmtSignedPct(c.driven_yoy_pct)}）`,
+          `核销张数：<b>${fmtNum(c.redeemed_cnt)} 张</b>（占比 ${fmtPct(c.redeemed_share_pct)}）`,
+          `用券金额：<b>${fmtWan(c.coupon_amount_wan)} 万元</b> · 撬动 ${c.leverage_ratio ?? "—"} 倍`
+        ].join("<br/>");
+      }
+    },
+    grid: { left: 86, right: 24, top: 14, bottom: 26 },
+    xAxis: {
+      type: "value",
+      name: "万元",
+      nameTextStyle: { color: t.axisText, fontSize: 11 },
+      axisLabel: { color: t.axisText, fontSize: 11 },
+      splitLine: { lineStyle: { color: t.gridLine, type: "dashed" } }
+    },
+    yAxis: {
+      type: "category",
+      data: cats.map((c) => c.category),
+      axisLabel: { color: t.axisText, fontSize: 11.5 },
+      axisLine: { lineStyle: { color: t.gridLine } }
+    },
+    series: [
+      {
+        name: "带动销售额(万)",
+        type: "bar",
+        barMaxWidth: 20,
+        data: cats.map((c, idx) => ({
+          value: c.driven_sales_wan,
+          itemStyle: {
+            color: t.series[idx % t.series.length],
+            borderRadius: [0, 5, 5, 0]
+          }
+        }))
+      }
+    ]
+  };
+});
 
 function sortArrow(col: string): string {
   if (props.filterState.sort_by !== col) return "";
@@ -242,11 +325,115 @@ function sortArrow(col: string): string {
       </div>
     </div>
 
-    <!-- 12 列单店明细 -->
+    <!-- R08 扩展卡片：4411 券核销统计与券类别分布（可折叠，严格受全局筛选与行级隔离约束） -->
+    <div v-if="props.data.coupon_redemption?.has_data" class="box" style="margin-bottom: 14px">
+      <div class="card-h">
+        <h2>
+          券核销统计（4411）
+          <span class="pill">参与门店 {{ fmtNum(props.data.coupon_redemption.active_store_cnt) }} 家</span>
+        </h2>
+        <div style="display: flex; align-items: center; gap: 8px">
+          <small>券类别核销张数、带动业绩与撬动倍数（汇总后现算）</small>
+          <button
+            type="button"
+            class="btn"
+            style="padding: 3px 10px; font-size: 12px"
+            @click="couponExpanded = !couponExpanded"
+          >
+            {{ couponExpanded ? "收起" : "展开" }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="couponExpanded" class="chart-body">
+        <div class="ext-kpi-strip">
+          <div class="ext-kpi-tile">
+            <small>核销总张数</small>
+            <strong>{{ fmtNum(props.data.coupon_redemption.total_redeemed_cnt) }} 张</strong>
+            <div class="ext-sub">
+              <span>同期 {{ fmtNum(props.data.coupon_redemption.prior_total_redeemed_cnt) }} 张</span>
+              <span>
+                同比
+                <b :class="yoyClass(props.data.coupon_redemption.redeemed_yoy_pct)">
+                  {{ fmtSignedPct(props.data.coupon_redemption.redeemed_yoy_pct) }}
+                </b>
+              </span>
+            </div>
+          </div>
+
+          <div class="ext-kpi-tile">
+            <small>用券总金额</small>
+            <strong>{{ fmtWan(props.data.coupon_redemption.total_coupon_amount_wan) }} 万元</strong>
+            <div class="ext-sub">
+              <span>同期 {{ fmtWan(props.data.coupon_redemption.prior_coupon_amount_wan) }} 万元</span>
+            </div>
+          </div>
+
+          <div class="ext-kpi-tile">
+            <small>券带动销售额</small>
+            <strong>{{ fmtWan(props.data.coupon_redemption.total_driven_sales_wan) }} 万元</strong>
+            <div class="ext-sub">
+              <span>同期 {{ fmtWan(props.data.coupon_redemption.prior_driven_sales_wan) }} 万</span>
+              <span>
+                同比
+                <b :class="yoyClass(props.data.coupon_redemption.driven_sales_yoy_pct)">
+                  {{ fmtSignedPct(props.data.coupon_redemption.driven_sales_yoy_pct) }}
+                </b>
+              </span>
+            </div>
+          </div>
+
+          <div class="ext-kpi-tile">
+            <small>综合撬动倍数</small>
+            <strong>
+              {{ props.data.coupon_redemption.leverage_ratio !== null ? `${fmtNum(props.data.coupon_redemption.leverage_ratio, 2)} 倍` : "—" }}
+            </strong>
+            <div class="ext-sub"><span>带动销售额 ÷ 用券金额</span></div>
+          </div>
+        </div>
+
+        <div class="two-col" style="margin-bottom: 0">
+          <div>
+            <EChartBox :option="couponBarOption" height="230px" />
+          </div>
+          <div style="overflow-x: auto">
+            <table>
+              <thead>
+                <tr>
+                  <th>券类别</th>
+                  <th>核销张数</th>
+                  <th>张数占比</th>
+                  <th>用券金额 / 万</th>
+                  <th>带动销售 / 万</th>
+                  <th>带动同比</th>
+                  <th>撬动倍数</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(c, idx) in props.data.coupon_redemption.categories" :key="c.category">
+                  <td>
+                    <i class="dot" :style="{ background: props.theme.series[idx % props.theme.series.length], marginRight: '6px' }" />
+                    {{ c.category }}
+                  </td>
+                  <td>{{ fmtNum(c.redeemed_cnt) }}</td>
+                  <td>{{ fmtPct(c.redeemed_share_pct) }}</td>
+                  <td>{{ fmtWan(c.coupon_amount_wan) }}</td>
+                  <td><b>{{ fmtWan(c.driven_sales_wan) }}</b></td>
+                  <td><span :class="yoyClass(c.driven_yoy_pct)">{{ fmtSignedPct(c.driven_yoy_pct) }}</span></td>
+                  <td>{{ c.leverage_ratio !== null ? `${fmtNum(c.leverage_ratio, 2)}x` : "—" }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 动态列单店明细 -->
     <div class="box tbl-box">
       <div class="card-h">
         <h2>
-          单店明细（12 列）
+          单店明细（{{ visibleCols.length }} 列）
           <span class="pill">
             {{ props.topN && props.topN < props.data.store_rows.length ? `前 ${visibleRows.length} / ${props.data.store_rows.length} 家` : `${props.data.store_rows.length} 家` }}
           </span>
@@ -274,6 +461,10 @@ function sortArrow(col: string): string {
           >
             恢复默认排序
           </button>
+          <button type="button" class="btn" @click="emit('open-column-config')">
+            列设置 / 派生指标
+            <span v-if="customBadge" class="pill" style="margin-left: 4px">{{ customBadge }}</span>
+          </button>
           <button type="button" class="btn primary" :disabled="props.exporting" @click="emit('export-xlsx')">
             {{ props.exporting ? "导出中..." : "导出 Excel" }}
           </button>
@@ -284,18 +475,16 @@ function sortArrow(col: string): string {
         <table>
           <thead>
             <tr>
-              <th class="sortable" @click="emit('toggle-sort', 'store_name')">店铺{{ sortArrow("store_name") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'supervisor')">运营负责人{{ sortArrow("supervisor") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'recharge_wan')">储值金额 / 万{{ sortArrow("recharge_wan") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'pickup_wan')">提货金额 / 万{{ sortArrow("pickup_wan") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'stored_balance_wan')">储值余额 / 万{{ sortArrow("stored_balance_wan") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'points_gain_wan')">新增积分 / 万分{{ sortArrow("points_gain_wan") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'points_used_wan')">消化积分 / 万分{{ sortArrow("points_used_wan") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'points_digestion_rate_pct')">积分消化率{{ sortArrow("points_digestion_rate_pct") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'gift_closing_stock')">礼品数量(期初/期末){{ sortArrow("gift_closing_stock") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'gift_redeemed_cnt')">发放数量(核销){{ sortArrow("gift_redeemed_cnt") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'gift_usage_rate_pct')">使用率(有礼订单占比){{ sortArrow("gift_usage_rate_pct") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'gift_driven_sales_wan')">带动金额 / 万{{ sortArrow("gift_driven_sales_wan") }}</th>
+              <th
+                v-for="col in visibleCols"
+                :key="col.key"
+                class="sortable"
+                :class="{ 'derived-col': col.isDerived }"
+                :title="col.derived ? `派生公式：${col.derived.expression}` : undefined"
+                @click="emit('toggle-sort', col.key)"
+              >
+                {{ col.label }}{{ sortArrow(col.key) }}
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -306,25 +495,30 @@ function sortArrow(col: string): string {
               style="cursor: pointer"
               @click="emit('open-store', r.store_name)"
             >
-              <td>
-                <button type="button" class="shop-btn" @click.stop="emit('open-store', r.store_name)">
-                  {{ r.store_name }}
-                </button>
+              <td v-for="col in visibleCols" :key="col.key" :class="{ 'derived-cell': col.isDerived }">
+                <template v-if="col.key === 'store_name'">
+                  <button type="button" class="shop-btn" @click.stop="emit('open-store', r.store_name)">
+                    {{ r.store_name }}
+                  </button>
+                </template>
+                <template v-else-if="col.key === 'supervisor'">{{ r.supervisor }}</template>
+                <template v-else-if="col.key === 'recharge_wan'"><b>{{ fmtWan(r.recharge_wan) }}</b></template>
+                <template v-else-if="col.key === 'pickup_wan'">{{ fmtWan(r.pickup_wan) }}</template>
+                <template v-else-if="col.key === 'stored_balance_wan'">{{ fmtWan(r.stored_balance_wan) }}</template>
+                <template v-else-if="col.key === 'points_gain_wan'">{{ fmtNum(r.points_gain_wan, 2) }}</template>
+                <template v-else-if="col.key === 'points_used_wan'">{{ fmtNum(r.points_used_wan, 2) }}</template>
+                <template v-else-if="col.key === 'points_digestion_rate_pct'">{{ fmtPct(r.points_digestion_rate_pct) }}</template>
+                <template v-else-if="col.key === 'gift_closing_stock'">
+                  {{ fmtNum(r.gift_opening_stock) }} / {{ fmtNum(r.gift_closing_stock) }}
+                </template>
+                <template v-else-if="col.key === 'gift_redeemed_cnt'">{{ fmtNum(r.gift_redeemed_cnt) }}</template>
+                <template v-else-if="col.key === 'gift_usage_rate_pct'">{{ fmtPct(r.gift_usage_rate_pct) }}</template>
+                <template v-else-if="col.key === 'gift_driven_sales_wan'"><b>{{ fmtWan(r.gift_driven_sales_wan) }}</b></template>
+                <template v-else-if="col.isDerived">{{ formatDerivedCell(r, col.derived) }}</template>
               </td>
-              <td>{{ r.supervisor }}</td>
-              <td><b>{{ fmtWan(r.recharge_wan) }}</b></td>
-              <td>{{ fmtWan(r.pickup_wan) }}</td>
-              <td>{{ fmtWan(r.stored_balance_wan) }}</td>
-              <td>{{ fmtNum(r.points_gain_wan, 2) }}</td>
-              <td>{{ fmtNum(r.points_used_wan, 2) }}</td>
-              <td>{{ fmtPct(r.points_digestion_rate_pct) }}</td>
-              <td>{{ fmtNum(r.gift_opening_stock) }} / {{ fmtNum(r.gift_closing_stock) }}</td>
-              <td>{{ fmtNum(r.gift_redeemed_cnt) }}</td>
-              <td>{{ fmtPct(r.gift_usage_rate_pct) }}</td>
-              <td><b>{{ fmtWan(r.gift_driven_sales_wan) }}</b></td>
             </tr>
             <tr v-if="props.data.store_rows.length === 0">
-              <td colspan="12" style="text-align: center; padding: 24px; color: var(--muted)">无匹配门店</td>
+              <td :colspan="visibleCols.length" style="text-align: center; padding: 24px; color: var(--muted)">无匹配门店</td>
             </tr>
           </tbody>
         </table>

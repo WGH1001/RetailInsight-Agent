@@ -11,6 +11,7 @@ import type {
   OnlineSalesResponse,
   OverviewResponse,
   PageKey,
+  ReportLayoutPayload,
   SavedViewRecord,
   SavedViewSpec,
   SnapshotVersion,
@@ -21,6 +22,7 @@ import type {
 import { applyTopN, countHighlightedRows } from "./utils/highlight";
 import AppHeader from "./components/AppHeader.vue";
 import CaliberModal from "./components/CaliberModal.vue";
+import ColumnConfigModal from "./components/ColumnConfigModal.vue";
 import GlobalFilterBar from "./components/GlobalFilterBar.vue";
 import LoginView from "./components/LoginView.vue";
 import NlViewBar from "./components/NlViewBar.vue";
@@ -85,6 +87,10 @@ const savedViews = ref<SavedViewRecord[]>([]);
 const savedViewsModalOpen = ref(false);
 const savedViewsModalMode = ref<"list" | "save">("list");
 
+// R08: 自助报表列设置与安全派生列
+const reportLayout = ref<ReportLayoutPayload | null>(null);
+const columnConfigOpen = ref(false);
+
 const isDashboardPage = computed<boolean>(
   () =>
     activePage.value === "overview" ||
@@ -96,6 +102,9 @@ const isDashboardPage = computed<boolean>(
 const currentDashPage = computed<DashboardPageKey>(() =>
   isDashboardPage.value ? (activePage.value as DashboardPageKey) : "overview"
 );
+
+const currentPageLayout = computed(() => reportLayout.value?.personal?.[currentDashPage.value] || null);
+const currentPageDerived = computed(() => reportLayout.value?.effective_derived?.[currentDashPage.value] || null);
 
 const currentStoreRows = computed<object[]>(() => {
   if (activePage.value === "overview" && overviewData.value) return overviewData.value.store_rows;
@@ -164,6 +173,8 @@ function handleLogout(): void {
   memberAssetsData.value = null;
   activeStoreDrawer.value = null;
   savedViews.value = [];
+  reportLayout.value = null;
+  columnConfigOpen.value = false;
   undoStack.value = [];
   activeHighlight.value = null;
   activeTopN.value = null;
@@ -180,6 +191,33 @@ async function loadSavedViews(): Promise<void> {
   } catch {
     // ignore background refresh error
   }
+}
+
+async function loadReportLayout(): Promise<void> {
+  if (!user.value) return;
+  try {
+    reportLayout.value = await api.getReportLayout();
+  } catch {
+    // ignore background refresh error
+  }
+}
+
+function handleReportLayoutUpdated(payload: ReportLayoutPayload): void {
+  reportLayout.value = payload;
+  if (filterState.sort_by && isDashboardPage.value) {
+    const p = currentDashPage.value;
+    const builtins = new Set((payload.builtin_columns?.[p] || []).map((b) => b.key));
+    const derived = new Set((payload.effective_derived?.[p] || []).map((d) => d.key));
+    const hidden = new Set(payload.personal?.[p]?.hidden_columns || []);
+    if (
+      (!builtins.has(filterState.sort_by) && !derived.has(filterState.sort_by)) ||
+      hidden.has(filterState.sort_by)
+    ) {
+      filterState.sort_by = "";
+      filterState.sort_asc = false;
+    }
+  }
+  void loadCurrentDashboardPage();
 }
 
 setUnauthorizedHandler(() => {
@@ -232,6 +270,7 @@ async function refreshAll(): Promise<void> {
   try {
     await loadSnapshotsAndFilters();
     void loadSavedViews();
+    void loadReportLayout();
     if (snapshots.value.length === 0 && activePage.value !== "data_center") {
       activePage.value = "data_center";
       return;
@@ -600,6 +639,8 @@ onMounted(async () => {
           :thresholds="filterOptions?.rule.thresholds"
           :highlight-rule="activeHighlight"
           :top-n="activeTopN"
+          :page-layout="currentPageLayout"
+          :derived-columns="currentPageDerived"
           :exporting="exporting"
           @toggle-dim="toggleDim"
           @update-filter="updateFilter"
@@ -607,6 +648,7 @@ onMounted(async () => {
           @reset-sort="resetSort"
           @open-store="(s) => (activeStoreDrawer = s)"
           @open-caliber="caliberOpen = true"
+          @open-column-config="columnConfigOpen = true"
           @export-xlsx="handleExportXlsx"
         />
 
@@ -618,12 +660,15 @@ onMounted(async () => {
           :thresholds="filterOptions?.rule.thresholds"
           :highlight-rule="activeHighlight"
           :top-n="activeTopN"
+          :page-layout="currentPageLayout"
+          :derived-columns="currentPageDerived"
           :exporting="exporting"
           @update-filter="updateFilter"
           @toggle-sort="toggleSort"
           @reset-sort="resetSort"
           @open-store="(s) => (activeStoreDrawer = s)"
           @open-caliber="caliberOpen = true"
+          @open-column-config="columnConfigOpen = true"
           @export-xlsx="handleExportXlsx"
         />
 
@@ -634,12 +679,15 @@ onMounted(async () => {
           :theme="themePreset"
           :highlight-rule="activeHighlight"
           :top-n="activeTopN"
+          :page-layout="currentPageLayout"
+          :derived-columns="currentPageDerived"
           :exporting="exporting"
           @update-filter="updateFilter"
           @toggle-sort="toggleSort"
           @reset-sort="resetSort"
           @open-store="(s) => (activeStoreDrawer = s)"
           @open-caliber="caliberOpen = true"
+          @open-column-config="columnConfigOpen = true"
           @export-xlsx="handleExportXlsx"
         />
 
@@ -650,12 +698,15 @@ onMounted(async () => {
           :theme="themePreset"
           :highlight-rule="activeHighlight"
           :top-n="activeTopN"
+          :page-layout="currentPageLayout"
+          :derived-columns="currentPageDerived"
           :exporting="exporting"
           @update-filter="updateFilter"
           @toggle-sort="toggleSort"
           @reset-sort="resetSort"
           @open-store="(s) => (activeStoreDrawer = s)"
           @open-caliber="caliberOpen = true"
+          @open-column-config="columnConfigOpen = true"
           @export-xlsx="handleExportXlsx"
         />
       </template>
@@ -669,6 +720,15 @@ onMounted(async () => {
     />
 
     <CaliberModal :visible="caliberOpen" :options="filterOptions" @close="caliberOpen = false" />
+
+    <ColumnConfigModal
+      :visible="columnConfigOpen"
+      :page="currentDashPage"
+      :version-id="filterState.version_id"
+      :layout-payload="reportLayout"
+      @close="columnConfigOpen = false"
+      @updated="handleReportLayoutUpdated"
+    />
 
     <SavedViewsModal
       :visible="savedViewsModalOpen"

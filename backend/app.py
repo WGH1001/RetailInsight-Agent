@@ -30,13 +30,17 @@ from backend.auth import (
 )
 from backend.schemas import (
     AiBriefGenerateRequest,
+    FormulaValidateRequest,
     LoginRequest,
     NLViewPatchRequest,
     RecomputeSnapshotResponse,
+    ReportLayoutResetRequest,
+    ReportLayoutUpdateRequest,
     RulePreviewRequest,
     RuleProfileUpdateRequest,
     SavedViewCreateRequest,
     SavedViewUpdateRequest,
+    SharedDerivedUpdateRequest,
     SyncSnapshotResponse,
     TokenResponse,
     UpstreamConnectionProbeRequest,
@@ -47,13 +51,21 @@ from backend.schemas import (
 )
 from backend.version import APP_VERSION
 from core.ai_brief_service import AiBriefNotFoundError, AiBriefService
+from core.ast_formula import (
+    FormulaValidationError,
+    ReportLayoutPermissionError,
+    ReportLayoutService,
+    evaluate_derived_columns_for_rows,
+    evaluate_formula_decimal,
+    validate_formula_expression,
+)
 from core.db_engine import create_db_engine
 from core.db_models import UserORM, init_database
 from core.etl_pipeline import EtlError, RetailEtlPipeline
 from core.excel_reader import ExcelSecurityError
 from core.export_excel import ExportPageKind, build_dashboard_export_xlsx
 from core.llm_gateway import LLMGateway
-from core.metrics_engine import DashboardFilter, MetricsEngine, MetricsNotFoundError
+from core.metrics_engine import DashboardFilter, MetricsEngine, MetricsNotFoundError, _sort_rows
 from core.nl_view_service import (
     DashboardPageKey,
     NLViewService,
@@ -127,6 +139,7 @@ def create_backend_app(
         rule_store=rule_store,
         llm_gateway=gateway,
     )
+    report_layout_service = ReportLayoutService(engine=db_engine)
 
     app = FastAPI(title="RetailInsight-Agent", version=APP_VERSION)
     cors_raw = os.environ.get(
@@ -154,6 +167,7 @@ def create_backend_app(
     app.state.llm_gateway = gateway
     app.state.ai_brief_service = ai_brief_service
     app.state.nl_view_service = nl_view_service
+    app.state.report_layout_service = report_layout_service
 
     # ------------------------------------------------------------------
     # 健康检查
@@ -621,6 +635,25 @@ def create_backend_app(
         except MetricsNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
 
+    def _apply_user_derived_columns(
+        page: DashboardPageKey,
+        payload: dict[str, Any],
+        *,
+        user: AuthenticatedUser,
+        sort_by: str | None = None,
+        sort_asc: bool = False,
+    ) -> dict[str, Any]:
+        _personal, derived_specs = report_layout_service.get_effective_page_bundle(
+            user_id=user.user_id, page=page
+        )
+        if derived_specs:
+            rows = evaluate_derived_columns_for_rows(page, payload.get("store_rows") or [], derived_specs)
+            if sort_by and any(dc.key == sort_by for dc in derived_specs):
+                rows = _sort_rows(rows, sort_by, sort_asc, default_key=sort_by)
+            payload["store_rows"] = rows
+        payload["derived_columns"] = [d.model_dump(mode="json") for d in derived_specs]
+        return payload
+
     @app.get("/api/v1/dashboard/overview")
     def get_dashboard_overview(
         version_id: str | None = Query(default=None),
@@ -648,9 +681,10 @@ def create_backend_app(
             sort_asc=sort_asc,
         )
         try:
-            return metrics_engine.get_overview(flt)
+            payload = metrics_engine.get_overview(flt)
         except MetricsNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+        return _apply_user_derived_columns("overview", payload, user=user, sort_by=sort_by, sort_asc=sort_asc)
 
     @app.get("/api/v1/dashboard/online-sales")
     def get_dashboard_online_sales(
@@ -679,9 +713,10 @@ def create_backend_app(
             sort_asc=sort_asc,
         )
         try:
-            return metrics_engine.get_online_sales(flt)
+            payload = metrics_engine.get_online_sales(flt)
         except MetricsNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+        return _apply_user_derived_columns("online_sales", payload, user=user, sort_by=sort_by, sort_asc=sort_asc)
 
     @app.get("/api/v1/dashboard/member-structure")
     def get_dashboard_member_structure(
@@ -710,9 +745,12 @@ def create_backend_app(
             sort_asc=sort_asc,
         )
         try:
-            return metrics_engine.get_member_structure(flt)
+            payload = metrics_engine.get_member_structure(flt)
         except MetricsNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+        return _apply_user_derived_columns(
+            "member_structure", payload, user=user, sort_by=sort_by, sort_asc=sort_asc
+        )
 
     @app.get("/api/v1/dashboard/member-assets")
     def get_dashboard_member_assets(
@@ -741,9 +779,10 @@ def create_backend_app(
             sort_asc=sort_asc,
         )
         try:
-            return metrics_engine.get_member_assets(flt)
+            payload = metrics_engine.get_member_assets(flt)
         except MetricsNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+        return _apply_user_derived_columns("member_assets", payload, user=user, sort_by=sort_by, sort_asc=sort_asc)
 
     @app.get("/api/v1/dashboard/stores/{store_name}")
     def get_dashboard_store_detail(
@@ -797,7 +836,22 @@ def create_backend_app(
         except MetricsNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
 
-        filename, xlsx_bytes = build_dashboard_export_xlsx(page, payload)
+        personal_layout, derived_specs = report_layout_service.get_effective_page_bundle(
+            user_id=user.user_id, page=page
+        )
+        if derived_specs:
+            rows = evaluate_derived_columns_for_rows(page, payload.get("store_rows") or [], derived_specs)
+            if sort_by and any(dc.key == sort_by for dc in derived_specs):
+                rows = _sort_rows(rows, sort_by, sort_asc, default_key=sort_by)
+            payload["store_rows"] = rows
+
+        filename, xlsx_bytes = build_dashboard_export_xlsx(
+            page,
+            payload,
+            hidden_columns=personal_layout.hidden_columns,
+            column_order=personal_layout.column_order,
+            derived_columns=derived_specs,
+        )
         return Response(
             content=xlsx_bytes,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -1013,6 +1067,111 @@ def create_backend_app(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
         except SavedViewPermissionError as exc:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from None
+
+    # ------------------------------------------------------------------
+    # R08 · 自助报表列显隐/列序与安全 AST 派生指标配置
+    # ------------------------------------------------------------------
+    @app.get("/api/v1/report-layout")
+    def get_report_layout(user: AuthenticatedUser = Depends(authenticate_bearer)) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        return report_layout_service.get_full_layout_payload(user_id=user.user_id, role=user.role)
+
+    @app.put("/api/v1/report-layout")
+    def update_report_layout(
+        payload: ReportLayoutUpdateRequest,
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        try:
+            return report_layout_service.update_personal_page_layout(
+                user_id=user.user_id,
+                role=user.role,
+                page=payload.page,
+                layout=payload.layout,
+            )
+        except FormulaValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    @app.post("/api/v1/report-layout/reset")
+    def reset_report_layout(
+        payload: ReportLayoutResetRequest = Body(default_factory=ReportLayoutResetRequest),
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        try:
+            return report_layout_service.reset_personal_layout(
+                user_id=user.user_id,
+                role=user.role,
+                page=payload.page,
+            )
+        except FormulaValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    @app.put("/api/v1/report-layout/shared")
+    def update_shared_derived_columns(
+        payload: SharedDerivedUpdateRequest,
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        try:
+            return report_layout_service.update_shared_derived_columns(
+                page=payload.page,
+                derived_columns=payload.derived_columns,
+                actor_username=user.username,
+                actor_role=user.role,
+                user_id=user.user_id,
+            )
+        except ReportLayoutPermissionError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from None
+        except FormulaValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    @app.post("/api/v1/report-layout/validate-formula")
+    def validate_derived_formula(
+        payload: FormulaValidateRequest,
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        try:
+            referenced = validate_formula_expression(payload.expression, payload.page)
+        except FormulaValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+
+        samples: list[dict[str, Any]] = []
+        flt = _build_dashboard_filter(user, version_id=payload.version_id)
+        try:
+            if payload.page == "overview":
+                page_data = metrics_engine.get_overview(flt)
+            elif payload.page == "online_sales":
+                page_data = metrics_engine.get_online_sales(flt)
+            elif payload.page == "member_structure":
+                page_data = metrics_engine.get_member_structure(flt)
+            else:
+                page_data = metrics_engine.get_member_assets(flt)
+            for row in (page_data.get("store_rows") or [])[:3]:
+                val = evaluate_formula_decimal(
+                    payload.expression,
+                    row,
+                    page=payload.page,
+                    digits=payload.digits,
+                )
+                samples.append(
+                    {
+                        "store_name": row.get("store_name", ""),
+                        "supervisor": row.get("supervisor", ""),
+                        "value": val,
+                    }
+                )
+        except MetricsNotFoundError:
+            samples = []
+
+        return {
+            "valid": True,
+            "page": payload.page,
+            "expression": payload.expression.strip(),
+            "referenced_columns": referenced,
+            "samples": samples,
+        }
 
     # ------------------------------------------------------------------
     # R04 · 静态前端构建产物 SPA 托管（存在 frontend/dist 时自动生效）

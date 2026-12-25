@@ -1,11 +1,36 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import type { EChartsCoreOption } from "echarts";
 import type { ThemePreset } from "../themes";
-import type { FilterState, OverviewResponse, RankingItem, RuleAlertThresholds, ViewHighlightRule } from "../types";
+import type {
+  DerivedColumnSpec,
+  FilterState,
+  OverviewResponse,
+  PageReportLayout,
+  RankingItem,
+  RuleAlertThresholds,
+  ViewHighlightRule
+} from "../types";
 import { clampPct, fmtNum, fmtPct, fmtSignedPct, fmtSignedWan, fmtWan, rateBarColor, yoyClass } from "../utils/format";
 import { applyTopN, rowHighlightClass } from "../utils/highlight";
+import { formatDerivedCell, layoutCustomBadge, resolveVisibleColumns, type BuiltinColDef } from "../utils/tableLayout";
 import EChartBox from "../components/EChartBox.vue";
+
+const BUILTIN_COLS: BuiltinColDef[] = [
+  { key: "store_name", label: "店铺" },
+  { key: "supervisor", label: "运营负责人" },
+  { key: "brand", label: "品牌" },
+  { key: "biz_type", label: "业态" },
+  { key: "target_wan", label: "目标 / 万" },
+  { key: "sales_wan", label: "达成 / 万" },
+  { key: "completion_rate_pct", label: "完成率" },
+  { key: "prior_wan", label: "同期 / 万" },
+  { key: "yoy_pct", label: "同比" },
+  { key: "atv_yuan", label: "客单价 / 同比" },
+  { key: "upt", label: "客单件 / 同比" },
+  { key: "big_order_cnt", label: "大单 / 同比" },
+  { key: "four_plus_rate_pct", label: "一单四 / 同比" }
+];
 
 const props = defineProps<{
   data: OverviewResponse;
@@ -14,10 +39,16 @@ const props = defineProps<{
   thresholds?: RuleAlertThresholds | null;
   highlightRule?: ViewHighlightRule | null;
   topN?: number | null;
+  pageLayout?: PageReportLayout | null;
+  derivedColumns?: DerivedColumnSpec[] | null;
   exporting: boolean;
 }>();
 
+const wowExpanded = ref(true);
 const visibleRows = computed(() => applyTopN(props.data.store_rows, props.topN));
+const effectiveDerived = computed(() => props.derivedColumns || props.data.derived_columns || []);
+const visibleCols = computed(() => resolveVisibleColumns(BUILTIN_COLS, props.pageLayout, effectiveDerived.value));
+const customBadge = computed(() => layoutCustomBadge(props.pageLayout, effectiveDerived.value));
 
 const goodPct = computed(() => Number(props.thresholds?.completion_good_pct ?? 100));
 const warnPct = computed(() => Number(props.thresholds?.completion_warn_pct ?? 90));
@@ -29,6 +60,7 @@ const emit = defineEmits<{
   (e: "reset-sort"): void;
   (e: "open-store", storeName: string): void;
   (e: "open-caliber"): void;
+  (e: "open-column-config"): void;
   (e: "export-xlsx"): void;
 }>();
 
@@ -337,11 +369,109 @@ function printPage(): void {
       </div>
     </div>
 
-    <!-- 13 列单店明细 -->
+    <!-- 周环比进度扩展卡片（R08 · 可折叠，纯确定性聚合） -->
+    <div v-if="props.data.weekly_wow?.has_data" class="box" style="margin-bottom: 14px">
+      <div class="card-h">
+        <h2>
+          周环比进度
+          <span v-if="props.data.weekly_wow.recent_7d" class="pill">
+            近 7 天 {{ props.data.weekly_wow.recent_7d.recent_range }} vs 前 7 天 {{ props.data.weekly_wow.recent_7d.prev_range }}
+          </span>
+        </h2>
+        <div style="display: flex; align-items: center; gap: 8px">
+          <small>基于全渠道每日销售确定性汇总</small>
+          <button type="button" class="btn" style="padding: 3px 10px; font-size: 12px" @click="wowExpanded = !wowExpanded">
+            {{ wowExpanded ? "收起" : "展开" }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="wowExpanded" class="chart-body">
+        <div v-if="props.data.weekly_wow.recent_7d" class="ext-kpi-strip k3">
+          <div class="ext-kpi-tile">
+            <small>近 7 天全渠道销售（{{ props.data.weekly_wow.recent_7d.recent_days }}天）</small>
+            <strong>{{ fmtWan(props.data.weekly_wow.recent_7d.recent_sales_wan) }} 万元</strong>
+            <div class="ext-sub">
+              <span>前 7 天 {{ fmtWan(props.data.weekly_wow.recent_7d.prev_sales_wan) }} 万</span>
+              <span>
+                周环比
+                <b :class="yoyClass(props.data.weekly_wow.recent_7d.wow_pct)">
+                  {{ fmtSignedPct(props.data.weekly_wow.recent_7d.wow_pct) }}
+                </b>
+              </span>
+            </div>
+          </div>
+
+          <div class="ext-kpi-tile">
+            <small>近 7 天日均销售</small>
+            <strong>{{ fmtWan(props.data.weekly_wow.recent_7d.recent_avg_daily_wan) }} 万元/天</strong>
+            <div class="ext-sub">
+              <span>前 7 天日均 {{ fmtWan(props.data.weekly_wow.recent_7d.prev_avg_daily_wan) }} 万</span>
+              <span>
+                日均环比
+                <b :class="yoyClass(props.data.weekly_wow.recent_7d.avg_daily_wow_pct)">
+                  {{ fmtSignedPct(props.data.weekly_wow.recent_7d.avg_daily_wow_pct) }}
+                </b>
+              </span>
+            </div>
+          </div>
+
+          <div class="ext-kpi-tile">
+            <small>近 7 天双商城销售</small>
+            <strong>{{ fmtWan(props.data.weekly_wow.recent_7d.recent_mall_wan) }} 万元</strong>
+            <div class="ext-sub">
+              <span>前 7 天 {{ fmtWan(props.data.weekly_wow.recent_7d.prev_mall_wan) }} 万</span>
+              <span>
+                商城周环比
+                <b :class="yoyClass(props.data.weekly_wow.recent_7d.mall_wow_pct)">
+                  {{ fmtSignedPct(props.data.weekly_wow.recent_7d.mall_wow_pct) }}
+                </b>
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div style="overflow-x: auto">
+          <table>
+            <thead>
+              <tr>
+                <th>自然周次</th>
+                <th>日期范围</th>
+                <th>覆盖天数</th>
+                <th>全渠道销售 / 万</th>
+                <th>日均销售 / 万</th>
+                <th>双商城销售 / 万</th>
+                <th>双商城占比</th>
+                <th>周总环比</th>
+                <th>日均环比</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="w in props.data.weekly_wow.weeks" :key="w.week_index">
+                <td>
+                  <b>{{ w.week_label }}</b>
+                  <span v-if="w.is_partial" class="pill" style="margin-left: 6px">不足7天</span>
+                </td>
+                <td>{{ w.date_range }}</td>
+                <td>{{ w.days_cnt }} 天</td>
+                <td><b>{{ fmtWan(w.sales_wan) }}</b></td>
+                <td>{{ fmtWan(w.avg_daily_wan) }}</td>
+                <td>{{ fmtWan(w.mall_sales_wan) }}</td>
+                <td>{{ fmtPct(w.mall_share_pct) }}</td>
+                <td><span :class="yoyClass(w.wow_pct)">{{ fmtSignedPct(w.wow_pct) }}</span></td>
+                <td><span :class="yoyClass(w.avg_daily_wow_pct)">{{ fmtSignedPct(w.avg_daily_wow_pct) }}</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- 动态列单店明细 -->
     <div class="box tbl-box">
       <div class="card-h">
         <h2>
-          单店明细（13 列）
+          单店明细（{{ visibleCols.length }} 列）
           <span class="pill">
             {{ props.topN && props.topN < props.data.store_rows.length ? `前 ${visibleRows.length} / ${props.data.store_rows.length} 家` : `${props.data.store_rows.length} 家` }}
           </span>
@@ -369,6 +499,10 @@ function printPage(): void {
           >
             恢复默认排序
           </button>
+          <button type="button" class="btn" @click="emit('open-column-config')">
+            列设置 / 派生指标
+            <span v-if="customBadge" class="pill" style="margin-left: 4px">{{ customBadge }}</span>
+          </button>
           <button type="button" class="btn" @click="printPage">打印</button>
           <button type="button" class="btn primary" :disabled="props.exporting" @click="emit('export-xlsx')">
             {{ props.exporting ? "导出中..." : "导出 Excel" }}
@@ -380,19 +514,16 @@ function printPage(): void {
         <table>
           <thead>
             <tr>
-              <th class="sortable" @click="emit('toggle-sort', 'store_name')">店铺{{ sortArrow("store_name") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'supervisor')">运营负责人{{ sortArrow("supervisor") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'brand')">品牌{{ sortArrow("brand") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'biz_type')">业态{{ sortArrow("biz_type") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'target_wan')">目标 / 万{{ sortArrow("target_wan") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'sales_wan')">达成 / 万{{ sortArrow("sales_wan") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'completion_rate_pct')">完成率{{ sortArrow("completion_rate_pct") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'prior_wan')">同期 / 万{{ sortArrow("prior_wan") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'yoy_pct')">同比{{ sortArrow("yoy_pct") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'atv_yuan')">客单价 / 同比{{ sortArrow("atv_yuan") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'upt')">客单件 / 同比{{ sortArrow("upt") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'big_order_cnt')">大单 / 同比{{ sortArrow("big_order_cnt") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'four_plus_rate_pct')">一单四 / 同比{{ sortArrow("four_plus_rate_pct") }}</th>
+              <th
+                v-for="col in visibleCols"
+                :key="col.key"
+                class="sortable"
+                :class="{ 'derived-col': col.isDerived }"
+                :title="col.derived ? `派生公式：${col.derived.expression}` : undefined"
+                @click="emit('toggle-sort', col.key)"
+              >
+                {{ col.label }}{{ sortArrow(col.key) }}
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -403,46 +534,53 @@ function printPage(): void {
               style="cursor: pointer"
               @click="emit('open-store', r.store_name)"
             >
-              <td>
-                <button type="button" class="shop-btn" @click.stop="emit('open-store', r.store_name)">
-                  {{ r.store_name }}
-                </button>
-              </td>
-              <td>{{ r.supervisor }}</td>
-              <td>{{ r.brand }}</td>
-              <td>{{ r.biz_type }}</td>
-              <td>{{ fmtWan(r.target_wan) }}</td>
-              <td><b>{{ fmtWan(r.sales_wan) }}</b></td>
-              <td>
-                <span v-if="r.completion_rate_pct !== null" class="mini-bar">
-                  <span class="track">
-                    <i :style="{ width: `${clampPct(r.completion_rate_pct)}%`, background: rateBarColor(r.completion_rate_pct, goodPct, warnPct) }" />
+              <td v-for="col in visibleCols" :key="col.key" :class="{ 'derived-cell': col.isDerived }">
+                <template v-if="col.key === 'store_name'">
+                  <button type="button" class="shop-btn" @click.stop="emit('open-store', r.store_name)">
+                    {{ r.store_name }}
+                  </button>
+                </template>
+                <template v-else-if="col.key === 'supervisor'">{{ r.supervisor }}</template>
+                <template v-else-if="col.key === 'brand'">{{ r.brand }}</template>
+                <template v-else-if="col.key === 'biz_type'">{{ r.biz_type }}</template>
+                <template v-else-if="col.key === 'target_wan'">{{ fmtWan(r.target_wan) }}</template>
+                <template v-else-if="col.key === 'sales_wan'"><b>{{ fmtWan(r.sales_wan) }}</b></template>
+                <template v-else-if="col.key === 'completion_rate_pct'">
+                  <span v-if="r.completion_rate_pct !== null" class="mini-bar">
+                    <span class="track">
+                      <i :style="{ width: `${clampPct(r.completion_rate_pct)}%`, background: rateBarColor(r.completion_rate_pct, goodPct, warnPct) }" />
+                    </span>
+                    <b>{{ fmtPct(r.completion_rate_pct) }}</b>
                   </span>
-                  <b>{{ fmtPct(r.completion_rate_pct) }}</b>
-                </span>
-                <span v-else>—</span>
-              </td>
-              <td>{{ fmtWan(r.prior_wan) }}</td>
-              <td><span :class="yoyClass(r.yoy_pct)">{{ fmtSignedPct(r.yoy_pct) }}</span></td>
-              <td>
-                {{ fmtNum(r.atv_yuan, 0) }}
-                <span class="sub-num" :class="yoyClass(r.atv_yoy_pct)">{{ fmtSignedPct(r.atv_yoy_pct) }}</span>
-              </td>
-              <td>
-                {{ fmtNum(r.upt, 2) }}
-                <span class="sub-num" :class="yoyClass(r.upt_yoy_pct)">{{ fmtSignedPct(r.upt_yoy_pct) }}</span>
-              </td>
-              <td>
-                {{ fmtNum(r.big_order_cnt) }}
-                <span class="sub-num" :class="yoyClass(r.big_order_yoy_pct)">{{ fmtSignedPct(r.big_order_yoy_pct) }}</span>
-              </td>
-              <td>
-                {{ fmtPct(r.four_plus_rate_pct, 1) }}
-                <span class="sub-num" :class="yoyClass(r.four_plus_yoy_pct)">{{ fmtSignedPct(r.four_plus_yoy_pct) }}</span>
+                  <span v-else>—</span>
+                </template>
+                <template v-else-if="col.key === 'prior_wan'">{{ fmtWan(r.prior_wan) }}</template>
+                <template v-else-if="col.key === 'yoy_pct'">
+                  <span :class="yoyClass(r.yoy_pct)">{{ fmtSignedPct(r.yoy_pct) }}</span>
+                </template>
+                <template v-else-if="col.key === 'atv_yuan'">
+                  {{ fmtNum(r.atv_yuan, 0) }}
+                  <span class="sub-num" :class="yoyClass(r.atv_yoy_pct)">{{ fmtSignedPct(r.atv_yoy_pct) }}</span>
+                </template>
+                <template v-else-if="col.key === 'upt'">
+                  {{ fmtNum(r.upt, 2) }}
+                  <span class="sub-num" :class="yoyClass(r.upt_yoy_pct)">{{ fmtSignedPct(r.upt_yoy_pct) }}</span>
+                </template>
+                <template v-else-if="col.key === 'big_order_cnt'">
+                  {{ fmtNum(r.big_order_cnt) }}
+                  <span class="sub-num" :class="yoyClass(r.big_order_yoy_pct)">{{ fmtSignedPct(r.big_order_yoy_pct) }}</span>
+                </template>
+                <template v-else-if="col.key === 'four_plus_rate_pct'">
+                  {{ fmtPct(r.four_plus_rate_pct, 1) }}
+                  <span class="sub-num" :class="yoyClass(r.four_plus_yoy_pct)">{{ fmtSignedPct(r.four_plus_yoy_pct) }}</span>
+                </template>
+                <template v-else-if="col.isDerived">
+                  {{ formatDerivedCell(r, col.derived) }}
+                </template>
               </td>
             </tr>
             <tr v-if="props.data.store_rows.length === 0">
-              <td colspan="13" style="text-align: center; padding: 24px; color: var(--muted)">无匹配门店</td>
+              <td :colspan="visibleCols.length" style="text-align: center; padding: 24px; color: var(--muted)">无匹配门店</td>
             </tr>
           </tbody>
         </table>

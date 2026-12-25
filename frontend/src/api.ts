@@ -2,15 +2,19 @@ import type {
   AiBriefCurrentResponse,
   AiBriefReport,
   DashboardPageKey,
+  DerivedColumnSpec,
   FilterOptionsResponse,
   FilterState,
+  FormulaValidateResponse,
   LlmGatewayStatus,
   MemberAssetsResponse,
   MemberStructureResponse,
   NLViewPatchResponse,
   OnlineSalesResponse,
   OverviewResponse,
+  PageReportLayout,
   ReportCatalogItem,
+  ReportLayoutPayload,
   RulePreviewResponse,
   RuleProfileConfig,
   RuleProfileRecord,
@@ -390,5 +394,41 @@ export const api = {
   deleteSavedView: (viewId: number) =>
     requestJson<{ deleted: boolean; view_id: number }>(`/api/v1/views/${viewId}`, {
       method: "DELETE"
+    }),
+
+  getReportLayout: () => requestJson<ReportLayoutPayload>("/api/v1/report-layout"),
+
+  updateReportLayout: (page: DashboardPageKey, layout: PageReportLayout) =>
+    requestJson<ReportLayoutPayload>("/api/v1/report-layout", {
+      method: "PUT",
+      body: JSON.stringify({ page, layout })
+    }),
+
+  resetReportLayout: (page?: DashboardPageKey) =>
+    requestJson<ReportLayoutPayload>("/api/v1/report-layout/reset", {
+      method: "POST",
+      body: JSON.stringify(page ? { page } : {})
+    }),
+
+  updateSharedDerivedColumns: (page: DashboardPageKey, derived_columns: DerivedColumnSpec[]) =>
+    requestJson<ReportLayoutPayload>("/api/v1/report-layout/shared", {
+      method: "PUT",
+      body: JSON.stringify({ page, derived_columns })
+    }),
+
+  validateDerivedFormula: (payload: {
+    page: DashboardPageKey;
+    expression: string;
+    digits?: number;
+    version_id?: string | null;
+  }) =>
+    requestJson<FormulaValidateResponse>("/api/v1/report-layout/validate-formula", {
+      method: "POST",
+      body: JSON.stringify({
+        page: payload.page,
+        expression: payload.expression,
+        digits: payload.digits ?? 2,
+        version_id: payload.version_id || null
+      })
     })
 };

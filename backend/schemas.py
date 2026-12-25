@@ -6,6 +6,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from core.ast_formula import DerivedColumnSpec, PageReportLayout
 from core.nl_view_service import DashboardPageKey, SavedViewSpec
 from core.rules_store import RuleProfileConfig
 
@@ -138,3 +139,32 @@ class SavedViewUpdateRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=96)
     is_shared: bool | None = None
     view_spec: SavedViewSpec | None = None
+
+
+class ReportLayoutUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    page: DashboardPageKey
+    layout: PageReportLayout
+
+
+class ReportLayoutResetRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    page: DashboardPageKey | None = None
+
+
+class SharedDerivedUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    page: DashboardPageKey
+    derived_columns: list[DerivedColumnSpec] = Field(default_factory=list, max_length=8)
+
+
+class FormulaValidateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    page: DashboardPageKey
+    expression: str = Field(min_length=1, max_length=240)
+    digits: int = Field(default=2, ge=0, le=4)
+    version_id: str | None = Field(default=None, max_length=64)

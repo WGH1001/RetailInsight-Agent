@@ -2,49 +2,25 @@
 """R02 · 24 份真机权威数据端到端快照入库验真（Mock WebOperon 跨机拉取 + 手动 ZIP 上传双路径）。"""
 from __future__ import annotations
 
-import io
-import json
-import os
 from pathlib import Path
-import zipfile
+from typing import Any
 
 from fastapi.testclient import TestClient
 import httpx
-import pytest
 
 from backend.app import create_backend_app
 from core.crypto import generate_master_key
 from core.settings import AppSettings
 
-DEFAULT_LIVE_DIR = Path(r"E:\agent\5.数据分析\零售经营数据采集_2026-12_QY1201_20261224114904_2a0238")
 
-
-def _resolve_live_dir() -> Path:
-    env_val = os.environ.get("RETAILINSIGHT_LIVE_BATCH_DIR", "").strip()
-    return Path(env_val) if env_val else DEFAULT_LIVE_DIR
-
-
-LIVE_DIR = _resolve_live_dir()
-pytestmark = pytest.mark.skipif(
-    not (LIVE_DIR.is_dir() and (LIVE_DIR / "manifest.json").is_file()),
-    reason=f"External live 24-report batch dir not present: {LIVE_DIR}",
-)
-
-
-def _build_live_archive_and_transport() -> tuple[bytes, dict, httpx.MockTransport]:
-    manifest = json.loads((LIVE_DIR / "manifest.json").read_text(encoding="utf-8"))
+def _build_live_transport(
+    live_dir: Path,
+    manifest: dict[str, Any],
+    zip_bytes: bytes,
+) -> httpx.MockTransport:
     job_id = str(manifest["job_id"])
     reports = manifest["reports"]
-
-    zbuf = io.BytesIO()
-    with zipfile.ZipFile(zbuf, "w", compression=zipfile.ZIP_STORED) as zf:
-        zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False))
-        for item in reports:
-            fname = item["filename"]
-            zf.write(LIVE_DIR / fname, arcname=fname)
-    zip_bytes = zbuf.getvalue()
-
-    by_key = {item["report_key"]: LIVE_DIR / item["filename"] for item in reports}
+    by_key = {item["report_key"]: live_dir / item["filename"] for item in reports}
 
     def _handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -64,11 +40,19 @@ def _build_live_archive_and_transport() -> tuple[bytes, dict, httpx.MockTranspor
                 return httpx.Response(200, content=by_key[rk].read_bytes())
         return httpx.Response(404, json={"detail": f"not found {path}"})
 
-    return zip_bytes, manifest, httpx.MockTransport(_handler)
+    return httpx.MockTransport(_handler)
 
 
-def test_live_24_reports_weboperon_sync_and_manual_zip_snapshot(tmp_path: Path) -> None:
-    zip_bytes, manifest, transport = _build_live_archive_and_transport()
+def test_live_24_reports_weboperon_sync_and_manual_zip_snapshot(
+    tmp_path: Path,
+    live_24_dir: Path,
+    live_24_manifest: dict[str, Any],
+    live_24_zip_bytes: bytes,
+    live_24_sha256_parse_cache: None,
+) -> None:
+    manifest = live_24_manifest
+    zip_bytes = live_24_zip_bytes
+    transport = _build_live_transport(live_24_dir, manifest, zip_bytes)
     settings = AppSettings(
         sqlite_db_path=str(tmp_path / "live_r02.db"),
         snapshots_dir=str(tmp_path / "snapshots"),

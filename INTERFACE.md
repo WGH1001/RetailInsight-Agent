@@ -186,6 +186,13 @@
   - R07 / R07.1 新增路由：
     - `POST /api/v1/ai/view-patch`（全角色，受限 `NLViewPatchRequest(extra="forbid")`；成本边界对齐 R06：`VIEWER` 自动走零费用确定性中文解析，仅 `ADMIN`/`ANALYST` 调用 `LLMGateway.chat_structured_with_repair(..., ViewPatchSpec)` 并在无 Key/异常时优雅降级；严格经白名单与 `scope_supervisors` 行级防越权校准，记录 `NL_VIEW_PATCH` 费用审计）
     - `GET /api/v1/views`（返回当前用户个人视角 + 全员共享视角）、`POST /api/v1/views`（仅 `ADMIN`/`ANALYST` 可发布 `is_shared=True` 共享视角；受限运营负责人账号禁止保存越权 `supervisor` 视角，返回 403）、`PUT /api/v1/views/{view_id}`（同步校验 `scope_supervisors`）、`DELETE /api/v1/views/{view_id}`（个人仅改删本人视角，`ADMIN` 可管理共享视角，跨用户越权返回 403）
+  - R08 新增路由：
+    - `GET /api/v1/report-layout`（全角色，返回个人列显隐/列序/个人派生列、团队共享派生列、生效合并派生列、内置列目录、可用数值变量目录与公式示例）
+    - `PUT /api/v1/report-layout`（全角色，`ReportLayoutUpdateRequest(extra="forbid")`，保存单页个人列显隐、列序与个人派生列，`store_name` 锁定不可隐藏）
+    - `POST /api/v1/report-layout/reset`（全角色，`ReportLayoutResetRequest(extra="forbid")`，一键恢复单页或全部页面个人默认列布局）
+    - `PUT /api/v1/report-layout/shared`（仅 `ADMIN`/`ANALYST`，`VIEWER` 返回 403；发布团队共享派生列并写入 `AuditLogORM`）
+    - `POST /api/v1/report-layout/validate-formula`（全角色，`FormulaValidateRequest(extra="forbid")`，校验 AST 安全白名单并对当前版本前 3 家授权门店试算结果，严格受 `scope_supervisors` 隔离）
+    - 既有四页看板路由（`/dashboard/{overview,online-sales,member-structure,member-assets}`）与 `/dashboard/export-xlsx` 同步支持自动注入当前用户生效派生列、按派生列排序，并在导出 `.xlsx` 时融合列显隐、列序、派生列与扩展卡片汇总
 - 启动入口：`backend/main.py`（暴露 `app`，支持环境变量引导初始管理员账号，生产模式缺失密码 fail-closed 不设弱默认密码）
 
 ## 13. `core/rules_store.py`（R03）
@@ -210,7 +217,8 @@
   `version_id: str`, `store_count: int`, `daily_row_count: int`, `segment_row_count: int`, `parsed_report_count: int`, `already_materialized: bool`
 - `class RetailEtlPipeline`:
   - `is_materialized(version_id: str) -> bool`
-  - `materialize_version(version_id: str, *, parsed_reports=None, force=False) -> MaterializeResult`（将不可变原件经 R01 24 表解析内核物化为纯 `Decimal` 元与整型基础分子/分母事实，原子写入 `dim_stores`、`fact_store_monthly`、`fact_store_daily_sales`、`fact_member_segments`，并持久化 `4203`/`4404` 区域基准与全部 EC 邀约任务列表）
+  - `ensure_coupon_4411_materialized(version_id: str) -> int`（R08：为旧已物化快照按需单表快速补刷 `bi_4411_current` 券核销切片至 `FactMemberSegmentORM(segment_type="coupon_4411")`，幂等零重读全量 24 表）
+  - `materialize_version(version_id: str, *, parsed_reports=None, force=False) -> MaterializeResult`（将不可变原件经 R01 24 表解析内核物化为纯 `Decimal` 元与整型基础分子/分母事实，原子写入 `dim_stores`、`fact_store_monthly`、`fact_store_daily_sales`、`fact_member_segments`（含 `coupon_4411` 券核销切片），并持久化 `4203`/`4404` 区域基准与全部 EC 邀约任务列表）
 
 ## 15. `core/metrics_engine.py`（R03）
 
@@ -219,19 +227,19 @@
   `version_id`, `line`, `supervisor`, `brand`, `biz_type`, `hide_closed_zero`, `keyword`, `sort_by`, `sort_asc`, `scope_supervisors`, `rule_override`
 - `class MetricsEngine`:
   - `get_filter_options(*, version_id=None, scope_supervisors=(), rule_override=None) -> dict[str, Any]`
-  - `get_overview(flt: DashboardFilter) -> dict[str, Any]`（第 1 页：7 KPI 卡 + 四维按完成率降序排名 + 每日全渠道/同期趋势 + 13 列单店明细）
+  - `get_overview(flt: DashboardFilter) -> dict[str, Any]`（第 1 页：7 KPI 卡 + 四维按完成率降序排名 + 每日全渠道/同期趋势 + R08 `weekly_wow` 近 7 天/自然周环比进度 + 13 列单店明细）
   - `get_online_sales(flt: DashboardFilter) -> dict[str, Any]`（第 2 页：4 KPI 卡 + 双商城拆分构成 + EC 朋友圈/群发/邀约进度 + 13 列单店明细）
   - `get_member_structure(flt: DashboardFilter) -> dict[str, Any]`（第 3 页：5 KPI 卡含 `gold_birthday_count: None` + 4 档等级含 `4113_prior` 同比 + 4 档消费时长 + 19 列二级分组单店明细）
-  - `get_member_assets(flt: DashboardFilter) -> dict[str, Any]`（第 4 页：6 KPI 卡含 `积分消化率 = 消化 ÷ 新增` + 礼品核销 `4406/4407` + 金卡+礼品参考标注 + 12 列单店明细）
+  - `get_member_assets(flt: DashboardFilter) -> dict[str, Any]`（第 4 页：6 KPI 卡含 `积分消化率 = 消化 ÷ 新增` + 礼品核销 `4406/4407` + 金卡+礼品参考标注 + R08 `coupon_redemption` 4411 券核销统计与券类别分布 + 12 列单店明细）
   - `get_store_detail(store_name: str, flt: DashboardFilter) -> dict[str, Any]`（单店四页综合详情，严格执行 `scope_supervisors` 行级权限）
   - `list_store_dimensions(*, version_id=None, scope_supervisors=()) -> dict[str, Any]`（R05）
   - `preview_rule_diff(draft_config: RuleProfileConfig, *, version_id=None, scope_supervisors=()) -> dict[str, Any]`（R05，零落库、零重读实时试算对比）
 
-## 16. `core/export_excel.py`（R04）
+## 16. `core/export_excel.py`（R04 / R08）
 
 - 类型：`ExportPageKind = Literal["overview", "online_sales", "member_structure", "member_assets"]`
 - 常量：`PAGE_LABELS`
-- `build_dashboard_export_xlsx(page: ExportPageKind, data: dict[str, Any]) -> tuple[str, bytes]`（生成含「单店明细」「汇总与结构」「指标口径与勾稽说明」三张工作表的标准化 `.xlsx`，零明文 PII）
+- `build_dashboard_export_xlsx(page: ExportPageKind, data: dict[str, Any], *, hidden_columns=(), column_order=(), derived_columns=()) -> tuple[str, bytes]`（生成含「单店明细」「汇总与结构」「指标口径与勾稽说明」三张工作表的标准化 `.xlsx`；R08 支持按用户自定义列显隐/列序与安全 AST 派生列同步导出，锁定店铺首列不可隐藏，并在汇总页附 `周环比进度`/`4411 券核销分布`、口径页附派生公式定义，零明文 PII）
 
 ## 17. `core/time_utils.py`、`core/llm_gateway.py`、`core/anomaly_detector.py`、`core/ai_brief_service.py`（R06）
 
@@ -261,11 +269,24 @@
   - `validate_and_clamp_patch(...) -> tuple[ViewPatchSpec, DashboardPageKey, list[str], bool]`（白名单对齐、品牌合并 `L→N`、业态别名对齐及 `scope_supervisors` 行级硬防越权拦截）
   - `class NLViewService`：`parse_view_patch()`、`list_saved_views()`、`create_saved_view(..., scope_supervisors=())`、`update_saved_view(..., scope_supervisors=())`、`delete_saved_view()`（所有时间字段经 `format_cn_iso()` 输出 `+08:00` 北京时间，保存与更新均校验 `scope_supervisors` 行级边界）
 
-## 19. `frontend/`（R04 / R05 / R05.1 / R06 / R07 · Vue 3 + TypeScript + Vite + ECharts 5）
+## 19. `core/ast_formula.py`（R08）
+
+- 异常：`FormulaValidationError(ValueError)`、`ReportLayoutPermissionError(PermissionError)`
+- 常量：`SHARED_DERIVED_RULE_TYPE = "shared_derived_columns"`、`PAGE_BUILTIN_COLUMNS`、`FORMULA_EXAMPLES_BY_PAGE`
+- Pydantic v2 模型（全量 `extra="forbid"`）：`DerivedColumnSpec`、`PageReportLayout`、`ReportLayoutConfig`
+- 安全 AST 核心函数（严禁 `eval`/`exec`，全程 `Decimal` + `ROUND_HALF_UP`）：
+  - `validate_formula_expression(expression: str, page: DashboardPageKey) -> list[str]`（严格白名单校验：仅允许当前页 `PAGE_NUMERIC_COLUMNS` 变量名、数字常量不含 `bool`、括号、`+`/`-`/`*`/`/` 与一元正负号，拦截函数调用、属性/下标访问、幂运算、双下划线、超长/超深/超节点）
+  - `evaluate_formula_decimal(expression: str, row: Mapping[str, Any], *, page: DashboardPageKey, digits: int = 2) -> float | None`（除零或任一操作数为 `None` 安全返回 `None`）
+  - `evaluate_derived_columns_for_rows(page, rows, derived_columns) -> list[dict[str, Any]]`
+  - `get_formula_variables_catalog(page) -> list[dict[str, str]]`、`validate_page_layout(page, layout, *, extra_valid_keys=()) -> PageReportLayout`
+- `class ReportLayoutService`（零表结构变更：个人布局复用 `UserORM.preferences_json["report_layout"]`，团队共享派生列复用 `RuleProfileORM(rule_type="shared_derived_columns")`）：
+  - `get_shared_derived_map()`、`get_personal_layout(user_id)`、`get_effective_page_bundle(user_id, page)`、`get_full_layout_payload(user_id, role)`、`update_personal_page_layout(...)`、`reset_personal_layout(...)`、`update_shared_derived_columns(...)`
+
+## 20. `frontend/`（R04 / R05 / R05.1 / R06 / R07 / R08 · Vue 3 + TypeScript + Vite + ECharts 5）
 
 - 主题系统（`frontend/src/themes.ts`）：6 组浅色主调预设（`teal`、`azure`、`sand`、`lilac`、`rose`、`obsidian`），CSS 变量与 ECharts 色板同步联动，支持 `localStorage` 与 `/api/v1/auth/preferences` 持久化。
-- 统一时间格式化与行高亮工具（`frontend/src/utils/format.ts`、`frontend/src/utils/highlight.ts`）：`fmtDateTimeCn()` / `fmtShortTimeCn()` 兼容历史库无时区后缀的 UTC 字符串自动补 `Z` 转东八区北京时间展示；`matchesHighlightRule()` / `rowHighlightClass()` / `applyTopN()` 支持确定性单店行高亮与前 N 条聚焦。
-- 四页固定看板与单店抽屉：`OverviewPage.vue`、`OnlineSalesPage.vue`、`MemberStructurePage.vue`、`MemberAssetsPage.vue`、`StoreDetailDrawer.vue`、`CaliberModal.vue`（四页单店表支持三态排序循环与「恢复默认排序」一键复位、高亮行视觉标注与 Top-N 展示、顶栏版本下拉精简化、全站业务中文化）。
+- 统一时间格式化、行高亮与动态列工具（`frontend/src/utils/format.ts`、`frontend/src/utils/highlight.ts`、`frontend/src/utils/tableLayout.ts`）：`fmtDateTimeCn()` / `fmtShortTimeCn()` 兼容历史库无时区后缀的 UTC 字符串自动补 `Z` 转东八区北京时间展示；`matchesHighlightRule()` / `rowHighlightClass()` / `applyTopN()` 支持确定性单店行高亮与前 N 条聚焦；`resolveVisibleColumns()` / `formatDerivedCell()` / `layoutCustomBadge()` 支持四页单店明细动态列显隐、列序与派生列渲染。
+- 四页固定看板、单店抽屉与自助列配置抽屉：`OverviewPage.vue`（含 R08 可折叠「周环比进度」卡片）、`OnlineSalesPage.vue`、`MemberStructurePage.vue`（支持动态二级分组表头与跨组自定义列序平滑切换）、`MemberAssetsPage.vue`（含 R08 可折叠「券核销统计（4411）」卡片及 ECharts 类别柱状图）、`ColumnConfigModal.vue`（四页单店表工具栏「列设置 / 派生指标」抽屉：列显隐/上移下移/个人与团队共享安全公式编辑/实时试算/一键恢复默认）、`StoreDetailDrawer.vue`、`CaliberModal.vue`（四页单店表支持三态排序循环、按派生列排序与「恢复默认排序」一键复位）。
 - 自然语言分析视角与常用视角管理（R07）：`NlViewBar.vue`（自然语言指令输入、快捷示例、视角解释与高亮命中胶囊、一键撤销恢复至应用前状态、中文错误/防越权提示）、`SavedViewsModal.vue`（个人/团队共享视角保存、应用、共享切换与安全删除）。
 - 经营简报与重点关注清单（R06）：`AiBriefView.vue`（联动顶栏全局筛选与版本切换，支持实时确定性异常扫描、红/黄/绿与板块筛选、异常门店一键直达单店详情、一键生成/规则快速生成/复制发群/导出 Markdown、确定性 `fact_id` 事实核验底表与历史简报切换）。
 - 数据管理与版本快照中心：`DataCenterView.vue`、`UpstreamConnModal.vue`（默认地址 `http://10.0.2.103` 并自动剔除末尾 `/collect`，支持行者采集「只读密钥（推荐）」与「账号登录」双模式配置、连通探测、一键跨机拉数、手工 ZIP/单表上传、分级核对状态与可点击「多源销售与汇总核对明细弹窗」、24 表清单与原件下载、版本激活/重算/删除）。

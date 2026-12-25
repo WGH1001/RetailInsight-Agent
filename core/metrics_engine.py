@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 import json
 from typing import Any
@@ -637,9 +638,10 @@ class MetricsEngine:
             "biz_type": self._build_ranking(stores, "biz_type", sales_yuan, rule),
         }
 
-        # 每日全渠道与同期对照趋势（按 MM-DD 对齐）
+        # 每日全渠道与同期对照趋势（按 MM-DD 对齐）及周环比进度
         filtered_names = {s.store_name for s in stores}
         daily_trend = self._build_daily_trend(ctx["daily_rows"], filtered_names)
+        weekly_wow = self._build_weekly_wow(ctx["daily_rows"], filtered_names)
 
         # 13 列单店明细
         store_rows: list[dict[str, Any]] = []
@@ -685,6 +687,7 @@ class MetricsEngine:
             "kpis": kpis,
             "rankings": rankings,
             "daily_trend": daily_trend,
+            "weekly_wow": weekly_wow,
             "store_rows": store_rows,
             "caliber_notes": [
                 f"门店同期当前采用 {rule.caliber.prior_sales_source} 口径（默认 2101 店铺明细，与区域总计 100% 勾稽）。",
@@ -786,6 +789,119 @@ class MetricsEngine:
                 }
             )
         return out
+
+    def _build_weekly_wow(
+        self,
+        daily_rows: list[FactStoreDailySalesORM],
+        allowed_stores: set[str],
+    ) -> dict[str, Any]:
+        """R08 · 确定性周环比进度聚合（近 7 天 vs 前 7 天 + 按自然周汇总，100% Decimal）。"""
+        day_total: dict[str, Decimal] = defaultdict(lambda: ZERO)
+        day_mall: dict[str, Decimal] = defaultdict(lambda: ZERO)
+
+        for row in daily_rows:
+            if row.period_type != "current" or row.store_name not in allowed_stores:
+                continue
+            dt = (row.sale_date or "").strip()
+            if len(dt) < 10:
+                continue
+            key = dt[:10]
+            try:
+                date.fromisoformat(key)
+            except ValueError:
+                continue
+            amt = _d(row.sales_yuan)
+            day_total[key] += amt
+            if row.channel_group in ("eeka_mall", "brand_mall"):
+                day_mall[key] += amt
+
+        dates = sorted(day_total.keys())
+        if not dates:
+            return {"has_data": False, "recent_7d": None, "weeks": []}
+
+        parsed_dates = [date.fromisoformat(d) for d in dates]
+        last_dt = parsed_dates[-1]
+        recent_start = last_dt - timedelta(days=6)
+        prev_end = recent_start - timedelta(days=1)
+        prev_start = prev_end - timedelta(days=6)
+
+        recent_keys = [d for d, pd in zip(dates, parsed_dates) if recent_start <= pd <= last_dt]
+        prev_keys = [d for d, pd in zip(dates, parsed_dates) if prev_start <= pd <= prev_end]
+
+        r_sales = sum((day_total[d] for d in recent_keys), ZERO)
+        p_sales = sum((day_total[d] for d in prev_keys), ZERO)
+        r_mall = sum((day_mall[d] for d in recent_keys), ZERO)
+        p_mall = sum((day_mall[d] for d in prev_keys), ZERO)
+        r_days = len(recent_keys)
+        p_days = len(prev_keys)
+        r_avg = (r_sales / Decimal(r_days)) if r_days > 0 else None
+        p_avg = (p_sales / Decimal(p_days)) if p_days > 0 else None
+
+        def _fmt_range(ks: list[str]) -> str:
+            if not ks:
+                return "—"
+            if len(ks) == 1:
+                return ks[0][5:].replace("-", "/")
+            return f"{ks[0][5:].replace('-', '/')}~{ks[-1][5:].replace('-', '/')}"
+
+        recent_7d = {
+            "recent_range": _fmt_range(recent_keys),
+            "prev_range": _fmt_range(prev_keys),
+            "recent_days": r_days,
+            "prev_days": p_days,
+            "recent_sales_wan": _wan(r_sales),
+            "prev_sales_wan": _wan(p_sales),
+            "delta_wan": _wan(r_sales - p_sales) if p_days > 0 else None,
+            "wow_pct": _yoy_pct(r_sales, p_sales),
+            "recent_avg_daily_wan": _wan(r_avg) if r_avg is not None else None,
+            "prev_avg_daily_wan": _wan(p_avg) if p_avg is not None else None,
+            "avg_daily_wow_pct": _yoy_pct(r_avg, p_avg),
+            "recent_mall_wan": _wan(r_mall),
+            "prev_mall_wan": _wan(p_mall),
+            "mall_wow_pct": _yoy_pct(r_mall, p_mall),
+        }
+
+        iso_groups: dict[tuple[int, int], list[str]] = defaultdict(list)
+        for d, pd in zip(dates, parsed_dates):
+            iso = pd.isocalendar()
+            iso_groups[(iso.year, iso.week)].append(d)
+
+        weeks: list[dict[str, Any]] = []
+        prev_w_sales: Decimal | None = None
+        prev_w_avg: Decimal | None = None
+        prev_w_mall: Decimal | None = None
+        for idx, (_iso_key, w_keys) in enumerate(sorted(iso_groups.items()), start=1):
+            w_sales = sum((day_total[d] for d in w_keys), ZERO)
+            w_mall = sum((day_mall[d] for d in w_keys), ZERO)
+            w_days = len(w_keys)
+            w_avg = w_sales / Decimal(w_days) if w_days > 0 else ZERO
+            weeks.append(
+                {
+                    "week_index": idx,
+                    "week_label": f"第 {idx} 周",
+                    "start_date": w_keys[0],
+                    "end_date": w_keys[-1],
+                    "date_range": _fmt_range(w_keys),
+                    "days_cnt": w_days,
+                    "is_partial": w_days < 7,
+                    "sales_wan": _wan(w_sales),
+                    "avg_daily_wan": _wan(w_avg),
+                    "mall_sales_wan": _wan(w_mall),
+                    "mall_share_pct": _pct(w_mall, w_sales),
+                    "wow_pct": _yoy_pct(w_sales, prev_w_sales) if prev_w_sales is not None else None,
+                    "avg_daily_wow_pct": _yoy_pct(w_avg, prev_w_avg) if prev_w_avg is not None else None,
+                    "mall_wow_pct": _yoy_pct(w_mall, prev_w_mall) if prev_w_mall is not None else None,
+                }
+            )
+            prev_w_sales = w_sales
+            prev_w_avg = w_avg
+            prev_w_mall = w_mall
+
+        return {
+            "has_data": True,
+            "recent_7d": recent_7d,
+            "weeks": weeks,
+        }
 
     # ------------------------------------------------------------------
     # 第 2 页 · 线上销售
@@ -1164,6 +1280,23 @@ class MetricsEngine:
         is_full: bool = ctx["is_full_region"]
         ab = ctx["area_baselines"]
 
+        # 兼容 R08 之前的旧已物化快照：按需快速补刷 bi_4411_current 券核销切片
+        has_coupon_seg = any(
+            st == "coupon_4411" for smap in seg_by_store.values() for (st, _sk) in smap.keys()
+        )
+        if not has_coupon_seg:
+            inserted_c = self.etl.ensure_coupon_4411_materialized(ctx["ver"].version_id)
+            if inserted_c > 0:
+                with Session(self.engine) as session:
+                    c_rows = session.execute(
+                        select(FactMemberSegmentORM).where(
+                            FactMemberSegmentORM.version_id == ctx["ver"].version_id,
+                            FactMemberSegmentORM.segment_type == "coupon_4411",
+                        )
+                    ).scalars().all()
+                for sg in c_rows:
+                    seg_by_store[sg.store_name][("coupon_4411", sg.segment_key)] = sg
+
         recharge_yuan = sum((s.recharge_principal_yuan for s in stores), ZERO)
         if is_full and ab.get("area_recharge_prior_yuan") is not None:
             recharge_prior_yuan = _d(ab["area_recharge_prior_yuan"])
@@ -1196,6 +1329,9 @@ class MetricsEngine:
         g4407_gp_buy = 0
         g4407_gp_drv = ZERO
 
+        coupon_buckets: dict[str, dict[str, Any]] = {}
+        coupon_active_stores: set[str] = set()
+
         for s in stores:
             smap = seg_by_store.get(s.store_name, {})
             ga = smap.get(("gift_4407", "all"))
@@ -1209,6 +1345,28 @@ class MetricsEngine:
                 g4407_gp_rec += int(gg.member_cnt)
                 g4407_gp_buy += int(gg.buyer_cnt)
                 g4407_gp_drv += _d(gg.contrib_yuan)
+            for (seg_t, seg_k), sg in smap.items():
+                if seg_t != "coupon_4411":
+                    continue
+                if seg_k not in coupon_buckets:
+                    coupon_buckets[seg_k] = {
+                        "redeemed_cnt": 0,
+                        "coupon_yuan": ZERO,
+                        "driven_yuan": ZERO,
+                        "prior_redeemed_cnt": 0,
+                        "prior_coupon_yuan": ZERO,
+                        "prior_driven_yuan": ZERO,
+                    }
+                cb = coupon_buckets[seg_k]
+                rc = int(sg.member_cnt)
+                cb["redeemed_cnt"] += rc
+                cb["coupon_yuan"] += Decimal(int(sg.buyer_cnt)) / HUNDRED
+                cb["driven_yuan"] += _d(sg.contrib_yuan)
+                cb["prior_redeemed_cnt"] += int(sg.prior_member_cnt)
+                cb["prior_coupon_yuan"] += Decimal(int(sg.prior_buyer_cnt)) / HUNDRED
+                cb["prior_driven_yuan"] += _d(sg.prior_contrib_yuan)
+                if rc > 0:
+                    coupon_active_stores.add(s.store_name)
 
         kpis = {
             "recharge": {
@@ -1271,6 +1429,51 @@ class MetricsEngine:
             "source": "4407_gold_plus",
         }
 
+        tot_c_red = sum(b["redeemed_cnt"] for b in coupon_buckets.values())
+        tot_c_pred = sum(b["prior_redeemed_cnt"] for b in coupon_buckets.values())
+        tot_c_amt = sum((b["coupon_yuan"] for b in coupon_buckets.values()), ZERO)
+        tot_c_pamt = sum((b["prior_coupon_yuan"] for b in coupon_buckets.values()), ZERO)
+        tot_c_drv = sum((b["driven_yuan"] for b in coupon_buckets.values()), ZERO)
+        tot_c_pdrv = sum((b["prior_driven_yuan"] for b in coupon_buckets.values()), ZERO)
+
+        coupon_categories: list[dict[str, Any]] = []
+        for cat, b in sorted(
+            coupon_buckets.items(),
+            key=lambda kv: (kv[1]["driven_yuan"], kv[1]["redeemed_cnt"], kv[0]),
+            reverse=True,
+        ):
+            coupon_categories.append(
+                {
+                    "category": cat,
+                    "redeemed_cnt": b["redeemed_cnt"],
+                    "prior_redeemed_cnt": b["prior_redeemed_cnt"],
+                    "redeemed_share_pct": _pct(b["redeemed_cnt"], tot_c_red),
+                    "redeemed_yoy_pct": _yoy_pct(b["redeemed_cnt"], b["prior_redeemed_cnt"]),
+                    "coupon_amount_wan": _wan(b["coupon_yuan"]),
+                    "driven_sales_wan": _wan(b["driven_yuan"]),
+                    "prior_driven_sales_wan": _wan(b["prior_driven_yuan"]),
+                    "driven_share_pct": _pct(b["driven_yuan"], tot_c_drv),
+                    "driven_yoy_pct": _yoy_pct(b["driven_yuan"], b["prior_driven_yuan"]),
+                    "leverage_ratio": _ratio_2(b["driven_yuan"], b["coupon_yuan"]),
+                }
+            )
+
+        coupon_redemption = {
+            "has_data": bool(coupon_categories),
+            "source": "4411",
+            "active_store_cnt": len(coupon_active_stores),
+            "total_redeemed_cnt": tot_c_red,
+            "prior_total_redeemed_cnt": tot_c_pred,
+            "redeemed_yoy_pct": _yoy_pct(tot_c_red, tot_c_pred),
+            "total_coupon_amount_wan": _wan(tot_c_amt),
+            "prior_coupon_amount_wan": _wan(tot_c_pamt),
+            "total_driven_sales_wan": _wan(tot_c_drv),
+            "prior_driven_sales_wan": _wan(tot_c_pdrv),
+            "driven_sales_yoy_pct": _yoy_pct(tot_c_drv, tot_c_pdrv),
+            "leverage_ratio": _ratio_2(tot_c_drv, tot_c_amt),
+            "categories": coupon_categories,
+        }
+
         store_rows: list[dict[str, Any]] = []
         for s in table_stores:
             smap = seg_by_store.get(s.store_name, {})
@@ -1302,11 +1505,13 @@ class MetricsEngine:
             "kpis": kpis,
             "gift_redemption": gift_redemption,
             "gold_birthday_gift": gold_birthday_gift,
+            "coupon_redemption": coupon_redemption,
             "store_rows": store_rows,
             "caliber_notes": [
                 "储值充值取 4404 本金账户，提货消费默认取 POS 本金消费（支持切换 CS 卡），储值余额取 4404 余额表。",
                 "积分消化率按客户拍板统一执行「消化积分 ÷ 新增积分」（不再使用期初积分）。",
                 "礼品核销取 4406/4407（已物理剥离「整体 - 汇总」末行防翻倍）；金卡生日礼品板块明确标注为金卡+整体领礼参考口径。",
+                "券核销统计取 4411 门店及券类别报表，撬动倍数按「带动销售额 ÷ 用券金额」汇总后现算。",
             ],
         }
 

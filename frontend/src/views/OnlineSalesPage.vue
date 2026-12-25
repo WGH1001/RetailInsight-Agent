@@ -2,10 +2,34 @@
 import { computed } from "vue";
 import type { EChartsCoreOption } from "echarts";
 import type { ThemePreset } from "../themes";
-import type { FilterState, OnlineSalesResponse, RuleAlertThresholds, ViewHighlightRule } from "../types";
+import type {
+  DerivedColumnSpec,
+  FilterState,
+  OnlineSalesResponse,
+  PageReportLayout,
+  RuleAlertThresholds,
+  ViewHighlightRule
+} from "../types";
 import { clampPct, fmtNum, fmtPct, fmtSignedPct, fmtWan, rateBarColor, yoyClass } from "../utils/format";
 import { applyTopN, rowHighlightClass } from "../utils/highlight";
+import { formatDerivedCell, layoutCustomBadge, resolveVisibleColumns, type BuiltinColDef } from "../utils/tableLayout";
 import EChartBox from "../components/EChartBox.vue";
+
+const BUILTIN_COLS: BuiltinColDef[] = [
+  { key: "store_name", label: "店铺" },
+  { key: "supervisor", label: "运营负责人" },
+  { key: "total_sales_wan", label: "总销售 / 万" },
+  { key: "eeka_mall_sales_wan", label: "EEKA商城 件数 / 业绩(万)" },
+  { key: "eeka_mall_share_pct", label: "占比总销售" },
+  { key: "brand_mall_sales_wan", label: "品牌商城小程序 件数 / 业绩(万)" },
+  { key: "brand_mall_share_pct", label: "占比总销售" },
+  { key: "new_member_paid_cnt", label: "新增有消费" },
+  { key: "wecom_added_cum_cnt", label: "企微添加(累计/期间)" },
+  { key: "wecom_rate_pct", label: "添加率" },
+  { key: "exec_target_cnt", label: "应执行" },
+  { key: "exec_done_cnt", label: "已执行" },
+  { key: "exec_rate_pct", label: "执行率" }
+];
 
 const props = defineProps<{
   data: OnlineSalesResponse;
@@ -14,10 +38,15 @@ const props = defineProps<{
   thresholds?: RuleAlertThresholds | null;
   highlightRule?: ViewHighlightRule | null;
   topN?: number | null;
+  pageLayout?: PageReportLayout | null;
+  derivedColumns?: DerivedColumnSpec[] | null;
   exporting: boolean;
 }>();
 
 const visibleRows = computed(() => applyTopN(props.data.store_rows, props.topN));
+const effectiveDerived = computed(() => props.derivedColumns || props.data.derived_columns || []);
+const visibleCols = computed(() => resolveVisibleColumns(BUILTIN_COLS, props.pageLayout, effectiveDerived.value));
+const customBadge = computed(() => layoutCustomBadge(props.pageLayout, effectiveDerived.value));
 
 function taskBarColor(taskKey: string, ratePct: number | null): string {
   const warn = taskKey === "invite" ? Number(props.thresholds?.invite_warn_pct ?? 70) : Number(props.thresholds?.task_exec_warn_pct ?? 80);
@@ -31,6 +60,7 @@ const emit = defineEmits<{
   (e: "reset-sort"): void;
   (e: "open-store", storeName: string): void;
   (e: "open-caliber"): void;
+  (e: "open-column-config"): void;
   (e: "export-xlsx"): void;
 }>();
 
@@ -227,11 +257,11 @@ function sortArrow(col: string): string {
       </div>
     </div>
 
-    <!-- 13 列单店明细 -->
+    <!-- 动态列单店明细 -->
     <div class="box tbl-box">
       <div class="card-h">
         <h2>
-          单店明细（13 列 · 双商城拆分）
+          单店明细（{{ visibleCols.length }} 列 · 双商城拆分）
           <span class="pill">
             {{ props.topN && props.topN < props.data.store_rows.length ? `前 ${visibleRows.length} / ${props.data.store_rows.length} 家` : `${props.data.store_rows.length} 家` }}
           </span>
@@ -259,6 +289,10 @@ function sortArrow(col: string): string {
           >
             恢复默认排序
           </button>
+          <button type="button" class="btn" @click="emit('open-column-config')">
+            列设置 / 派生指标
+            <span v-if="customBadge" class="pill" style="margin-left: 4px">{{ customBadge }}</span>
+          </button>
           <button type="button" class="btn primary" :disabled="props.exporting" @click="emit('export-xlsx')">
             {{ props.exporting ? "导出中..." : "导出 Excel" }}
           </button>
@@ -269,19 +303,16 @@ function sortArrow(col: string): string {
         <table>
           <thead>
             <tr>
-              <th class="sortable" @click="emit('toggle-sort', 'store_name')">店铺{{ sortArrow("store_name") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'supervisor')">运营负责人{{ sortArrow("supervisor") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'total_sales_wan')">总销售 / 万{{ sortArrow("total_sales_wan") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'eeka_mall_sales_wan')">EEKA商城 件数 / 业绩(万){{ sortArrow("eeka_mall_sales_wan") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'eeka_mall_share_pct')">占比总销售{{ sortArrow("eeka_mall_share_pct") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'brand_mall_sales_wan')">品牌商城小程序 件数 / 业绩(万){{ sortArrow("brand_mall_sales_wan") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'brand_mall_share_pct')">占比总销售{{ sortArrow("brand_mall_share_pct") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'new_member_paid_cnt')">新增有消费{{ sortArrow("new_member_paid_cnt") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'wecom_added_cum_cnt')">企微添加(累计/期间){{ sortArrow("wecom_added_cum_cnt") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'wecom_rate_pct')">添加率{{ sortArrow("wecom_rate_pct") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'exec_target_cnt')">应执行{{ sortArrow("exec_target_cnt") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'exec_done_cnt')">已执行{{ sortArrow("exec_done_cnt") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'exec_rate_pct')">执行率{{ sortArrow("exec_rate_pct") }}</th>
+              <th
+                v-for="col in visibleCols"
+                :key="col.key"
+                class="sortable"
+                :class="{ 'derived-col': col.isDerived }"
+                :title="col.derived ? `派生公式：${col.derived.expression}` : undefined"
+                @click="emit('toggle-sort', col.key)"
+              >
+                {{ col.label }}{{ sortArrow(col.key) }}
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -292,26 +323,35 @@ function sortArrow(col: string): string {
               style="cursor: pointer"
               @click="emit('open-store', r.store_name)"
             >
-              <td>
-                <button type="button" class="shop-btn" @click.stop="emit('open-store', r.store_name)">
-                  {{ r.store_name }}
-                </button>
+              <td v-for="col in visibleCols" :key="col.key" :class="{ 'derived-cell': col.isDerived }">
+                <template v-if="col.key === 'store_name'">
+                  <button type="button" class="shop-btn" @click.stop="emit('open-store', r.store_name)">
+                    {{ r.store_name }}
+                  </button>
+                </template>
+                <template v-else-if="col.key === 'supervisor'">{{ r.supervisor }}</template>
+                <template v-else-if="col.key === 'total_sales_wan'"><b>{{ fmtWan(r.total_sales_wan) }}</b></template>
+                <template v-else-if="col.key === 'eeka_mall_sales_wan'">
+                  {{ fmtNum(r.eeka_mall_qty) }} 件 / <b>{{ fmtWan(r.eeka_mall_sales_wan) }}</b>
+                </template>
+                <template v-else-if="col.key === 'eeka_mall_share_pct'">{{ fmtPct(r.eeka_mall_share_pct) }}</template>
+                <template v-else-if="col.key === 'brand_mall_sales_wan'">
+                  {{ fmtNum(r.brand_mall_qty) }} 件 / <b>{{ fmtWan(r.brand_mall_sales_wan) }}</b>
+                </template>
+                <template v-else-if="col.key === 'brand_mall_share_pct'">{{ fmtPct(r.brand_mall_share_pct) }}</template>
+                <template v-else-if="col.key === 'new_member_paid_cnt'">{{ fmtNum(r.new_member_paid_cnt) }}</template>
+                <template v-else-if="col.key === 'wecom_added_cum_cnt'">
+                  {{ fmtNum(r.wecom_added_cum_cnt) }} <span class="sub-num">/ {{ fmtNum(r.wecom_added_period_cnt) }}</span>
+                </template>
+                <template v-else-if="col.key === 'wecom_rate_pct'">{{ fmtPct(r.wecom_rate_pct) }}</template>
+                <template v-else-if="col.key === 'exec_target_cnt'">{{ fmtNum(r.exec_target_cnt) }}</template>
+                <template v-else-if="col.key === 'exec_done_cnt'">{{ fmtNum(r.exec_done_cnt) }}</template>
+                <template v-else-if="col.key === 'exec_rate_pct'">{{ fmtPct(r.exec_rate_pct) }}</template>
+                <template v-else-if="col.isDerived">{{ formatDerivedCell(r, col.derived) }}</template>
               </td>
-              <td>{{ r.supervisor }}</td>
-              <td><b>{{ fmtWan(r.total_sales_wan) }}</b></td>
-              <td>{{ fmtNum(r.eeka_mall_qty) }} 件 / <b>{{ fmtWan(r.eeka_mall_sales_wan) }}</b></td>
-              <td>{{ fmtPct(r.eeka_mall_share_pct) }}</td>
-              <td>{{ fmtNum(r.brand_mall_qty) }} 件 / <b>{{ fmtWan(r.brand_mall_sales_wan) }}</b></td>
-              <td>{{ fmtPct(r.brand_mall_share_pct) }}</td>
-              <td>{{ fmtNum(r.new_member_paid_cnt) }}</td>
-              <td>{{ fmtNum(r.wecom_added_cum_cnt) }} <span class="sub-num">/ {{ fmtNum(r.wecom_added_period_cnt) }}</span></td>
-              <td>{{ fmtPct(r.wecom_rate_pct) }}</td>
-              <td>{{ fmtNum(r.exec_target_cnt) }}</td>
-              <td>{{ fmtNum(r.exec_done_cnt) }}</td>
-              <td>{{ fmtPct(r.exec_rate_pct) }}</td>
             </tr>
             <tr v-if="props.data.store_rows.length === 0">
-              <td colspan="13" style="text-align: center; padding: 24px; color: var(--muted)">无匹配门店</td>
+              <td :colspan="visibleCols.length" style="text-align: center; padding: 24px; color: var(--muted)">无匹配门店</td>
             </tr>
           </tbody>
         </table>

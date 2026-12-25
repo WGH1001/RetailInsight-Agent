@@ -2,10 +2,60 @@
 import { computed } from "vue";
 import type { EChartsCoreOption } from "echarts";
 import type { ThemePreset } from "../themes";
-import type { FilterState, MemberStructureResponse, ViewHighlightRule } from "../types";
+import type {
+  DerivedColumnSpec,
+  FilterState,
+  MemberStructureResponse,
+  PageReportLayout,
+  ViewHighlightRule
+} from "../types";
 import { fmtNum, fmtPct, fmtSignedPct, fmtWan, yoyClass } from "../utils/format";
 import { applyTopN, rowHighlightClass } from "../utils/highlight";
+import {
+  formatDerivedCell,
+  layoutCustomBadge,
+  resolveVisibleColumns,
+  type BuiltinColDef,
+  type ResolvedTableCol
+} from "../utils/tableLayout";
 import EChartBox from "../components/EChartBox.vue";
+
+const BUILTIN_COLS: BuiltinColDef[] = [
+  { key: "store_name", label: "店铺" },
+  { key: "supervisor", label: "运营负责人" },
+  { key: "member_total", label: "会员总人数", group: "会员构成（4104 全量）" },
+  { key: "tier_black_gold", label: "黑金卡", group: "会员构成（4104 全量）" },
+  { key: "tier_gold", label: "金卡", group: "会员构成（4104 全量）" },
+  { key: "tier_silver", label: "银卡", group: "会员构成（4104 全量）" },
+  { key: "tier_points", label: "积分卡", group: "会员构成（4104 全量）" },
+  { key: "gold_plus_cnt", label: "人数", group: "金卡+顾客（4302）" },
+  { key: "gold_plus_buy_cnt", label: "回购人数", group: "金卡+顾客（4302）" },
+  { key: "gold_plus_repurchase_rate_pct", label: "回购率", group: "金卡+顾客（4302）" },
+  { key: "gold_plus_contrib_wan", label: "贡献/万", group: "金卡+顾客（4302）" },
+  { key: "birthday_cnt", label: "人数", group: "生日顾客（4302 有效休眠）" },
+  { key: "birthday_buy_cnt", label: "回购人数", group: "生日顾客（4302 有效休眠）" },
+  { key: "birthday_repurchase_rate_pct", label: "回购率", group: "生日顾客（4302 有效休眠）" },
+  { key: "birthday_contrib_wan", label: "贡献/万", group: "生日顾客（4302 有效休眠）" },
+  { key: "seg_6a_cnt", label: "人数", group: "6A 顾客（4302）" },
+  { key: "seg_6a_buy_cnt", label: "回购人数", group: "6A 顾客（4302）" },
+  { key: "seg_6a_repurchase_rate_pct", label: "回购率", group: "6A 顾客（4302）" },
+  { key: "seg_6a_contrib_wan", label: "贡献/万", group: "6A 顾客（4302）" }
+];
+
+const FLAT_COL_LABELS: Record<string, string> = {
+  gold_plus_cnt: "金卡+人数",
+  gold_plus_buy_cnt: "金卡+回购人数",
+  gold_plus_repurchase_rate_pct: "金卡+回购率",
+  gold_plus_contrib_wan: "金卡+贡献/万",
+  birthday_cnt: "生日人数",
+  birthday_buy_cnt: "生日回购人数",
+  birthday_repurchase_rate_pct: "生日回购率",
+  birthday_contrib_wan: "生日贡献/万",
+  seg_6a_cnt: "6A人数",
+  seg_6a_buy_cnt: "6A回购人数",
+  seg_6a_repurchase_rate_pct: "6A回购率",
+  seg_6a_contrib_wan: "6A贡献/万"
+};
 
 const props = defineProps<{
   data: MemberStructureResponse;
@@ -13,10 +63,44 @@ const props = defineProps<{
   theme: ThemePreset;
   highlightRule?: ViewHighlightRule | null;
   topN?: number | null;
+  pageLayout?: PageReportLayout | null;
+  derivedColumns?: DerivedColumnSpec[] | null;
   exporting: boolean;
 }>();
 
 const visibleRows = computed(() => applyTopN(props.data.store_rows, props.topN));
+const effectiveDerived = computed(() => props.derivedColumns || props.data.derived_columns || []);
+const visibleCols = computed(() => resolveVisibleColumns(BUILTIN_COLS, props.pageLayout, effectiveDerived.value));
+const customBadge = computed(() => layoutCustomBadge(props.pageLayout, effectiveDerived.value));
+
+// 仅当列未跨分组重排时保留二级分组表头
+const useGroupedHeader = computed(() => {
+  const custom = props.pageLayout?.column_order || [];
+  if (custom.length === 0) return true;
+  const defaultKeys = [...BUILTIN_COLS.map((c) => c.key), ...effectiveDerived.value.map((d) => d.key)];
+  const visKeys = visibleCols.value.map((c) => c.key);
+  const expected = defaultKeys.filter((k) => visKeys.includes(k));
+  return visKeys.length === expected.length && visKeys.every((k, i) => k === expected[i]);
+});
+
+const groupedHeaderRow1 = computed(() => {
+  const out: { type: "single" | "group"; key: string; label: string; colspan: number; col?: ResolvedTableCol }[] = [];
+  for (const col of visibleCols.value) {
+    if (!col.group) {
+      out.push({ type: "single", key: col.key, label: col.label, colspan: 1, col });
+    } else {
+      const last = out[out.length - 1];
+      if (last && last.type === "group" && last.label === col.group) {
+        last.colspan += 1;
+      } else {
+        out.push({ type: "group", key: `grp_${col.group}`, label: col.group, colspan: 1 });
+      }
+    }
+  }
+  return out;
+});
+
+const groupedHeaderRow2 = computed(() => visibleCols.value.filter((c) => Boolean(c.group)));
 
 const emit = defineEmits<{
   (e: "update-filter", patch: Partial<FilterState>): void;
@@ -24,6 +108,7 @@ const emit = defineEmits<{
   (e: "reset-sort"): void;
   (e: "open-store", storeName: string): void;
   (e: "open-caliber"): void;
+  (e: "open-column-config"): void;
   (e: "export-xlsx"): void;
 }>();
 
@@ -221,11 +306,11 @@ function sortArrow(col: string): string {
       </div>
     </div>
 
-    <!-- 19 列二级分组表头单店明细 -->
+    <!-- 动态列单店明细 -->
     <div class="box tbl-box">
       <div class="card-h">
         <h2>
-          单店明细（19 列二级分组）
+          单店明细（{{ visibleCols.length }} 列{{ useGroupedHeader ? "二级分组" : "自定义列序" }}）
           <span class="pill">
             {{ props.topN && props.topN < props.data.store_rows.length ? `前 ${visibleRows.length} / ${props.data.store_rows.length} 家` : `${props.data.store_rows.length} 家` }}
           </span>
@@ -253,6 +338,10 @@ function sortArrow(col: string): string {
           >
             恢复默认排序
           </button>
+          <button type="button" class="btn" @click="emit('open-column-config')">
+            列设置 / 派生指标
+            <span v-if="customBadge" class="pill" style="margin-left: 4px">{{ customBadge }}</span>
+          </button>
           <button type="button" class="btn primary" :disabled="props.exporting" @click="emit('export-xlsx')">
             {{ props.exporting ? "导出中..." : "导出 Excel" }}
           </button>
@@ -261,33 +350,45 @@ function sortArrow(col: string): string {
 
       <div class="scroll">
         <table>
-          <thead>
+          <thead v-if="useGroupedHeader">
             <tr>
-              <th rowspan="2" class="sortable" @click="emit('toggle-sort', 'store_name')">店铺{{ sortArrow("store_name") }}</th>
-              <th rowspan="2" class="sortable" @click="emit('toggle-sort', 'supervisor')">运营负责人{{ sortArrow("supervisor") }}</th>
-              <th colspan="5" class="grp">会员构成（4104 全量）</th>
-              <th colspan="4" class="grp">金卡+顾客（4302）</th>
-              <th colspan="4" class="grp">生日顾客（4302 有效休眠）</th>
-              <th colspan="4" class="grp">6A 顾客（4302）</th>
+              <template v-for="hdr in groupedHeaderRow1" :key="hdr.key">
+                <th
+                  v-if="hdr.type === 'single'"
+                  rowspan="2"
+                  class="sortable"
+                  @click="emit('toggle-sort', hdr.key)"
+                >
+                  {{ hdr.label }}{{ sortArrow(hdr.key) }}
+                </th>
+                <th v-else :colspan="hdr.colspan" class="grp">{{ hdr.label }}</th>
+              </template>
             </tr>
+            <tr v-if="groupedHeaderRow2.length > 0">
+              <th
+                v-for="col in groupedHeaderRow2"
+                :key="col.key"
+                class="sortable"
+                :class="{ 'derived-col': col.isDerived }"
+                :title="col.derived ? `派生公式：${col.derived.expression}` : undefined"
+                @click="emit('toggle-sort', col.key)"
+              >
+                {{ col.label }}{{ sortArrow(col.key) }}
+              </th>
+            </tr>
+          </thead>
+          <thead v-else>
             <tr>
-              <th class="sortable" @click="emit('toggle-sort', 'member_total')">会员总人数{{ sortArrow("member_total") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'tier_black_gold')">黑金卡{{ sortArrow("tier_black_gold") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'tier_gold')">金卡{{ sortArrow("tier_gold") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'tier_silver')">银卡{{ sortArrow("tier_silver") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'tier_points')">积分卡{{ sortArrow("tier_points") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'gold_plus_cnt')">人数{{ sortArrow("gold_plus_cnt") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'gold_plus_buy_cnt')">回购人数{{ sortArrow("gold_plus_buy_cnt") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'gold_plus_repurchase_rate_pct')">回购率{{ sortArrow("gold_plus_repurchase_rate_pct") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'gold_plus_contrib_wan')">贡献/万{{ sortArrow("gold_plus_contrib_wan") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'birthday_cnt')">人数{{ sortArrow("birthday_cnt") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'birthday_buy_cnt')">回购人数{{ sortArrow("birthday_buy_cnt") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'birthday_repurchase_rate_pct')">回购率{{ sortArrow("birthday_repurchase_rate_pct") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'birthday_contrib_wan')">贡献/万{{ sortArrow("birthday_contrib_wan") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'seg_6a_cnt')">人数{{ sortArrow("seg_6a_cnt") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'seg_6a_buy_cnt')">回购人数{{ sortArrow("seg_6a_buy_cnt") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'seg_6a_repurchase_rate_pct')">回购率{{ sortArrow("seg_6a_repurchase_rate_pct") }}</th>
-              <th class="sortable" @click="emit('toggle-sort', 'seg_6a_contrib_wan')">贡献/万{{ sortArrow("seg_6a_contrib_wan") }}</th>
+              <th
+                v-for="col in visibleCols"
+                :key="col.key"
+                class="sortable"
+                :class="{ 'derived-col': col.isDerived }"
+                :title="col.derived ? `派生公式：${col.derived.expression}` : undefined"
+                @click="emit('toggle-sort', col.key)"
+              >
+                {{ FLAT_COL_LABELS[col.key] || col.label }}{{ sortArrow(col.key) }}
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -298,32 +399,35 @@ function sortArrow(col: string): string {
               style="cursor: pointer"
               @click="emit('open-store', r.store_name)"
             >
-              <td>
-                <button type="button" class="shop-btn" @click.stop="emit('open-store', r.store_name)">
-                  {{ r.store_name }}
-                </button>
+              <td v-for="col in visibleCols" :key="col.key" :class="{ 'derived-cell': col.isDerived }">
+                <template v-if="col.key === 'store_name'">
+                  <button type="button" class="shop-btn" @click.stop="emit('open-store', r.store_name)">
+                    {{ r.store_name }}
+                  </button>
+                </template>
+                <template v-else-if="col.key === 'supervisor'">{{ r.supervisor }}</template>
+                <template v-else-if="col.key === 'member_total'"><b>{{ fmtNum(r.member_total) }}</b></template>
+                <template v-else-if="col.key === 'tier_black_gold'">{{ fmtNum(r.tier_black_gold) }}</template>
+                <template v-else-if="col.key === 'tier_gold'">{{ fmtNum(r.tier_gold) }}</template>
+                <template v-else-if="col.key === 'tier_silver'">{{ fmtNum(r.tier_silver) }}</template>
+                <template v-else-if="col.key === 'tier_points'">{{ fmtNum(r.tier_points) }}</template>
+                <template v-else-if="col.key === 'gold_plus_cnt'">{{ fmtNum(r.gold_plus_cnt) }}</template>
+                <template v-else-if="col.key === 'gold_plus_buy_cnt'">{{ fmtNum(r.gold_plus_buy_cnt) }}</template>
+                <template v-else-if="col.key === 'gold_plus_repurchase_rate_pct'">{{ fmtPct(r.gold_plus_repurchase_rate_pct) }}</template>
+                <template v-else-if="col.key === 'gold_plus_contrib_wan'"><b>{{ fmtWan(r.gold_plus_contrib_wan) }}</b></template>
+                <template v-else-if="col.key === 'birthday_cnt'">{{ fmtNum(r.birthday_cnt) }}</template>
+                <template v-else-if="col.key === 'birthday_buy_cnt'">{{ fmtNum(r.birthday_buy_cnt) }}</template>
+                <template v-else-if="col.key === 'birthday_repurchase_rate_pct'">{{ fmtPct(r.birthday_repurchase_rate_pct) }}</template>
+                <template v-else-if="col.key === 'birthday_contrib_wan'"><b>{{ fmtWan(r.birthday_contrib_wan) }}</b></template>
+                <template v-else-if="col.key === 'seg_6a_cnt'">{{ fmtNum(r.seg_6a_cnt) }}</template>
+                <template v-else-if="col.key === 'seg_6a_buy_cnt'">{{ fmtNum(r.seg_6a_buy_cnt) }}</template>
+                <template v-else-if="col.key === 'seg_6a_repurchase_rate_pct'">{{ fmtPct(r.seg_6a_repurchase_rate_pct) }}</template>
+                <template v-else-if="col.key === 'seg_6a_contrib_wan'"><b>{{ fmtWan(r.seg_6a_contrib_wan) }}</b></template>
+                <template v-else-if="col.isDerived">{{ formatDerivedCell(r, col.derived) }}</template>
               </td>
-              <td>{{ r.supervisor }}</td>
-              <td><b>{{ fmtNum(r.member_total) }}</b></td>
-              <td>{{ fmtNum(r.tier_black_gold) }}</td>
-              <td>{{ fmtNum(r.tier_gold) }}</td>
-              <td>{{ fmtNum(r.tier_silver) }}</td>
-              <td>{{ fmtNum(r.tier_points) }}</td>
-              <td>{{ fmtNum(r.gold_plus_cnt) }}</td>
-              <td>{{ fmtNum(r.gold_plus_buy_cnt) }}</td>
-              <td>{{ fmtPct(r.gold_plus_repurchase_rate_pct) }}</td>
-              <td><b>{{ fmtWan(r.gold_plus_contrib_wan) }}</b></td>
-              <td>{{ fmtNum(r.birthday_cnt) }}</td>
-              <td>{{ fmtNum(r.birthday_buy_cnt) }}</td>
-              <td>{{ fmtPct(r.birthday_repurchase_rate_pct) }}</td>
-              <td><b>{{ fmtWan(r.birthday_contrib_wan) }}</b></td>
-              <td>{{ fmtNum(r.seg_6a_cnt) }}</td>
-              <td>{{ fmtNum(r.seg_6a_buy_cnt) }}</td>
-              <td>{{ fmtPct(r.seg_6a_repurchase_rate_pct) }}</td>
-              <td><b>{{ fmtWan(r.seg_6a_contrib_wan) }}</b></td>
             </tr>
             <tr v-if="props.data.store_rows.length === 0">
-              <td colspan="19" style="text-align: center; padding: 24px; color: var(--muted)">无匹配门店</td>
+              <td :colspan="visibleCols.length" style="text-align: center; padding: 24px; color: var(--muted)">无匹配门店</td>
             </tr>
           </tbody>
         </table>

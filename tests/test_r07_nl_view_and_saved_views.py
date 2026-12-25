@@ -420,42 +420,17 @@ def test_nl_view_deterministic_llm_repair_scope_guard_and_saved_views_e2e(tmp_pa
     assert r_admin_upd.json()["view"]["is_shared"] is False
 
 
-def test_r07_live_24_reports_nl_view_end_to_end(tmp_path: Path) -> None:
+def test_r07_live_24_reports_nl_view_end_to_end(live_24_db_copy) -> None:
     """真机 24 表端到端：自然语言指令解析后直驱看板 API 重算，验证筛选与排序精准一致且零 PII。"""
-    default_live = Path(r"E:\agent\5.数据分析\零售经营数据采集_2026-12_QY1201_20261224114904_2a0238")
-    live_dir = Path(os.environ.get("RETAILINSIGHT_LIVE_BATCH_DIR", str(default_live)))
-    if not (live_dir / "manifest.json").exists():
-        pytest.skip("Live 24-report directory not present")
-
-    settings = AppSettings(
-        sqlite_db_path=str(tmp_path / "r07_live.db"),
-        snapshots_dir=str(tmp_path / "snapshots"),
-        pii_hash_salt="r07-live-salt",
-        model_env="demo",
-    )
+    settings, engine, ver_id, _template = live_24_db_copy
     app = create_backend_app(
         settings=settings,
+        engine=engine,
         llm_gateway=LLMGateway(settings=settings, env_overrides={}),
         master_key=generate_master_key(),
         jwt_secret="r07-live-jwt-secret-key-at-least-32-bytes!",
     )
-    manifest = json.loads((live_dir / "manifest.json").read_text(encoding="utf-8"))
-    zpath = tmp_path / "live24.zip"
-    with zipfile.ZipFile(zpath, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        zf.write(live_dir / "manifest.json", "manifest.json")
-        for item in manifest["reports"]:
-            if item["status"] == "success":
-                f = live_dir / item["filename"]
-                if f.exists():
-                    zf.write(f, item["filename"])
-
-    ver = app.state.snapshot_service.ingest_uploaded_zip(
-        zip_bytes=zpath.read_bytes(),
-        filename="live24.zip",
-        target_month="2026-12",
-        area_code="QY1201",
-        activate=True,
-    )
+    ver = app.state.snapshot_service.get_version(ver_id)
     app.state.auth_service.ensure_user(
         username="analyst", display_name="分析师", password="AnalystPass#2026", role="ANALYST"
     )

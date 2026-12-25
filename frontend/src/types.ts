@@ -199,6 +199,46 @@ export interface DailyTrendPoint {
   yoy_pct: number | null;
 }
 
+export interface WeeklyWowRecent {
+  recent_range: string;
+  prev_range: string;
+  recent_days: number;
+  prev_days: number;
+  recent_sales_wan: number;
+  prev_sales_wan: number;
+  delta_wan: number | null;
+  wow_pct: number | null;
+  recent_avg_daily_wan: number | null;
+  prev_avg_daily_wan: number | null;
+  avg_daily_wow_pct: number | null;
+  recent_mall_wan: number;
+  prev_mall_wan: number;
+  mall_wow_pct: number | null;
+}
+
+export interface WeeklyWowWeekItem {
+  week_index: number;
+  week_label: string;
+  start_date: string;
+  end_date: string;
+  date_range: string;
+  days_cnt: number;
+  is_partial: boolean;
+  sales_wan: number;
+  avg_daily_wan: number;
+  mall_sales_wan: number;
+  mall_share_pct: number | null;
+  wow_pct: number | null;
+  avg_daily_wow_pct: number | null;
+  mall_wow_pct: number | null;
+}
+
+export interface WeeklyWowSummary {
+  has_data: boolean;
+  recent_7d: WeeklyWowRecent | null;
+  weeks: WeeklyWowWeekItem[];
+}
+
 export interface OverviewStoreRow {
   store_name: string;
   supervisor: string;
@@ -259,6 +299,8 @@ export interface OverviewResponse {
     biz_type: RankingItem[];
   };
   daily_trend: DailyTrendPoint[];
+  weekly_wow?: WeeklyWowSummary;
+  derived_columns?: DerivedColumnSpec[];
   store_rows: OverviewStoreRow[];
   caliber_notes: string[];
 }
@@ -334,6 +376,7 @@ export interface OnlineSalesResponse {
     };
   };
   task_progress: { key: string; label: string; target_cnt: number; done_cnt: number; rate_pct: number | null }[];
+  derived_columns?: DerivedColumnSpec[];
   store_rows: OnlineStoreRow[];
   caliber_notes: string[];
 }
@@ -400,6 +443,7 @@ export interface MemberStructureResponse {
     yoy_pct: number | null;
   }[];
   store_rows: MemberStructureStoreRow[];
+  derived_columns?: DerivedColumnSpec[];
   caliber_notes: string[];
 }
 
@@ -417,6 +461,36 @@ export interface MemberAssetsStoreRow {
   gift_redeemed_cnt: number;
   gift_usage_rate_pct: number | null;
   gift_driven_sales_wan: number;
+}
+
+export interface CouponCategoryItem {
+  category: string;
+  redeemed_cnt: number;
+  prior_redeemed_cnt: number;
+  redeemed_share_pct: number | null;
+  redeemed_yoy_pct: number | null;
+  coupon_amount_wan: number;
+  driven_sales_wan: number;
+  prior_driven_sales_wan: number;
+  driven_share_pct: number | null;
+  driven_yoy_pct: number | null;
+  leverage_ratio: number | null;
+}
+
+export interface CouponRedemptionSummary {
+  has_data: boolean;
+  source: string;
+  active_store_cnt: number;
+  total_redeemed_cnt: number;
+  prior_total_redeemed_cnt: number;
+  redeemed_yoy_pct: number | null;
+  total_coupon_amount_wan: number;
+  prior_coupon_amount_wan: number;
+  total_driven_sales_wan: number;
+  prior_driven_sales_wan: number;
+  driven_sales_yoy_pct: number | null;
+  leverage_ratio: number | null;
+  categories: CouponCategoryItem[];
 }
 
 export interface MemberAssetsResponse {
@@ -451,6 +525,8 @@ export interface MemberAssetsResponse {
     driven_sales_wan: number;
     source: string;
   };
+  coupon_redemption?: CouponRedemptionSummary;
+  derived_columns?: DerivedColumnSpec[];
   store_rows: MemberAssetsStoreRow[];
   caliber_notes: string[];
 }
@@ -845,4 +921,56 @@ export interface SavedViewRecord {
   can_delete: boolean;
   view_spec: SavedViewSpec;
   created_at: string;
+}
+
+export interface DerivedColumnSpec {
+  key: string;
+  label: string;
+  expression: string;
+  unit: string;
+  digits: number;
+  is_shared?: boolean;
+}
+
+export interface PageReportLayout {
+  hidden_columns: string[];
+  column_order: string[];
+  derived_columns: DerivedColumnSpec[];
+}
+
+export interface BuiltinColumnMeta {
+  key: string;
+  label: string;
+  locked: boolean;
+}
+
+export interface FormulaVariableMeta {
+  key: string;
+  label: string;
+}
+
+export interface FormulaExampleItem {
+  key: string;
+  label: string;
+  expression: string;
+  unit: string;
+  digits: number;
+}
+
+export interface ReportLayoutPayload {
+  personal: Record<DashboardPageKey, PageReportLayout>;
+  shared_derived: Record<DashboardPageKey, DerivedColumnSpec[]>;
+  effective_derived: Record<DashboardPageKey, DerivedColumnSpec[]>;
+  builtin_columns: Record<DashboardPageKey, BuiltinColumnMeta[]>;
+  formula_variables: Record<DashboardPageKey, FormulaVariableMeta[]>;
+  formula_examples: Record<DashboardPageKey, FormulaExampleItem[]>;
+  can_manage_shared: boolean;
+}
+
+export interface FormulaValidateResponse {
+  valid: boolean;
+  page: DashboardPageKey;
+  expression: string;
+  referenced_columns: string[];
+  samples: { store_name: string; supervisor: string; value: number | null }[];
 }

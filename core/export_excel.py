@@ -1,14 +1,15 @@
 # -*- coding: utf-8 -*-
-"""R04 · 确定性看板 Excel 导出（含单店明细、汇总与结构、指标口径与勾稽说明三张工作表，零明文 PII）。"""
+"""R04/R08 · 确定性看板 Excel 导出（支持自定义列显隐/列序/安全 AST 派生列，零明文 PII）。"""
 from __future__ import annotations
 
 import io
-from typing import Any, Literal, Sequence
+from typing import Any, Callable, Literal, Sequence
 
 import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
+from core.ast_formula import DerivedColumnSpec, evaluate_derived_columns_for_rows
 from core.time_utils import format_cn_display, now_cn
 
 ExportPageKind = Literal["overview", "online_sales", "member_structure", "member_assets"]
@@ -41,6 +42,179 @@ def _fmt_val(val: Any) -> Any:
     return val
 
 
+def _fmt_derived_cell(val: Any, dc: DerivedColumnSpec) -> Any:
+    if val is None:
+        return "—"
+    if dc.unit == "%" and isinstance(val, (int, float)):
+        return f"{val:.{dc.digits}f}%"
+    return val
+
+
+# 每个 UI 内置列键 -> 一个或多个 Excel 导出列定义 (header, getter)
+_ExportSubCol = tuple[str, Callable[[dict[str, Any]], Any]]
+_BUILTIN_EXPORT_SPECS: dict[str, list[tuple[str, list[_ExportSubCol]]]] = {
+    "overview": [
+        ("store_name", [("店铺", lambda r: r["store_name"])]),
+        ("supervisor", [("运营负责人", lambda r: r["supervisor"])]),
+        ("brand", [("品牌", lambda r: r["brand"])]),
+        ("biz_type", [("业态", lambda r: r["biz_type"])]),
+        ("target_wan", [("目标(万)", lambda r: r["target_wan"])]),
+        ("sales_wan", [("达成(万)", lambda r: r["sales_wan"])]),
+        ("completion_rate_pct", [("完成率", lambda r: _fmt_pct_cell(r["completion_rate_pct"]))]),
+        ("prior_wan", [("同期(万)", lambda r: r["prior_wan"])]),
+        ("yoy_pct", [("同比", lambda r: _fmt_pct_cell(r["yoy_pct"]))]),
+        (
+            "atv_yuan",
+            [
+                ("客单价(元)", lambda r: _fmt_val(r["atv_yuan"])),
+                ("客单价同比", lambda r: _fmt_pct_cell(r["atv_yoy_pct"])),
+            ],
+        ),
+        (
+            "upt",
+            [
+                ("客单件", lambda r: _fmt_val(r["upt"])),
+                ("客单件同比", lambda r: _fmt_pct_cell(r["upt_yoy_pct"])),
+            ],
+        ),
+        (
+            "big_order_cnt",
+            [
+                ("大单(笔)", lambda r: r["big_order_cnt"]),
+                ("大单同比", lambda r: _fmt_pct_cell(r["big_order_yoy_pct"])),
+            ],
+        ),
+        (
+            "four_plus_rate_pct",
+            [
+                ("一单四+", lambda r: _fmt_pct_cell(r["four_plus_rate_pct"])),
+                ("一单四同比", lambda r: _fmt_pct_cell(r["four_plus_yoy_pct"])),
+            ],
+        ),
+    ],
+    "online_sales": [
+        ("store_name", [("店铺", lambda r: r["store_name"])]),
+        ("supervisor", [("运营负责人", lambda r: r["supervisor"])]),
+        ("total_sales_wan", [("总销售(万)", lambda r: r["total_sales_wan"])]),
+        (
+            "eeka_mall_sales_wan",
+            [
+                ("EEKA商城件数", lambda r: r["eeka_mall_qty"]),
+                ("EEKA商城业绩(万)", lambda r: r["eeka_mall_sales_wan"]),
+            ],
+        ),
+        ("eeka_mall_share_pct", [("EEKA占总销售", lambda r: _fmt_pct_cell(r["eeka_mall_share_pct"]))]),
+        (
+            "brand_mall_sales_wan",
+            [
+                ("品牌商城件数", lambda r: r["brand_mall_qty"]),
+                ("品牌商城业绩(万)", lambda r: r["brand_mall_sales_wan"]),
+            ],
+        ),
+        ("brand_mall_share_pct", [("品牌商城占总销售", lambda r: _fmt_pct_cell(r["brand_mall_share_pct"]))]),
+        ("new_member_paid_cnt", [("新增有消费", lambda r: r["new_member_paid_cnt"])]),
+        (
+            "wecom_added_cum_cnt",
+            [
+                ("企微累计已加", lambda r: r["wecom_added_cum_cnt"]),
+                ("企微期间新加", lambda r: r["wecom_added_period_cnt"]),
+            ],
+        ),
+        ("wecom_rate_pct", [("企微添加率", lambda r: _fmt_pct_cell(r["wecom_rate_pct"]))]),
+        ("exec_target_cnt", [("应执行(朋友圈+群发)", lambda r: r["exec_target_cnt"])]),
+        ("exec_done_cnt", [("已执行", lambda r: r["exec_done_cnt"])]),
+        ("exec_rate_pct", [("执行率", lambda r: _fmt_pct_cell(r["exec_rate_pct"]))]),
+        (
+            "_invite_extra",
+            [
+                ("邀约目标", lambda r: r["invite_target_cnt"]),
+                ("已维护", lambda r: r["invite_done_cnt"]),
+                ("维护率", lambda r: _fmt_pct_cell(r["invite_rate_pct"])),
+            ],
+        ),
+    ],
+    "member_structure": [
+        ("store_name", [("店铺", lambda r: r["store_name"])]),
+        ("supervisor", [("运营负责人", lambda r: r["supervisor"])]),
+        ("member_total", [("会员总人数", lambda r: r["member_total"])]),
+        ("tier_black_gold", [("黑金卡", lambda r: r["tier_black_gold"])]),
+        ("tier_gold", [("金卡", lambda r: r["tier_gold"])]),
+        ("tier_silver", [("银卡", lambda r: r["tier_silver"])]),
+        ("tier_points", [("积分卡", lambda r: r["tier_points"])]),
+        ("gold_plus_cnt", [("金卡+人数", lambda r: r["gold_plus_cnt"])]),
+        ("gold_plus_buy_cnt", [("金卡+回购人数", lambda r: r["gold_plus_buy_cnt"])]),
+        ("gold_plus_repurchase_rate_pct", [("金卡+回购率", lambda r: _fmt_pct_cell(r["gold_plus_repurchase_rate_pct"]))]),
+        ("gold_plus_contrib_wan", [("金卡+贡献(万)", lambda r: r["gold_plus_contrib_wan"])]),
+        ("birthday_cnt", [("生日人数(4302)", lambda r: r["birthday_cnt"])]),
+        ("birthday_buy_cnt", [("生日回购人数", lambda r: r["birthday_buy_cnt"])]),
+        ("birthday_repurchase_rate_pct", [("生日回购率", lambda r: _fmt_pct_cell(r["birthday_repurchase_rate_pct"]))]),
+        ("birthday_contrib_wan", [("生日贡献(万)", lambda r: r["birthday_contrib_wan"])]),
+        ("seg_6a_cnt", [("6A人数", lambda r: r["seg_6a_cnt"])]),
+        ("seg_6a_buy_cnt", [("6A回购人数", lambda r: r["seg_6a_buy_cnt"])]),
+        ("seg_6a_repurchase_rate_pct", [("6A回购率", lambda r: _fmt_pct_cell(r["seg_6a_repurchase_rate_pct"]))]),
+        ("seg_6a_contrib_wan", [("6A贡献(万)", lambda r: r["seg_6a_contrib_wan"])]),
+    ],
+    "member_assets": [
+        ("store_name", [("店铺", lambda r: r["store_name"])]),
+        ("supervisor", [("运营负责人", lambda r: r["supervisor"])]),
+        ("recharge_wan", [("储值金额(万)", lambda r: r["recharge_wan"])]),
+        ("pickup_wan", [("提货金额(万)", lambda r: r["pickup_wan"])]),
+        ("stored_balance_wan", [("储值余额(万)", lambda r: r["stored_balance_wan"])]),
+        ("points_gain_wan", [("新增积分(万分)", lambda r: r["points_gain_wan"])]),
+        ("points_used_wan", [("消化积分(万分)", lambda r: r["points_used_wan"])]),
+        ("points_digestion_rate_pct", [("积分消化率", lambda r: _fmt_pct_cell(r["points_digestion_rate_pct"]))]),
+        (
+            "gift_closing_stock",
+            [
+                ("礼品期初库存", lambda r: r["gift_opening_stock"]),
+                ("礼品期末库存", lambda r: r["gift_closing_stock"]),
+            ],
+        ),
+        ("gift_redeemed_cnt", [("发放核销量", lambda r: r["gift_redeemed_cnt"])]),
+        ("gift_usage_rate_pct", [("有礼订单占比", lambda r: _fmt_pct_cell(r["gift_usage_rate_pct"]))]),
+        ("gift_driven_sales_wan", [("礼品带动金额(万)", lambda r: r["gift_driven_sales_wan"])]),
+    ],
+}
+
+
+def _resolve_export_columns(
+    page: ExportPageKind,
+    *,
+    hidden_columns: Sequence[str],
+    column_order: Sequence[str],
+    derived_columns: Sequence[DerivedColumnSpec],
+) -> list[_ExportSubCol]:
+    hidden_set = {k for k in hidden_columns if k != "store_name"}
+    spec_map: dict[str, list[_ExportSubCol]] = {k: subs for k, subs in _BUILTIN_EXPORT_SPECS[page]}
+    default_keys = [k for k, _ in _BUILTIN_EXPORT_SPECS[page]]
+
+    derived_keys: list[str] = []
+    for dc in derived_columns:
+        if dc.key in spec_map:
+            continue
+        hdr = f"{dc.label}({dc.unit})" if dc.unit else dc.label
+        spec_map[dc.key] = [(hdr, lambda r, _dc=dc: _fmt_derived_cell(r.get(_dc.key), _dc))]
+        derived_keys.append(dc.key)
+
+    ordered_keys: list[str] = ["store_name"]
+    seen: set[str] = {"store_name"}
+    for k in column_order:
+        if k in spec_map and k not in seen:
+            ordered_keys.append(k)
+            seen.add(k)
+    for k in default_keys + derived_keys:
+        if k not in seen:
+            ordered_keys.append(k)
+            seen.add(k)
+
+    flat: list[_ExportSubCol] = []
+    for k in ordered_keys:
+        if k in hidden_set:
+            continue
+        flat.extend(spec_map[k])
+    return flat
+
+
 def _style_table(ws: Any, start_row: int, col_count: int, header_rows: int = 1) -> None:
     for r in range(start_row, start_row + header_rows):
         for c in range(1, col_count + 1):
@@ -57,7 +231,10 @@ def _style_table(ws: Any, start_row: int, col_count: int, header_rows: int = 1) 
             if c == 1:
                 cell.alignment = Alignment(horizontal="left", vertical="center")
             else:
-                cell.alignment = Alignment(horizontal="right" if isinstance(cell.value, (int, float)) else "center", vertical="center")
+                cell.alignment = Alignment(
+                    horizontal="right" if isinstance(cell.value, (int, float)) else "center",
+                    vertical="center",
+                )
 
 
 def _autosize_columns(ws: Any, min_w: int = 10, max_w: int = 38) -> None:
@@ -68,7 +245,6 @@ def _autosize_columns(ws: Any, min_w: int = 10, max_w: int = 38) -> None:
             if val is None:
                 continue
             txt = str(val)
-            # 中文字符宽度按 2 计
             width = sum(2 if ord(ch) > 127 else 1 for ch in txt) + 3
             if width > best:
                 best = width
@@ -87,8 +263,15 @@ def _append_section_table(ws: Any, title: str, headers: Sequence[str], rows: Seq
     _style_table(ws, hdr_row, len(headers), header_rows=1)
 
 
-def build_dashboard_export_xlsx(page: ExportPageKind, data: dict[str, Any]) -> tuple[str, bytes]:
-    """根据确定性指标引擎输出构建三工作表 .xlsx（单店明细 + 汇总与结构 + 口径与勾稽说明）。"""
+def build_dashboard_export_xlsx(
+    page: ExportPageKind,
+    data: dict[str, Any],
+    *,
+    hidden_columns: Sequence[str] = (),
+    column_order: Sequence[str] = (),
+    derived_columns: Sequence[DerivedColumnSpec] = (),
+) -> tuple[str, bytes]:
+    """根据确定性指标引擎输出构建三工作表 .xlsx（支持自定义列显隐/列序与安全 AST 派生列）。"""
     if page not in PAGE_LABELS:
         raise ValueError(f"Unsupported export page: {page!r}")
 
@@ -100,77 +283,125 @@ def build_dashboard_export_xlsx(page: ExportPageKind, data: dict[str, Any]) -> t
 
     meta = data.get("meta") or {}
     kpis = data.get("kpis") or {}
-    rows = data.get("store_rows") or []
+    raw_rows = data.get("store_rows") or []
+    rows = evaluate_derived_columns_for_rows(page, raw_rows, derived_columns) if derived_columns else raw_rows
+
+    export_cols = _resolve_export_columns(
+        page,
+        hidden_columns=hidden_columns,
+        column_order=column_order,
+        derived_columns=derived_columns,
+    )
+    ws_detail.append([hdr for hdr, _getter in export_cols])
+    for r in rows:
+        ws_detail.append([getter(r) for _hdr, getter in export_cols])
+    _style_table(ws_detail, 1, len(export_cols), header_rows=1)
+    ws_detail.freeze_panes = "B2"
 
     if page == "overview":
-        headers = [
-            "店铺", "运营负责人", "品牌", "业态", "目标(万)", "达成(万)", "完成率",
-            "同期(万)", "同比", "客单价(元)", "客单价同比", "客单件", "客单件同比",
-            "大单(笔)", "大单同比", "一单四+", "一单四同比",
-        ]
-        ws_detail.append(headers)
-        for r in rows:
-            ws_detail.append([
-                r["store_name"], r["supervisor"], r["brand"], r["biz_type"],
-                r["target_wan"], r["sales_wan"], _fmt_pct_cell(r["completion_rate_pct"]),
-                r["prior_wan"], _fmt_pct_cell(r["yoy_pct"]),
-                _fmt_val(r["atv_yuan"]), _fmt_pct_cell(r["atv_yoy_pct"]),
-                _fmt_val(r["upt"]), _fmt_pct_cell(r["upt_yoy_pct"]),
-                r["big_order_cnt"], _fmt_pct_cell(r["big_order_yoy_pct"]),
-                _fmt_pct_cell(r["four_plus_rate_pct"]), _fmt_pct_cell(r["four_plus_yoy_pct"]),
-            ])
-        _style_table(ws_detail, 1, len(headers), header_rows=1)
-        ws_detail.freeze_panes = "B2"
-
         _append_section_table(
             ws_summary,
             "核心经营 KPI",
             ["指标项", "当期数值", "同比 / 占比", "补充说明"],
             [
-                ["销售达成(万)", kpis["sales"]["achieved_wan"], _fmt_pct_cell(kpis["sales"]["yoy_pct"]), f"精确值 {kpis['sales']['achieved_wan_exact']} 万"],
+                [
+                    "销售达成(万)",
+                    kpis["sales"]["achieved_wan"],
+                    _fmt_pct_cell(kpis["sales"]["yoy_pct"]),
+                    f"精确值 {kpis['sales']['achieved_wan_exact']} 万",
+                ],
                 ["目标完成率", _fmt_pct_cell(kpis["completion"]["rate_pct"]), f"目标 {kpis['completion']['target_wan']} 万", "汇总后现算"],
                 ["同期销售(万)", kpis["prior_sales"]["prior_wan"], f"增减 {kpis['prior_sales']['delta_wan']} 万", f"口径：{kpis['prior_sales']['source']}"],
-                ["客单价(元) / 客单件", f"{_fmt_val(kpis['basket']['atv_yuan'])} / {_fmt_val(kpis['basket']['upt'])}", f"{_fmt_pct_cell(kpis['basket']['atv_yoy_pct'])} / {_fmt_pct_cell(kpis['basket']['upt_yoy_pct'])}", "4203/4204 加权口径"],
-                ["5千+大单 / 一单四+", f"{kpis['orders_quality']['big_order_cnt']} / {_fmt_pct_cell(kpis['orders_quality']['four_plus_rate_pct'])}", f"{_fmt_pct_cell(kpis['orders_quality']['big_order_yoy_pct'])} / {_fmt_pct_cell(kpis['orders_quality']['four_plus_yoy_pct'])}", "4203/4204"],
-                ["新顾客业绩(万)", kpis["new_customer"]["sales_wan"], f"同比 {_fmt_pct_cell(kpis['new_customer']['yoy_pct'])} · 占比 {_fmt_pct_cell(kpis['new_customer']['share_pct'])}", ""],
-                ["老顾客业绩(万)", kpis["old_customer"]["sales_wan"], f"同比 {_fmt_pct_cell(kpis['old_customer']['yoy_pct'])} · 占比 {_fmt_pct_cell(kpis['old_customer']['share_pct'])}", ""],
+                [
+                    "客单价(元) / 客单件",
+                    f"{_fmt_val(kpis['basket']['atv_yuan'])} / {_fmt_val(kpis['basket']['upt'])}",
+                    f"{_fmt_pct_cell(kpis['basket']['atv_yoy_pct'])} / {_fmt_pct_cell(kpis['basket']['upt_yoy_pct'])}",
+                    "4203/4204 加权口径",
+                ],
+                [
+                    "5千+大单 / 一单四+",
+                    f"{kpis['orders_quality']['big_order_cnt']} / {_fmt_pct_cell(kpis['orders_quality']['four_plus_rate_pct'])}",
+                    f"{_fmt_pct_cell(kpis['orders_quality']['big_order_yoy_pct'])} / {_fmt_pct_cell(kpis['orders_quality']['four_plus_yoy_pct'])}",
+                    "4203/4204",
+                ],
+                [
+                    "新顾客业绩(万)",
+                    kpis["new_customer"]["sales_wan"],
+                    f"同比 {_fmt_pct_cell(kpis['new_customer']['yoy_pct'])} · 占比 {_fmt_pct_cell(kpis['new_customer']['share_pct'])}",
+                    "",
+                ],
+                [
+                    "老顾客业绩(万)",
+                    kpis["old_customer"]["sales_wan"],
+                    f"同比 {_fmt_pct_cell(kpis['old_customer']['yoy_pct'])} · 占比 {_fmt_pct_cell(kpis['old_customer']['share_pct'])}",
+                    "",
+                ],
             ],
         )
-        for dim_key, dim_label in (("line", "条线排名"), ("supervisor", "运营负责人排名"), ("brand", "品牌排名（L并入N）"), ("biz_type", "业态排名")):
+        for dim_key, dim_label in (
+            ("line", "条线排名"),
+            ("supervisor", "运营负责人排名"),
+            ("brand", "品牌排名（L并入N）"),
+            ("biz_type", "业态排名"),
+        ):
             rank_rows = [
-                [x["rank"], x["label"], x["sales_wan"], x["target_wan"], _fmt_pct_cell(x["completion_rate_pct"]), _fmt_pct_cell(x["sales_share_pct"]), _fmt_pct_cell(x["yoy_pct"])]
+                [
+                    x["rank"],
+                    x["label"],
+                    x["sales_wan"],
+                    x["target_wan"],
+                    _fmt_pct_cell(x["completion_rate_pct"]),
+                    _fmt_pct_cell(x["sales_share_pct"]),
+                    _fmt_pct_cell(x["yoy_pct"]),
+                ]
                 for x in (data.get("rankings") or {}).get(dim_key, [])
             ]
             _append_section_table(ws_summary, dim_label, ["排名", "名称", "达成(万)", "目标(万)", "完成率", "业绩占比", "同比"], rank_rows)
 
-    elif page == "online_sales":
-        headers = [
-            "店铺", "运营负责人", "总销售(万)", "EEKA商城件数", "EEKA商城业绩(万)", "EEKA占总销售",
-            "品牌商城件数", "品牌商城业绩(万)", "品牌商城占总销售", "新增有消费",
-            "企微累计已加", "企微期间新加", "企微添加率", "应执行(朋友圈+群发)", "已执行", "执行率",
-            "邀约目标", "已维护", "维护率",
-        ]
-        ws_detail.append(headers)
-        for r in rows:
-            ws_detail.append([
-                r["store_name"], r["supervisor"], r["total_sales_wan"],
-                r["eeka_mall_qty"], r["eeka_mall_sales_wan"], _fmt_pct_cell(r["eeka_mall_share_pct"]),
-                r["brand_mall_qty"], r["brand_mall_sales_wan"], _fmt_pct_cell(r["brand_mall_share_pct"]),
-                r["new_member_paid_cnt"], r["wecom_added_cum_cnt"], r["wecom_added_period_cnt"],
-                _fmt_pct_cell(r["wecom_rate_pct"]), r["exec_target_cnt"], r["exec_done_cnt"],
-                _fmt_pct_cell(r["exec_rate_pct"]), r["invite_target_cnt"], r["invite_done_cnt"],
-                _fmt_pct_cell(r["invite_rate_pct"]),
-            ])
-        _style_table(ws_detail, 1, len(headers), header_rows=1)
-        ws_detail.freeze_panes = "B2"
+        weekly_wow = data.get("weekly_wow") or {}
+        if weekly_wow.get("weeks"):
+            w_rows = [
+                [
+                    w["week_label"],
+                    w["date_range"],
+                    w["days_cnt"],
+                    w["sales_wan"],
+                    w["avg_daily_wan"],
+                    w["mall_sales_wan"],
+                    _fmt_pct_cell(w["wow_pct"]),
+                    _fmt_pct_cell(w["avg_daily_wow_pct"]),
+                ]
+                for w in weekly_wow["weeks"]
+            ]
+            _append_section_table(
+                ws_summary,
+                "周环比进度（按自然周）",
+                ["周次", "日期范围", "天数", "全渠道销售(万)", "日均销售(万)", "双商城(万)", "周总环比", "日均环比"],
+                w_rows,
+            )
 
+    elif page == "online_sales":
         ch_rows = [
-            [c["label"], c["qty"], c["sales_wan"], _fmt_pct_cell(c["mall_share_pct"]), _fmt_pct_cell(c["total_sales_share_pct"])]
+            [
+                c["label"],
+                c["qty"],
+                c["sales_wan"],
+                _fmt_pct_cell(c["mall_share_pct"]),
+                _fmt_pct_cell(c["total_sales_share_pct"]),
+            ]
             for c in (data.get("mall_breakdown") or {}).get("channels", [])
         ]
         tot = (data.get("mall_breakdown") or {}).get("total")
         if tot:
-            ch_rows.append(["合计", tot["qty"], tot["sales_wan"], _fmt_pct_cell(tot["mall_share_pct"]), _fmt_pct_cell(tot["total_sales_share_pct"])])
+            ch_rows.append(
+                [
+                    "合计",
+                    tot["qty"],
+                    tot["sales_wan"],
+                    _fmt_pct_cell(tot["mall_share_pct"]),
+                    _fmt_pct_cell(tot["total_sales_share_pct"]),
+                ]
+            )
         _append_section_table(ws_summary, "双商城业绩构成", ["渠道", "件数", "销售额(万)", "商城占比", "占总销售"], ch_rows)
 
         tp_rows = [
@@ -180,53 +411,33 @@ def build_dashboard_export_xlsx(page: ExportPageKind, data: dict[str, Any]) -> t
         _append_section_table(ws_summary, "EC 任务执行与邀约维护进度", ["任务类型", "应执行 / 目标", "已执行 / 已维护", "执行 / 维护率"], tp_rows)
 
     elif page == "member_structure":
-        headers = [
-            "店铺", "运营负责人", "会员总人数", "黑金卡", "金卡", "银卡", "积分卡",
-            "金卡+人数", "金卡+回购人数", "金卡+回购率", "金卡+贡献(万)",
-            "生日人数(4302)", "生日回购人数", "生日回购率", "生日贡献(万)",
-            "6A人数", "6A回购人数", "6A回购率", "6A贡献(万)",
-        ]
-        ws_detail.append(headers)
-        for r in rows:
-            ws_detail.append([
-                r["store_name"], r["supervisor"], r["member_total"],
-                r["tier_black_gold"], r["tier_gold"], r["tier_silver"], r["tier_points"],
-                r["gold_plus_cnt"], r["gold_plus_buy_cnt"], _fmt_pct_cell(r["gold_plus_repurchase_rate_pct"]), r["gold_plus_contrib_wan"],
-                r["birthday_cnt"], r["birthday_buy_cnt"], _fmt_pct_cell(r["birthday_repurchase_rate_pct"]), r["birthday_contrib_wan"],
-                r["seg_6a_cnt"], r["seg_6a_buy_cnt"], _fmt_pct_cell(r["seg_6a_repurchase_rate_pct"]), r["seg_6a_contrib_wan"],
-            ])
-        _style_table(ws_detail, 1, len(headers), header_rows=1)
-        ws_detail.freeze_panes = "B2"
-
         tier_rows = [
-            [x["tier"], x["member_cnt"], _fmt_pct_cell(x["member_share_pct"]), x["buyer_cnt"], x["contrib_wan"], _fmt_pct_cell(x["yoy_pct"])]
+            [
+                x["tier"],
+                x["member_cnt"],
+                _fmt_pct_cell(x["member_share_pct"]),
+                x["buyer_cnt"],
+                x["contrib_wan"],
+                _fmt_pct_cell(x["yoy_pct"]),
+            ]
             for x in (data.get("tier_distribution") or [])
         ]
         _append_section_table(ws_summary, "会员等级分布（4104 全量 / 4113 当同期）", ["会员等级", "人数", "占比", "消费人数", "贡献(万)", "同比"], tier_rows)
 
         dur_rows = [
-            [x["label"], x["member_cnt"], _fmt_pct_cell(x["member_share_pct"]), x["buyer_cnt"], x["contrib_wan"], _fmt_pct_cell(x["yoy_pct"])]
+            [
+                x["label"],
+                x["member_cnt"],
+                _fmt_pct_cell(x["member_share_pct"]),
+                x["buyer_cnt"],
+                x["contrib_wan"],
+                _fmt_pct_cell(x["yoy_pct"]),
+            ]
             for x in (data.get("duration_distribution") or [])
         ]
         _append_section_table(ws_summary, "消费时长分布（4302 同源 4 档）", ["消费时长", "人数", "占比", "消费人数", "贡献(万)", "同比"], dur_rows)
 
     else:  # member_assets
-        headers = [
-            "店铺", "运营负责人", "储值金额(万)", "提货金额(万)", "储值余额(万)",
-            "新增积分(万分)", "消化积分(万分)", "积分消化率",
-            "礼品期初库存", "礼品期末库存", "发放核销量", "有礼订单占比", "礼品带动金额(万)",
-        ]
-        ws_detail.append(headers)
-        for r in rows:
-            ws_detail.append([
-                r["store_name"], r["supervisor"], r["recharge_wan"], r["pickup_wan"], r["stored_balance_wan"],
-                r["points_gain_wan"], r["points_used_wan"], _fmt_pct_cell(r["points_digestion_rate_pct"]),
-                r["gift_opening_stock"], r["gift_closing_stock"], r["gift_redeemed_cnt"],
-                _fmt_pct_cell(r["gift_usage_rate_pct"]), r["gift_driven_sales_wan"],
-            ])
-        _style_table(ws_detail, 1, len(headers), header_rows=1)
-        ws_detail.freeze_panes = "B2"
-
         gr = data.get("gift_redemption") or {}
         gbg = data.get("gold_birthday_gift") or {}
         _append_section_table(
@@ -243,6 +454,27 @@ def build_dashboard_export_xlsx(page: ExportPageKind, data: dict[str, Any]) -> t
             ],
         )
 
+        cr = data.get("coupon_redemption") or {}
+        if cr.get("categories"):
+            c_rows = [
+                [
+                    c["category"],
+                    c["redeemed_cnt"],
+                    _fmt_pct_cell(c["redeemed_share_pct"]),
+                    c["coupon_amount_wan"],
+                    c["driven_sales_wan"],
+                    _fmt_pct_cell(c["driven_yoy_pct"]),
+                    _fmt_val(c["leverage_ratio"]),
+                ]
+                for c in cr["categories"]
+            ]
+            _append_section_table(
+                ws_summary,
+                "券核销统计与类别分布（4411）",
+                ["券类别", "核销张数", "张数占比", "用券金额(万)", "带动销售额(万)", "带动同比", "撬动倍数"],
+                c_rows,
+            )
+
     # Sheet 3: 口径与勾稽说明
     flts = meta.get("filters") or {}
     ws_notes.append(["项目", "说明"])
@@ -257,6 +489,11 @@ def build_dashboard_export_xlsx(page: ExportPageKind, data: dict[str, Any]) -> t
         ["筛选条件", f"条线={flts.get('line') or '全部'} | 运营负责人={flts.get('supervisor') or '全部'} | 品牌={flts.get('brand') or '全部'} | 业态={flts.get('biz_type') or '全部'}"],
         ["隐私安全红线", "本导出仅含脱敏汇总与门店级确定性 Decimal 核算结果，零明文顾客姓名/手机号/unionId。"],
     ]
+    if derived_columns:
+        for dc in derived_columns:
+            scope_txt = "团队共享" if dc.is_shared else "个人自定义"
+            unit_txt = f"（单位：{dc.unit}）" if dc.unit else ""
+            note_rows.append([f"派生指标 · {dc.label}", f"[{scope_txt}] {dc.expression}{unit_txt}"])
     for idx, note in enumerate(data.get("caliber_notes") or [], start=1):
         note_rows.append([f"口径说明 {idx}", note])
     for nr in note_rows:

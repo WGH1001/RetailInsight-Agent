@@ -125,6 +125,109 @@ class RetailEtlPipeline:
             ).scalar_one()
             return int(cnt or 0) > 0
 
+    def ensure_coupon_4411_materialized(self, version_id: str) -> int:
+        """为旧已物化快照按需快速补刷 bi_4411_current 券核销切片（仅解析单表，幂等）。"""
+        with Session(self.engine) as session:
+            existing_cnt = int(
+                session.execute(
+                    select(func.count())
+                    .select_from(FactMemberSegmentORM)
+                    .where(
+                        FactMemberSegmentORM.version_id == version_id,
+                        FactMemberSegmentORM.segment_type == "coupon_4411",
+                    )
+                ).scalar_one()
+                or 0
+            )
+            if existing_cnt > 0:
+                return 0
+            ver = session.execute(
+                select(DatasetVersionORM).where(DatasetVersionORM.version_id == version_id)
+            ).scalar_one_or_none()
+            if ver is None:
+                return 0
+            f_row = session.execute(
+                select(DatasetFileORM).where(
+                    DatasetFileORM.version_id == version_id,
+                    DatasetFileORM.report_key == "bi_4411_current",
+                    DatasetFileORM.parse_status == "ok",
+                )
+            ).scalar_one_or_none()
+            if f_row is None:
+                return 0
+            fpath = Path(ver.snapshot_dir) / f_row.filename
+            if not fpath.is_file():
+                return 0
+            dim_stores = set(
+                session.execute(
+                    select(DimStoreORM.store_name).where(DimStoreORM.version_id == version_id)
+                ).scalars().all()
+            )
+            area_code = ver.area_code or self.settings.default_area_code
+
+        parsed_4411 = parse_report_file(
+            "bi_4411_current",
+            fpath,
+            pii_salt=self.settings.pii_hash_salt,
+            target_region=self.settings.default_region_name,
+            area_code=area_code,
+        )
+        agg: dict[tuple[str, str], dict[str, Any]] = {}
+        for rec in parsed_4411.records:
+            st = (rec.get("store_name") or "").strip()
+            if not st or (dim_stores and st not in dim_stores):
+                continue
+            cat = (str(rec.get("coupon_category") or "").strip() or "未分类券")[:32]
+            k = (st, cat)
+            if k not in agg:
+                agg[k] = {
+                    "member_cnt": 0,
+                    "buyer_cnt": 0,
+                    "contrib_yuan": Decimal("0"),
+                    "prior_member_cnt": 0,
+                    "prior_buyer_cnt": 0,
+                    "prior_contrib_yuan": Decimal("0"),
+                }
+            b = agg[k]
+            b["member_cnt"] += int(rec.get("redeemed_cnt") or 0)
+            b["buyer_cnt"] += _round_int(rec["coupon_amount_wan"] * Decimal("1000000"))
+            b["contrib_yuan"] += rec["driven_sales_wan"] * WAN_TO_YUAN
+            b["prior_member_cnt"] += int(rec.get("prior_redeemed_cnt") or 0)
+            b["prior_buyer_cnt"] += _round_int(rec["prior_coupon_amount_wan"] * Decimal("1000000"))
+            b["prior_contrib_yuan"] += rec["prior_driven_sales_wan"] * WAN_TO_YUAN
+
+        orms: list[FactMemberSegmentORM] = []
+        for (st, cat), v in sorted(agg.items()):
+            if (
+                v["member_cnt"] == 0
+                and v["buyer_cnt"] == 0
+                and v["prior_member_cnt"] == 0
+                and v["prior_buyer_cnt"] == 0
+                and v["contrib_yuan"] == Decimal("0")
+                and v["prior_contrib_yuan"] == Decimal("0")
+            ):
+                continue
+            orms.append(
+                FactMemberSegmentORM(
+                    version_id=version_id,
+                    store_name=st,
+                    segment_type="coupon_4411",
+                    segment_key=cat,
+                    member_cnt=int(v["member_cnt"]),
+                    buyer_cnt=int(v["buyer_cnt"]),
+                    contrib_yuan=_q2_str(v["contrib_yuan"]),
+                    prior_member_cnt=int(v["prior_member_cnt"]),
+                    prior_buyer_cnt=int(v["prior_buyer_cnt"]),
+                    prior_contrib_yuan=_q2_str(v["prior_contrib_yuan"]),
+                )
+            )
+        if not orms:
+            return 0
+        with Session(self.engine) as session:
+            session.add_all(orms)
+            session.commit()
+        return len(orms)
+
     def materialize_version(
         self,
         version_id: str,
@@ -577,6 +680,21 @@ class RetailEtlPipeline:
                     if rec.get("has_purchase"):
                         gg["buyer_cnt"] += 1
                     gg["contrib_yuan"] += rec["driven_sales_yuan"]
+
+        if "bi_4411_current" in parsed:
+            for rec in parsed["bi_4411_current"].records:
+                st = (rec.get("store_name") or "").strip()
+                if not st:
+                    continue
+                _ensure_store(st)
+                cat = (str(rec.get("coupon_category") or "").strip() or "未分类券")[:32]
+                cb = _seg(st, "coupon_4411", cat)
+                cb["member_cnt"] += int(rec.get("redeemed_cnt") or 0)
+                cb["buyer_cnt"] += _round_int(rec["coupon_amount_wan"] * Decimal("1000000"))
+                cb["contrib_yuan"] += rec["driven_sales_wan"] * WAN_TO_YUAN
+                cb["prior_member_cnt"] += int(rec.get("prior_redeemed_cnt") or 0)
+                cb["prior_buyer_cnt"] += _round_int(rec["prior_coupon_amount_wan"] * Decimal("1000000"))
+                cb["prior_contrib_yuan"] += rec["prior_driven_sales_wan"] * WAN_TO_YUAN
 
         # --------------------------------------------------------------
         # G. 过滤全零无业务门店 + 整理区域基准元数据（4203 / 4404）
