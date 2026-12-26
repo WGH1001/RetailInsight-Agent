@@ -38,22 +38,72 @@ function roleLabel(role: string): string {
   return ROLE_LABELS[role] || role;
 }
 
-const themeMenuOpen = ref(false);
-const themeWrapRef = ref<HTMLDivElement | null>(null);
+type DropdownKey = "system" | "user";
+const openMenu = ref<DropdownKey | null>(null);
+const systemWrapRef = ref<HTMLDivElement | null>(null);
+const userWrapRef = ref<HTMLDivElement | null>(null);
+
+function toggleMenu(key: DropdownKey): void {
+  openMenu.value = openMenu.value === key ? null : key;
+}
+
+function closeMenus(): void {
+  openMenu.value = null;
+}
 
 function onDocClick(ev: MouseEvent): void {
-  if (themeMenuOpen.value && themeWrapRef.value && !themeWrapRef.value.contains(ev.target as Node)) {
-    themeMenuOpen.value = false;
+  if (!openMenu.value) return;
+  const target = ev.target as Node;
+  if (systemWrapRef.value?.contains(target) || userWrapRef.value?.contains(target)) {
+    return;
+  }
+  openMenu.value = null;
+}
+
+function onDocKeydown(ev: KeyboardEvent): void {
+  if (ev.key === "Escape" && openMenu.value) {
+    openMenu.value = null;
   }
 }
 
+function selectPage(page: PageKey): void {
+  closeMenus();
+  emit("select-page", page);
+}
+
+function openModelConfig(): void {
+  closeMenus();
+  emit("open-model-config");
+}
+
+function openUserAccess(): void {
+  closeMenus();
+  emit("open-user-access");
+}
+
+function openCaliber(): void {
+  closeMenus();
+  emit("open-caliber");
+}
+
 function chooseTheme(id: ThemeId): void {
-  themeMenuOpen.value = false;
   emit("select-theme", id);
 }
 
-onMounted(() => document.addEventListener("click", onDocClick));
-onBeforeUnmount(() => document.removeEventListener("click", onDocClick));
+function handleLogout(): void {
+  closeMenus();
+  emit("logout");
+}
+
+onMounted(() => {
+  document.addEventListener("click", onDocClick);
+  document.addEventListener("keydown", onDocKeydown);
+});
+
+onBeforeUnmount(() => {
+  document.removeEventListener("click", onDocClick);
+  document.removeEventListener("keydown", onDocKeydown);
+});
 </script>
 
 <template>
@@ -70,7 +120,7 @@ onBeforeUnmount(() => document.removeEventListener("click", onDocClick));
         :key="tab.key"
         type="button"
         :class="{ on: props.activePage === tab.key }"
-        @click="emit('select-page', tab.key)"
+        @click="selectPage(tab.key)"
       >
         {{ tab.label }}
       </button>
@@ -80,98 +130,288 @@ onBeforeUnmount(() => document.removeEventListener("click", onDocClick));
       <button
         type="button"
         class="tbtn"
-        :class="{ on: props.activePage === 'rules' }"
-        @click="emit('select-page', 'rules')"
-      >
-        规则配置
-      </button>
-
-      <button
-        type="button"
-        class="tbtn"
         :class="{ on: props.activePage === 'data_center' }"
-        @click="emit('select-page', 'data_center')"
+        @click="selectPage('data_center')"
       >
         数据管理
       </button>
 
-      <button
-        v-if="props.user.role === 'ADMIN'"
-        type="button"
-        class="tbtn"
-        @click="emit('open-user-access')"
-      >
-        账号权限
-      </button>
-
-      <button type="button" class="tbtn" @click="emit('open-model-config')">模型配置</button>
-
-      <button type="button" class="tbtn" @click="emit('open-caliber')">口径说明</button>
-
-      <div ref="themeWrapRef" class="theme-wrap">
-        <button type="button" class="tbtn" @click.stop="themeMenuOpen = !themeMenuOpen">
-          <i class="swatch" :style="{ background: getThemePreset(props.themeId).primary }" />
-          <span>换肤 · {{ getThemePreset(props.themeId).name }}</span>
+      <div ref="systemWrapRef" class="menu-wrap">
+        <button
+          type="button"
+          class="tbtn"
+          :class="{ on: props.activePage === 'rules', open: openMenu === 'system' }"
+          :aria-expanded="openMenu === 'system'"
+          aria-haspopup="menu"
+          @click.stop="toggleMenu('system')"
+        >
+          <span>系统管理</span>
+          <span class="caret" :class="{ flipped: openMenu === 'system' }">▾</span>
         </button>
 
-        <div v-if="themeMenuOpen" class="theme-menu">
-          <div class="theme-menu-hd">
-            <span>主题皮肤（浅色主调）</span>
-            <span>{{ THEME_PRESETS.length }} 组预设</span>
-          </div>
+        <div v-if="openMenu === 'system'" class="drop-menu system-menu" role="menu">
           <button
-            v-for="t in THEME_PRESETS"
-            :key="t.id"
             type="button"
-            class="theme-opt"
-            :class="{ active: t.id === props.themeId }"
-            @click="chooseTheme(t.id)"
+            class="menu-item"
+            :class="{ active: props.activePage === 'rules' }"
+            role="menuitem"
+            @click="selectPage('rules')"
           >
-            <span class="sw-pair">
-              <i class="swatch" :style="{ background: t.bgPreview }" />
-              <i class="swatch" :style="{ background: t.primary }" />
-            </span>
-            <span>{{ t.name }}</span>
-            <small>{{ t.tag }}</small>
+            <span>规则配置</span>
+            <small v-if="props.activePage === 'rules'">当前</small>
+          </button>
+
+          <button type="button" class="menu-item" role="menuitem" @click="openModelConfig">
+            <span>模型配置</span>
+          </button>
+
+          <button
+            v-if="props.user.role === 'ADMIN'"
+            type="button"
+            class="menu-item"
+            role="menuitem"
+            @click="openUserAccess"
+          >
+            <span>账号权限</span>
+          </button>
+
+          <button type="button" class="menu-item" role="menuitem" @click="openCaliber">
+            <span>口径说明</span>
           </button>
         </div>
       </div>
 
-      <span class="user-chip" :title="`当前账号：${props.user.username}（${roleLabel(props.user.role)}）`">
-        {{ props.user.display_name }}
-        <small>{{ roleLabel(props.user.role) }}</small>
-      </span>
-      <button type="button" class="tbtn" @click="emit('logout')">退出</button>
+      <div ref="userWrapRef" class="menu-wrap">
+        <button
+          type="button"
+          class="user-trigger"
+          :class="{ open: openMenu === 'user' }"
+          :aria-expanded="openMenu === 'user'"
+          aria-haspopup="menu"
+          :title="`当前账号：${props.user.username}（${roleLabel(props.user.role)}）`"
+          @click.stop="toggleMenu('user')"
+        >
+          <span class="user-name">{{ props.user.display_name }}</span>
+          <small class="user-role">{{ roleLabel(props.user.role) }}</small>
+          <span class="caret" :class="{ flipped: openMenu === 'user' }">▾</span>
+        </button>
+
+        <div v-if="openMenu === 'user'" class="drop-menu user-menu" role="menu">
+          <div class="user-menu-hd">
+            <div class="user-menu-title">
+              <strong>{{ props.user.display_name }}</strong>
+              <span class="role-pill">{{ roleLabel(props.user.role) }}</span>
+            </div>
+            <div class="user-menu-sub">账号：{{ props.user.username }}</div>
+          </div>
+
+          <div class="menu-section-hd">
+            <span>主题换肤</span>
+            <small>{{ getThemePreset(props.themeId).name }}</small>
+          </div>
+
+          <div class="theme-list">
+            <button
+              v-for="t in THEME_PRESETS"
+              :key="t.id"
+              type="button"
+              class="theme-opt"
+              :class="{ active: t.id === props.themeId }"
+              role="menuitemradio"
+              :aria-checked="t.id === props.themeId"
+              @click="chooseTheme(t.id)"
+            >
+              <span class="sw-pair">
+                <i class="swatch swatch-bd" :style="{ background: t.bgPreview }" />
+                <i class="swatch" :style="{ background: t.primary }" />
+              </span>
+              <span>{{ t.name }}</span>
+              <small>{{ t.tag }}</small>
+            </button>
+          </div>
+
+          <div class="menu-divider" />
+
+          <button type="button" class="menu-item danger" role="menuitem" @click="handleLogout">
+            <span>退出登录</span>
+          </button>
+        </div>
+      </div>
     </div>
   </header>
 </template>
 
 <style scoped>
-.theme-wrap {
+.menu-wrap {
   position: relative;
 }
 
-.theme-menu {
+.tbtn.open {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--soft);
+}
+
+.caret {
+  font-size: 11px;
+  line-height: 1;
+  opacity: 0.78;
+  transition: transform 0.15s ease;
+}
+
+.caret.flipped {
+  transform: rotate(180deg);
+}
+
+.drop-menu {
   position: absolute;
   right: 0;
   top: calc(100% + 8px);
-  width: 242px;
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 12px;
-  padding: 8px;
+  padding: 6px;
   box-shadow: 0 12px 32px rgba(16, 39, 61, 0.16);
   z-index: 45;
 }
 
-.theme-menu-hd {
+.system-menu {
+  width: 168px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.user-menu {
+  width: 248px;
+}
+
+.menu-item {
+  width: 100%;
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  font-size: 13px;
+  color: var(--ink);
+  transition: 0.14s;
+}
+
+.menu-item:hover {
+  background: var(--soft);
+  border-color: var(--line);
+}
+
+.menu-item.active {
+  background: var(--tint);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.menu-item small {
+  font-size: 11px;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.menu-item.danger {
+  color: var(--warn);
+  font-weight: 600;
+  justify-content: center;
+}
+
+.menu-item.danger:hover {
+  background: rgba(212, 91, 54, 0.1);
+  border-color: rgba(212, 91, 54, 0.35);
+}
+
+.user-trigger {
+  border: 1px solid var(--line);
+  background: var(--soft);
+  color: var(--nav-ink);
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 13px;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: 0.15s;
+}
+
+.user-trigger:hover,
+.user-trigger.open {
+  border-color: var(--accent);
+  background: var(--tint);
+}
+
+.user-name {
+  font-weight: 600;
+  color: var(--nav-ink);
+}
+
+.user-role {
   font-size: 11.5px;
-  color: var(--muted);
-  padding: 4px 8px 6px;
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.user-menu-hd {
+  padding: 6px 8px 8px;
   border-bottom: 1px solid var(--line);
   margin-bottom: 6px;
+}
+
+.user-menu-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+.role-pill {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--badge-bg);
+  color: var(--badge-fg);
+  border: 1px solid var(--badge-bd);
+  font-weight: 600;
+}
+
+.user-menu-sub {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.menu-section-hd {
+  font-size: 11.5px;
+  color: var(--muted);
+  padding: 2px 8px 5px;
   display: flex;
   justify-content: space-between;
+  align-items: center;
+}
+
+.menu-section-hd small {
+  font-size: 11px;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.theme-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .theme-opt {
@@ -179,13 +419,14 @@ onBeforeUnmount(() => document.removeEventListener("click", onDocClick));
   border: 1px solid transparent;
   background: transparent;
   border-radius: 8px;
-  padding: 7px 9px;
+  padding: 6px 9px;
   display: flex;
   align-items: center;
   gap: 9px;
   text-align: left;
   font-size: 13px;
   color: var(--ink);
+  transition: 0.14s;
 }
 
 .theme-opt:hover {
@@ -206,6 +447,10 @@ onBeforeUnmount(() => document.removeEventListener("click", onDocClick));
   gap: 3px;
 }
 
+.swatch-bd {
+  border: 1px solid rgba(16, 39, 61, 0.16);
+}
+
 .theme-opt small {
   margin-left: auto;
   font-size: 11px;
@@ -213,19 +458,9 @@ onBeforeUnmount(() => document.removeEventListener("click", onDocClick));
   font-weight: 400;
 }
 
-.user-chip {
-  font-size: 12.5px;
-  color: var(--muted);
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: var(--soft);
-  border: 1px solid var(--line);
-  white-space: nowrap;
-}
-
-.user-chip small {
-  margin-left: 5px;
-  color: var(--accent);
-  font-weight: 700;
+.menu-divider {
+  height: 1px;
+  background: var(--line);
+  margin: 7px 4px;
 }
 </style>
