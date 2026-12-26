@@ -107,11 +107,14 @@ async function requestJson<T>(path: string, init: RequestInit = {}, auth = true)
   return parsed as T;
 }
 
-async function downloadBinary(path: string, fallbackName: string): Promise<void> {
-  const headers = new Headers();
+async function downloadBinary(path: string, fallbackName: string, init: RequestInit = {}): Promise<void> {
+  const headers = new Headers(init.headers || {});
   const token = getStoredToken();
   if (token) headers.set("Authorization", `Bearer ${token}`);
-  const resp = await fetch(path, { headers });
+  if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  const resp = await fetch(path, { ...init, headers });
   if (resp.status === 401) {
     setStoredToken("");
     if (onUnauthorizedCb) onUnauthorizedCb();
@@ -119,7 +122,18 @@ async function downloadBinary(path: string, fallbackName: string): Promise<void>
   }
   if (!resp.ok) {
     const txt = await resp.text();
-    throw new ApiError(resp.status, txt || `下载失败 (HTTP ${resp.status})`);
+    let msg = txt || `下载失败 (HTTP ${resp.status})`;
+    if (txt) {
+      try {
+        const parsed = JSON.parse(txt);
+        if (parsed && typeof parsed === "object" && "detail" in parsed) {
+          msg = String((parsed as { detail: unknown }).detail);
+        }
+      } catch {
+        // keep plain text
+      }
+    }
+    throw new ApiError(resp.status, msg);
   }
   const disp = resp.headers.get("Content-Disposition") || "";
   let filename = fallbackName;
@@ -263,6 +277,12 @@ export const api = {
       `/api/v1/snapshots/${encodeURIComponent(versionId)}/files/${encodeURIComponent(reportKey)}`,
       fallbackName
     ),
+
+  downloadSnapshotZip: (versionId: string, reportKeys?: string[] | null, fallbackName = "零售原件.zip") =>
+    downloadBinary(`/api/v1/snapshots/${encodeURIComponent(versionId)}/download-zip`, fallbackName, {
+      method: "POST",
+      body: JSON.stringify(reportKeys && reportKeys.length ? { report_keys: reportKeys } : {})
+    }),
 
   getDashboardFilters: (versionId?: string) =>
     requestJson<FilterOptionsResponse>(

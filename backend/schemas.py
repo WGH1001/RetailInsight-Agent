@@ -203,3 +203,9 @@ class AdminUserUpdateRequest(BaseModel):
 
 class AutoSyncConfigUpdateRequest(AutoSyncConfig):
     model_config = ConfigDict(extra="forbid")
+
+
+class SnapshotDownloadZipRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    report_keys: list[str] | None = Field(default=None, max_length=64)

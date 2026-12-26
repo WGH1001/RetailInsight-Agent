@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref, watch } from "vue";
 import { api, ApiError } from "../api";
 import type {
   AutoSyncStatusResponse,
@@ -186,6 +186,28 @@ const reconcileDetail = computed(() => {
 
 const canWrite = computed(() => props.user.role === "ADMIN" || props.user.role === "ANALYST");
 const isAdmin = computed(() => props.user.role === "ADMIN");
+const isRestrictedScope = computed(() => (props.user.scope_supervisors?.length || 0) > 0);
+const selectedKeys = ref<string[]>([]);
+
+function formatShortMmDd(isoDate: string): string {
+  const m = isoDate.match(/^\d{4}-(\d{2})-(\d{2})/);
+  return m ? `${m[1]}.${m[2]}` : isoDate;
+}
+
+function formatHeroVersionTitle(v: SnapshotVersion | null): string {
+  if (!v) return "尚未入库数据";
+  const month = (v.target_month || (v.period_start ? v.period_start.slice(0, 7) : "")).trim();
+  if (month && v.period_start && v.period_end) {
+    return `${month}（${formatShortMmDd(v.period_start)}~${formatShortMmDd(v.period_end)}）`;
+  }
+  if (month) return month;
+  return v.title || v.version_id;
+}
+
+function formatFriendlyVersionLabel(v: SnapshotVersion | null | undefined): string {
+  if (!v) return "最新快照";
+  return formatHeroVersionTitle(v);
+}
 
 const defaultConn = computed<UpstreamConnection | null>(
   () => connections.value.find((c) => c.is_default) || connections.value[0] || null
@@ -202,6 +224,68 @@ const inspectedVersion = computed<SnapshotVersion | null>(() => {
   }
   return activeVersion.value;
 });
+
+watch(
+  () => inspectedVersion.value?.version_id,
+  () => {
+    selectedKeys.value = [];
+  }
+);
+
+const availableKeysInVersion = computed<Set<string>>(() => {
+  const set = new Set<string>();
+  for (const f of inspectedVersion.value?.files || []) {
+    set.add(f.report_key);
+  }
+  return set;
+});
+
+const effectiveSelectedKeys = computed<string[]>(() =>
+  selectedKeys.value.filter((k) => availableKeysInVersion.value.has(k))
+);
+
+const visibleSelectableKeys = computed<string[]>(() =>
+  inspectedRows.value.filter((r) => Boolean(r.file)).map((r) => r.report_key)
+);
+
+const allVisibleSelected = computed<boolean>(
+  () =>
+    visibleSelectableKeys.value.length > 0 &&
+    visibleSelectableKeys.value.every((k) => effectiveSelectedKeys.value.includes(k))
+);
+
+const someVisibleSelected = computed<boolean>(
+  () =>
+    visibleSelectableKeys.value.some((k) => effectiveSelectedKeys.value.includes(k)) &&
+    !allVisibleSelected.value
+);
+
+function toggleRowSelect(reportKey: string): void {
+  if (!availableKeysInVersion.value.has(reportKey)) return;
+  const idx = selectedKeys.value.indexOf(reportKey);
+  if (idx >= 0) {
+    selectedKeys.value = selectedKeys.value.filter((k) => k !== reportKey);
+  } else {
+    selectedKeys.value = [...selectedKeys.value, reportKey];
+  }
+}
+
+function toggleSelectAllVisible(): void {
+  const visible = visibleSelectableKeys.value;
+  if (!visible.length) return;
+  if (allVisibleSelected.value) {
+    const visibleSet = new Set(visible);
+    selectedKeys.value = selectedKeys.value.filter((k) => !visibleSet.has(k));
+  } else {
+    const merged = new Set(selectedKeys.value);
+    visible.forEach((k) => merged.add(k));
+    selectedKeys.value = Array.from(merged);
+  }
+}
+
+function clearSelection(): void {
+  selectedKeys.value = [];
+}
 
 const catalogMap = computed(() => {
   const m = new Map<string, ReportCatalogItem>();
@@ -362,7 +446,9 @@ async function handleSync(): Promise<void> {
     });
     const reused = res.idempotent_reused ? "（同批次文件校验一致，已直接复用）" : "";
     const fb = res.fallback_keys.length ? `，自动单表补拉 ${res.fallback_keys.length} 表` : "";
-    showOk(`同步入库完成：${res.version.title || res.version.version_id}（${res.version.parsed_ok_count}/24 成功${fb}）${reused}`);
+    showOk(
+      `行者采集同步完成：${formatFriendlyVersionLabel(res.version)}（${res.version.parsed_ok_count}/24 表已就绪${fb}）${reused}`
+    );
     inspectedVersionId.value = res.version.version_id;
     emit("refresh-all");
   } catch (err) {
@@ -381,7 +467,9 @@ async function onZipPicked(ev: Event): Promise<void> {
   notice.value = null;
   try {
     const res = await api.uploadSnapshotZip(file, { target_month: syncMonth.value.trim() || undefined, activate: true });
-    showOk(`ZIP 整包入库成功：${res.version.version_id}（解析通过 ${res.version.parsed_ok_count} 表）`);
+    showOk(
+      `ZIP 整包入库成功：${formatFriendlyVersionLabel(res.version)}（已解析 ${res.version.parsed_ok_count} 表并设为当前版本）`
+    );
     inspectedVersionId.value = res.version.version_id;
     emit("refresh-all");
   } catch (err) {
@@ -400,7 +488,9 @@ async function onFilesPicked(ev: Event): Promise<void> {
   notice.value = null;
   try {
     const res = await api.uploadSnapshotFiles(files, { target_month: syncMonth.value.trim() || undefined, activate: true });
-    showOk(`单表/多表上传入库成功：${res.version.version_id}（解析通过 ${res.version.parsed_ok_count} 表）`);
+    showOk(
+      `报表上传入库成功：${formatFriendlyVersionLabel(res.version)}（已解析 ${res.version.parsed_ok_count} 表并设为当前版本）`
+    );
     inspectedVersionId.value = res.version.version_id;
     emit("refresh-all");
   } catch (err) {
@@ -413,9 +503,10 @@ async function onFilesPicked(ev: Event): Promise<void> {
 async function handleActivate(versionId: string): Promise<void> {
   busyAction.value = `act:${versionId}`;
   notice.value = null;
+  const target = props.snapshots.find((x) => x.version_id === versionId);
   try {
     await api.activateSnapshot(versionId);
-    showOk(`已将版本 ${versionId} 设为当前激活快照，四页看板已同步切换。`);
+    showOk(`已将「${formatFriendlyVersionLabel(target)}」设为当前激活快照，四页看板已同步切换。`);
     emit("refresh-all");
   } catch (err) {
     showErr(err, "切换激活版本失败");
@@ -427,9 +518,12 @@ async function handleActivate(versionId: string): Promise<void> {
 async function handleRecompute(versionId: string): Promise<void> {
   busyAction.value = `rec:${versionId}`;
   notice.value = null;
+  const target = props.snapshots.find((x) => x.version_id === versionId);
   try {
     const res = await api.recomputeSnapshot(versionId);
-    showOk(`版本 ${versionId} 重新物化完成：${res.store_count} 家门店、${res.daily_row_count} 条日销售、${res.segment_row_count} 条切片。`);
+    showOk(
+      `「${formatFriendlyVersionLabel(target)}」重新核算完成：${res.store_count} 家门店、${res.daily_row_count} 条日销售、${res.segment_row_count} 条切片。`
+    );
     emit("refresh-all");
   } catch (err) {
     showErr(err, "重新物化计算失败");
@@ -439,12 +533,14 @@ async function handleRecompute(versionId: string): Promise<void> {
 }
 
 async function handleDelete(versionId: string): Promise<void> {
-  if (!window.confirm(`确认删除非激活历史快照 ${versionId}？（原件将同步清理，操作写入审计）`)) return;
+  const target = props.snapshots.find((x) => x.version_id === versionId);
+  const label = formatFriendlyVersionLabel(target);
+  if (!window.confirm(`确认删除历史快照「${label}」？（原件将同步清理，操作写入审计）`)) return;
   busyAction.value = `del:${versionId}`;
   notice.value = null;
   try {
     await api.deleteSnapshot(versionId);
-    showOk(`已安全删除历史快照 ${versionId}`);
+    showOk(`已安全删除历史快照「${label}」。`);
     if (inspectedVersionId.value === versionId) inspectedVersionId.value = "";
     emit("refresh-all");
   } catch (err) {
@@ -459,6 +555,30 @@ async function handleDownloadOriginal(versionId: string, reportKey: string, file
     await api.downloadSnapshotFile(versionId, reportKey, filename);
   } catch (err) {
     showErr(err, "下载原始报表失败");
+  }
+}
+
+async function handleDownloadZip(): Promise<void> {
+  const ver = inspectedVersion.value;
+  if (!ver) return;
+  const chosen = effectiveSelectedKeys.value;
+  busyAction.value = "download_zip";
+  notice.value = null;
+  try {
+    const monthTag = ver.target_month || (ver.period_start ? ver.period_start.slice(0, 7) : "快照");
+    const fallback = chosen.length
+      ? `零售原件_${monthTag}_已选${chosen.length}表.zip`
+      : `零售原件_${monthTag}_全量${ver.file_count}表.zip`;
+    await api.downloadSnapshotZip(ver.version_id, chosen.length ? chosen : null, fallback);
+    showOk(
+      chosen.length
+        ? `已打包下载选中的 ${chosen.length} 份原始报表。`
+        : `已打包下载「${formatFriendlyVersionLabel(ver)}」全量原始报表压缩包。`
+    );
+  } catch (err) {
+    showErr(err, "打包下载原始报表失败");
+  } finally {
+    busyAction.value = "";
   }
 }
 
@@ -492,15 +612,15 @@ function onConnSaved(msg: string): void {
           <span>原件只读保护</span>
         </div>
         <div
-          class="k-val"
-          style="font-size: 17px; line-height: 1.45"
-          :title="activeVersion ? `版本编号：${activeVersion.version_id}${activeVersion.upstream_job_id ? ` · 批次：${activeVersion.upstream_job_id}` : ''}` : ''"
+          class="k-val hero-ver-title"
+          :title="activeVersion ? `${activeVersion.title || activeVersion.version_id}（编号：${activeVersion.version_id}${activeVersion.upstream_job_id ? ` · 批次：${activeVersion.upstream_job_id}` : ''}）` : ''"
         >
-          {{ activeVersion?.title || activeVersion?.version_id || "尚未入库数据" }}
+          {{ formatHeroVersionTitle(activeVersion) }}
         </div>
         <div class="k-sub">
-          <span>周期 <b>{{ activeVersion ? `${activeVersion.period_start || activeVersion.target_month} ～ ${activeVersion.period_end || ""}` : "—" }}</b></span>
           <span>{{ activeVersion ? (activeVersion.source_type === "weboperon" ? "行者采集" : "手工上传") : "待接入" }}</span>
+          <span v-if="activeVersion?.created_at">同步于 <b>{{ fmtShortTimeCn(activeVersion.created_at) }}</b></span>
+          <span v-else>—</span>
         </div>
       </div>
 
@@ -533,10 +653,10 @@ function onConnSaved(msg: string): void {
         </div>
         <div class="k-sub">
           <span v-if="inspectedStats.refMatch === false">
-            核心 4 表零误差 · 4406 参考差 {{ formatSignedWanStr(inspectedStats.refDiff) }}（点击查看 ↗）
+            核心 4 表零误差 · 4406 参考差 {{ formatSignedWanStr(inspectedStats.refDiff) }} ↗
           </span>
           <span v-else>
-            2106 = 4203 = 2101区域 = 2101店铺（高精度核对 · 点击查看 ↗）
+            2106 = 4203 = 2101 · 点击查看核对明细 ↗
           </span>
         </div>
       </div>
@@ -809,7 +929,9 @@ function onConnSaved(msg: string): void {
       <div class="card-h">
         <h2>
           24 表标准数据源清单
-          <span v-if="inspectedVersion" class="pill">{{ inspectedVersion.version_id }}</span>
+          <span v-if="inspectedVersion" class="pill" :title="`版本编号：${inspectedVersion.version_id}`">
+            {{ formatHeroVersionTitle(inspectedVersion) }}
+          </span>
         </h2>
         <div class="tbl-tools">
           <div class="sys-tabs">
@@ -825,6 +947,34 @@ function onConnSaved(msg: string): void {
             </button>
           </div>
           <input v-model="fileKw" class="search" placeholder="搜索表号 / 报表名" />
+          <button
+            v-if="effectiveSelectedKeys.length > 0"
+            type="button"
+            class="btn link-clear"
+            @click="clearSelection"
+          >
+            取消勾选
+          </button>
+          <button
+            type="button"
+            class="btn"
+            :class="{ primary: effectiveSelectedKeys.length > 0 }"
+            :disabled="!inspectedVersion || availableKeysInVersion.size === 0 || isRestrictedScope || !!busyAction"
+            :title="
+              isRestrictedScope
+                ? '受限运营负责人账号无权打包下载全区原始报表'
+                : effectiveSelectedKeys.length > 0
+                  ? `打包下载已勾选的 ${effectiveSelectedKeys.length} 份标准原件`
+                  : '打包下载当前快照全部已就绪原件为 ZIP'
+            "
+            @click="handleDownloadZip"
+          >
+            <template v-if="busyAction === 'download_zip'">正在打包 ZIP...</template>
+            <template v-else-if="effectiveSelectedKeys.length > 0">
+              下载选中 ({{ effectiveSelectedKeys.length }} 份)
+            </template>
+            <template v-else>打包下载 ZIP</template>
+          </button>
         </div>
       </div>
 
@@ -832,8 +982,18 @@ function onConnSaved(msg: string): void {
         <table>
           <thead>
             <tr>
+              <th class="chk-col">
+                <input
+                  type="checkbox"
+                  :checked="allVisibleSelected"
+                  :indeterminate.prop="someVisibleSelected"
+                  :disabled="visibleSelectableKeys.length === 0 || isRestrictedScope"
+                  title="全选 / 取消全选当前列表已就绪报表"
+                  aria-label="全选当前列表报表"
+                  @change="toggleSelectAllVisible"
+                />
+              </th>
               <th>#</th>
-              <th>标准键</th>
               <th style="text-align: left">报表名称</th>
               <th>来源系统</th>
               <th>周期</th>
@@ -845,10 +1005,27 @@ function onConnSaved(msg: string): void {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="row in inspectedRows" :key="row.report_key">
+            <tr
+              v-for="row in inspectedRows"
+              :key="row.report_key"
+              :class="{ 'row-selected': effectiveSelectedKeys.includes(row.report_key) }"
+            >
+              <td class="chk-col">
+                <input
+                  type="checkbox"
+                  :checked="effectiveSelectedKeys.includes(row.report_key)"
+                  :disabled="!row.file || isRestrictedScope"
+                  :aria-label="`选择 ${row.name}`"
+                  @change="toggleRowSelect(row.report_key)"
+                />
+              </td>
               <td>{{ row.idx }}</td>
-              <td><code>{{ row.report_key }}</code></td>
-              <td style="text-align: left; font-weight: 600">{{ row.name }}</td>
+              <td
+                style="text-align: left; font-weight: 600"
+                :title="`标准键：${row.report_key}${row.file ? ` · 原文件名：${row.file.filename}` : ''}`"
+              >
+                {{ row.name }}
+              </td>
               <td>{{ systemLabel(row.system) }}</td>
               <td>{{ row.period }}</td>
               <td>{{ row.file ? fmtNum(row.file.row_count) : "—" }}</td>
@@ -1151,5 +1328,50 @@ function onConnSaved(msg: string): void {
   margin-top: 4px;
   font-size: 12px;
   color: var(--ink);
+}
+
+.hero-ver-title {
+  font-size: 20px;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chk-col {
+  width: 34px;
+  text-align: center;
+  padding-left: 8px;
+  padding-right: 4px;
+}
+
+.chk-col input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  vertical-align: middle;
+}
+
+.chk-col input[type="checkbox"]:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+tr.row-selected {
+  background: var(--tint);
+}
+
+.link-clear {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  padding: 0 8px;
+}
+
+.link-clear:hover {
+  color: var(--accent);
+  background: var(--soft);
+  border-color: var(--line);
 }
 </style>

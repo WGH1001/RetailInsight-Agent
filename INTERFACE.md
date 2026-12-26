@@ -148,6 +148,7 @@
   - `activate_version(version_id: str, *, actor_username="system", actor_role="ANALYST") -> dict[str, Any]`
   - `delete_version(version_id: str, *, actor_username="system", actor_role="ANALYST") -> dict[str, Any]`（禁止删除当前激活版本，抛 `SnapshotConflictError`）
   - `resolve_snapshot_file(version_id: str, report_key: str) -> tuple[str, Path]`
+  - `build_snapshot_zip(version_id: str, *, report_keys=None, actor_username="system", actor_role="VIEWER") -> tuple[str, bytes]`（将快照全量或选中标准表原件按标准中文名打包为 `.zip`，忽略不存在的 key，全空抛 `SnapshotError`，写 `SNAPSHOT_ZIP_DOWNLOADED` 审计日志，原件永不改写）
   - `list_audit_logs(*, limit: int = 50) -> list[dict[str, Any]]`
 
 ## 12. `backend/auth.py`、`backend/schemas.py`、`backend/app.py`（R02）
@@ -164,7 +165,7 @@
   - `GET /api/v1/catalog/reports`（返回 24 份标准报表目录）
   - `GET /api/v1/upstream/connections`（`ADMIN`/`ANALYST`）、`PUT /api/v1/upstream/connections`（仅 `ADMIN`）、`POST /api/v1/upstream/connections/probe`（`ADMIN`/`ANALYST`）
   - `POST /api/v1/snapshots/sync`、`POST /api/v1/snapshots/upload-zip`、`POST /api/v1/snapshots/upload-files`（`ADMIN`/`ANALYST`）
-  - `GET /api/v1/snapshots`、`GET /api/v1/snapshots/{version_id}`、`GET /api/v1/snapshots/{version_id}/files/{report_key}`（全角色）
+  - `GET /api/v1/snapshots`、`GET /api/v1/snapshots/{version_id}`、`GET /api/v1/snapshots/{version_id}/files/{report_key}`（全角色）、`POST /api/v1/snapshots/{version_id}/download-zip`（`SnapshotDownloadZipRequest(extra="forbid")`，支持全量或勾选多表原件打包 `.zip`；受限运营负责人账号 `scope_supervisors` 非空严格返回 `403` 防全区原件越权）
   - `POST /api/v1/snapshots/{version_id}/activate`、`DELETE /api/v1/snapshots/{version_id}`（`ADMIN`/`ANALYST`）
   - `GET /api/v1/audit/logs`（`ADMIN`/`ANALYST`）
   - R03 新增路由：

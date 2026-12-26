@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import stat
@@ -34,7 +35,7 @@ from core.db_models import (
 )
 from core.excel_reader import ExcelSecurityError, compute_file_sha256
 from core.parsers import parse_report_file, verify_batch_reconciliation
-from core.report_catalog import EXPECTED_REPORT_COUNT, REPORT_CATALOG_MAP
+from core.report_catalog import EXPECTED_REPORT_COUNT, REPORT_CATALOG, REPORT_CATALOG_MAP
 from core.settings import AppSettings
 from core.time_utils import format_cn_iso, now_cn
 from core.weboperon_client import IntegrityMismatchError, WebOperonClient
@@ -903,6 +904,103 @@ class SnapshotService:
             if raw_dir not in candidate.parents or not candidate.is_file():
                 raise SnapshotNotFoundError(f"Snapshot file missing on disk: {f_orm.filename}")
             return f_orm.filename, candidate
+
+    def build_snapshot_zip(
+        self,
+        version_id: str,
+        *,
+        report_keys: Sequence[str] | None = None,
+        actor_username: str = "system",
+        actor_role: str = "VIEWER",
+    ) -> tuple[str, bytes]:
+        """将指定快照的全部或已选标准表原件打包为中文命名 ZIP（严禁改写原件）。"""
+        catalog_order = {item.report_key: idx for idx, item in enumerate(REPORT_CATALOG)}
+        requested_clean: list[str] = []
+        seen_req: set[str] = set()
+        if report_keys:
+            for raw_k in report_keys:
+                clean_k = str(raw_k or "").strip()
+                if clean_k and clean_k not in seen_req:
+                    seen_req.add(clean_k)
+                    requested_clean.append(clean_k)
+
+        with Session(self.engine) as session:
+            ver = session.execute(
+                select(DatasetVersionORM).where(DatasetVersionORM.version_id == version_id)
+            ).scalar_one_or_none()
+            if ver is None:
+                raise SnapshotNotFoundError(f"未找到指定快照版本：{version_id}")
+
+            file_orms = session.execute(
+                select(DatasetFileORM).where(DatasetFileORM.version_id == version_id)
+            ).scalars().all()
+            file_map = {f.report_key: f for f in file_orms}
+            raw_dir = Path(ver.snapshot_dir).resolve()
+
+            selected_items: list[tuple[DatasetFileORM, Path]] = []
+            if requested_clean:
+                for rk in requested_clean:
+                    f_orm = file_map.get(rk)
+                    if f_orm is None:
+                        continue
+                    candidate = (raw_dir / _safe_basename(f_orm.filename)).resolve()
+                    if raw_dir in candidate.parents and candidate.is_file():
+                        selected_items.append((f_orm, candidate))
+            else:
+                ordered_orms = sorted(
+                    file_orms,
+                    key=lambda f: (catalog_order.get(f.report_key, 999), f.report_key),
+                )
+                for f_orm in ordered_orms:
+                    candidate = (raw_dir / _safe_basename(f_orm.filename)).resolve()
+                    if raw_dir in candidate.parents and candidate.is_file():
+                        selected_items.append((f_orm, candidate))
+
+            if not selected_items:
+                raise SnapshotError("未找到可打包下载的原始报表文件，请确认所选报表已上传就绪。")
+
+            month_raw = (ver.target_month or ver.period_start[:7] or ver.version_id).strip()
+            month_tag = re.sub(r"[^0-9A-Za-z_\-]+", "_", month_raw).strip("_") or "快照"
+            count = len(selected_items)
+            if requested_clean:
+                zip_name = f"零售原件_{month_tag}_已选{count}表.zip"
+            else:
+                zip_name = f"零售原件_{month_tag}_全量{count}表.zip"
+
+            buf = io.BytesIO()
+            used_arcnames: set[str] = set()
+            with zipfile.ZipFile(buf, "w") as zf:
+                for f_orm, abs_path in selected_items:
+                    spec = REPORT_CATALOG_MAP.get(f_orm.report_key)
+                    ext = abs_path.suffix.lower() or (spec.file_ext if spec else ".xlsx")
+                    if spec is not None:
+                        clean_base = re.sub(r'[:\\/*?"<>|]+', "_", spec.name).strip()
+                        arcname = f"{clean_base}{ext}"
+                    else:
+                        arcname = _safe_basename(f_orm.filename)
+                    if arcname in used_arcnames:
+                        stem = Path(arcname).stem
+                        arcname = f"{stem}_{f_orm.report_key}{ext}"
+                    used_arcnames.add(arcname)
+                    # .xlsx/.xlsm 内部已压缩，使用 ZIP_STORED 极速打包；.xls 使用压缩节省体积
+                    comp = zipfile.ZIP_STORED if ext in (".xlsx", ".xlsm") else zipfile.ZIP_DEFLATED
+                    zf.write(abs_path, arcname=arcname, compress_type=comp)
+
+            self._audit(
+                session,
+                actor_username=actor_username,
+                actor_role=actor_role,
+                action="SNAPSHOT_ZIP_DOWNLOADED",
+                target_type="dataset_version",
+                target_id=version_id,
+                detail={
+                    "mode": "selected" if requested_clean else "all",
+                    "file_count": count,
+                    "report_keys": [f_orm.report_key for f_orm, _ in selected_items],
+                },
+            )
+            session.commit()
+            return zip_name, buf.getvalue()
 
     def list_audit_logs(self, *, limit: int = 50) -> list[dict[str, Any]]:
         with Session(self.engine) as session:

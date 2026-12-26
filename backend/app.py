@@ -51,6 +51,7 @@ from backend.schemas import (
     SavedViewCreateRequest,
     SavedViewUpdateRequest,
     SharedDerivedUpdateRequest,
+    SnapshotDownloadZipRequest,
     SyncSnapshotResponse,
     TokenResponse,
     UpstreamConnectionProbeRequest,
@@ -626,6 +627,35 @@ def create_backend_app(
             _iter_bytes(),
             media_type=media_type or "application/octet-stream",
             headers={"Content-Disposition": _attachment_disposition(filename)},
+        )
+
+    @app.post("/api/v1/snapshots/{version_id}/download-zip")
+    def download_snapshot_zip(
+        version_id: str,
+        payload: SnapshotDownloadZipRequest = Body(default_factory=SnapshotDownloadZipRequest),
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> Response:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        if user.scope_supervisors:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="当前账号仅限指定运营负责人数据范围，无权打包下载全区原始报表文件。",
+            )
+        try:
+            zip_filename, zip_bytes = snap_service.build_snapshot_zip(
+                version_id,
+                report_keys=payload.report_keys,
+                actor_username=user.username,
+                actor_role=user.role,
+            )
+        except SnapshotNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+        except SnapshotError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
+        return Response(
+            content=zip_bytes,
+            media_type="application/zip",
+            headers={"Content-Disposition": _attachment_disposition(zip_filename)},
         )
 
     @app.get("/api/v1/audit/logs")

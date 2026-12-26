@@ -590,3 +590,106 @@ def test_r05_1_upstream_url_strip_collect_and_compact_default_title(tmp_path: Pa
     assert "bc_" not in ver["title"]
     assert ver["title"].startswith("2026-12 自动采集（")
     assert "12.01~12.01" in ver["title"]
+
+
+def test_snapshot_download_zip_all_selected_invalid_and_scope_guard(tmp_path: Path) -> None:
+    """验证快照原件全量打包 ZIP、勾选多表打包、无效键 400、extra='forbid' 422 及受限运营负责人 403 拦截。"""
+    from urllib.parse import unquote
+
+    files_map = _build_synthetic_four_way_files()
+    transport = _make_mock_weboperon_transport(files_map, job_id="bc_zip_dl_001")
+    client, tokens = _setup_app(tmp_path, transport)
+    h_admin = {"Authorization": f"Bearer {tokens['admin']}"}
+    h_analyst = {"Authorization": f"Bearer {tokens['analyst']}"}
+    h_viewer = {"Authorization": f"Bearer {tokens['viewer']}"}
+
+    # 同步 5 份标准报表入库
+    assert (
+        client.put(
+            "/api/v1/upstream/connections",
+            json={
+                "name": "wo-zip",
+                "base_url": "http://10.0.2.103",
+                "tenant_id": "tenant_a",
+                "username": "sync_bot",
+                "password": "SuperSecret#2026",
+            },
+            headers=h_admin,
+        ).status_code
+        == 200
+    )
+    r_sync = client.post("/api/v1/snapshots/sync", json={"target_month": "2026-12"}, headers=h_analyst)
+    assert r_sync.status_code == 201
+    ver_id = r_sync.json()["version"]["version_id"]
+
+    # 1. 全量打包下载（不传 report_keys / 空数组），全区权限 VIEWER 放行
+    r_all = client.post(f"/api/v1/snapshots/{ver_id}/download-zip", json={}, headers=h_viewer)
+    assert r_all.status_code == 200
+    assert r_all.headers["content-type"].startswith("application/zip")
+    disp_all = unquote(r_all.headers["content-disposition"])
+    assert f"零售原件_2026-12_全量{len(files_map)}表.zip" in disp_all
+    with zipfile.ZipFile(io.BytesIO(r_all.content), "r") as zf:
+        names_all = zf.namelist()
+        assert len(names_all) == len(files_map)
+        assert "2106-商品及会员自由查询.xlsx" in names_all
+        assert "4406-礼品核销-门店.xlsx" in names_all
+
+    # 2. 多选打包下载（含不存在的 key 自动忽略）
+    r_sel = client.post(
+        f"/api/v1/snapshots/{ver_id}/download-zip",
+        json={"report_keys": ["bi_2106_current", "bi_4406_current", "nonexistent_key"]},
+        headers=h_analyst,
+    )
+    assert r_sel.status_code == 200
+    disp_sel = unquote(r_sel.headers["content-disposition"])
+    assert "零售原件_2026-12_已选2表.zip" in disp_sel
+    with zipfile.ZipFile(io.BytesIO(r_sel.content), "r") as zf:
+        names_sel = zf.namelist()
+        assert names_sel == ["2106-商品及会员自由查询.xlsx", "4406-礼品核销-门店.xlsx"]
+
+    # 3. 所选键全不存在 -> 返回 400
+    r_empty = client.post(
+        f"/api/v1/snapshots/{ver_id}/download-zip",
+        json={"report_keys": ["does_not_exist_1", "does_not_exist_2"]},
+        headers=h_analyst,
+    )
+    assert r_empty.status_code == 400
+
+    # 4. 非法额外字段 -> extra="forbid" 返回 422；不存在的版本 -> 404
+    assert (
+        client.post(
+            f"/api/v1/snapshots/{ver_id}/download-zip",
+            json={"report_keys": [], "unexpected_field": True},
+            headers=h_analyst,
+        ).status_code
+        == 422
+    )
+    assert client.post("/api/v1/snapshots/ver_missing_999/download-zip", json={}, headers=h_analyst).status_code == 404
+
+    # 5. 受限运营负责人账号（scope_supervisors 非空）严禁下载全区原始报表 ZIP -> 403 中文提示
+    r_create_sup = client.post(
+        "/api/v1/admin/users",
+        headers=h_admin,
+        json={
+            "username": "sup_wang_zip",
+            "display_name": "王宇",
+            "password": "SupUser#2026",
+            "role": "ANALYST",
+            "scope_supervisors": ["王宇"],
+            "is_active": True,
+        },
+    )
+    assert r_create_sup.status_code == 201
+    sup_tok = client.post(
+        "/api/v1/auth/login",
+        json={"username": "sup_wang_zip", "password": "SupUser#2026"},
+    ).json()["access_token"]
+    h_sup = {"Authorization": f"Bearer {sup_tok}"}
+    r_forbidden = client.post(f"/api/v1/snapshots/{ver_id}/download-zip", json={}, headers=h_sup)
+    assert r_forbidden.status_code == 403
+    assert "运营负责人" in r_forbidden.json()["detail"]
+
+    # 6. 验证审计日志记录了 SNAPSHOT_ZIP_DOWNLOADED
+    logs = client.get("/api/v1/audit/logs?limit=20", headers=h_admin).json()["logs"]
+    zip_logs = [item for item in logs if item["action"] == "SNAPSHOT_ZIP_DOWNLOADED"]
+    assert len(zip_logs) >= 2
