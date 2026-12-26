@@ -13,8 +13,10 @@ __pycache__/
 !.env.example
 !deploy/.env.docker*.example
 
-# Runtime data & local databases (NEVER commit raw Excel/PII data)
+# Runtime data, offline bundles & local databases (NEVER commit raw Excel/PII data)
 data/
+dist/
+backup_*.sql
 *.db
 *.db-wal
 *.db-shm

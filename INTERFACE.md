@@ -204,7 +204,7 @@
     - `GET /api/v1/upstream/auto-sync`（全角色可读）、`PUT /api/v1/upstream/auto-sync`（仅 `ADMIN`，`AutoSyncConfigUpdateRequest(extra="forbid")`）、`POST /api/v1/upstream/auto-sync/run-now`（`ADMIN`/`ANALYST` 立即执行一次轮询检查）
     - `GET /api/v1/dashboard/multi-month-trend`（全角色可读，支持 `months` 逗号勾选及全量顶栏筛选，严格受 `scope_supervisors` 隔离，返回跨月 `Decimal` 环比 MoM、同比 YoY 与单月友好降级提示）
     - 应用 `lifespan` 挂载 `AutoSyncScheduler`：仅当 `cfg.auto_sync_background_enabled=True` 启动后台守护线程，退出时优雅停止
-- 启动入口：`backend/main.py`（暴露 `load_dotenv_file()` 与 `app`；启动时自动加载项目根目录 `.env` 且不覆盖显式进程环境变量，默认设置 `AUTO_SYNC_BACKGROUND_ENABLED=true`，支持引导初始管理员账号，生产模式缺失密码 fail-closed 不设弱默认密码）
+- 启动入口：`backend/main.py`（暴露 `load_dotenv_file()` 与 `app`；启动时自动加载项目根目录 `.env` 且不覆盖显式进程环境变量，默认设置 `AUTO_SYNC_BACKGROUND_ENABLED=true`，支持引导初始管理员账号，生产模式缺失密码 fail-closed 不设弱默认密码）；CORS 跨域读取同时兼容 `CORS_ALLOWED_ORIGINS`（标准键）与 `CORS_ALLOW_ORIGINS`（向后兼容）。
 
 ## 13. `core/rules_store.py`（R03）
 
@@ -317,3 +317,15 @@
 - 自助规则工作台（R05）：`RuleWorkbenchView.vue`（5 项口径开关、EC 13 类邀约白名单、门店归属覆写表、品牌合并/条线/渠道字典、红黄绿阈值联动、实时试算对比预览与历史规则一键回滚）；开发默认端口锁定 Vite `5175`、代理后端 `8015`。
 - 模型配置管理与多页保活（R08.1）：顶栏与「经营简报」均提供「模型配置」入口与 `ModelConfigModal.vue`（一键套用 `models.yaml` 预设、自定义地址/模型/加密密钥/思考深度/单价、连通探测、恢复默认与即时状态刷新）；`App.vue` 通过懒挂载 + `v-show` 保活 `DataCenterView` / `RuleWorkbenchView` / `AiBriefView` / 四页看板，保留规则草稿与后台进行中任务状态，登录/退出经会话 `key` 隔离重置；`DataCenterView.vue` 核对明细弹窗兼容识别旧版口径快照并提示点击「重算」升级。
 - 账号权限、自动同步调度与多月趋势（R09）：顶栏管理员专属「账号权限」入口与 `UserAccessModal.vue`（账号创建/编辑、角色分配、`scope_supervisors` 运营负责人多选勾选、密码重置与启停保护）；`DataCenterView.vue` 新增「定时自动同步调度」控制卡片（启用开关、间隔、时段窗口、立即检查拉取与东八区最近检查摘要）；顶栏新增「多月趋势」页签与 `MultiMonthTrendPage.vue`（对比月份勾选条、单月基线友好提示、双 ECharts 组合趋势图与月度对比明细表，同样保活并服从顶栏筛选与行级隔离）。
+
+## 22. `scripts/` 与 `deploy/` 容器化封板契约（R10）
+
+- `scripts/migrate_sqlite_to_pg.py`：
+  - 常量：`ALL_12_TABLES`（严格对齐 `core/db_models.py` 12 张核心表，PG16 归属 `schema="retail"`）
+  - 数据类：`TableMigrationStat`、`MigrationParityReport`、`MigrationReport`
+  - 核心函数：`migrate_sqlite_to_postgres(sqlite_path, target_url, *, truncate_target=False, dry_run=False, verify_only=False, master_key=None, allow_sqlite_target_for_test=False) -> MigrationReport`、`verify_migration_parity(sqlite_path, target_engine, *, master_key=None) -> MigrationParityReport`（原子事务写入 + 幂等 `ON CONFLICT DO NOTHING` + 12 张表 PG `serial` 序列同步 + 12 表行数/核心金额 `Decimal` 精确合计/AES-256-GCM 密文与可选解密冒烟/快照清单与文件 SHA-256 全量验真；CLI 强校验目标必须为 `postgresql+psycopg://`）。
+- `scripts/bootstrap_admin.py`：幂等创建或经 `--reset` 重置系统管理员账号（拒绝少于 8 位弱口令），供 `install.sh` 与运维命令行复用。
+- 单编排与脚本套件：
+  - 根目录统一单个 `docker-compose.yml`（严禁拆分 `docker-compose.prod.yml`）：`postgres:16.8-alpine`（仅绑 `127.0.0.1:${POSTGRES_PORT:-15435}:5432`）、`retailinsight-app:<APP_VERSION>`、`retailinsight-nginx:<APP_VERSION>`（映射 `${NGINX_HTTP_PORT:-8085}:80`），全绑定 `./data/` 与只读 `./config` 挂载；
+  - `deploy/{Dockerfile.app,Dockerfile.nginx,nginx/nginx.conf,.env.docker.example,ctl.sh,scripts/build_offline_bundle.ps1}`、`install.sh`、`scripts/dev_env.ps1`（自动递增避让 `8085`/`15435` 占用且强制跳过禁用端口 `80`/`8081`，同步写回 `.env` 与 `CORS_ALLOWED_ORIGINS`）；
+  - `tests_pg/`（`RETAILINSIGHT_PG_TEST_URL` 指向 `*_test` 专用库，未就绪时清晰 skip 并输出启动命令；就绪时全量验真 PG16 12 表建表与 `NUMERIC(18, scale)` 类型、24 表物化四方 6 位勾稽、RBAC 隔离、AST 派生列与迁移验真）。

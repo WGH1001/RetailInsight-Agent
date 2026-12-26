@@ -1,0 +1,99 @@
+# RetailInsight-Agent 统一单文件容器编排（postgres + app + nginx）
+# 规范：
+#   1. 本机与内网服务器共用本文件，通过根目录 .env 区分端口与安全模式（不拆分 docker-compose.prod.yml）；
+#   2. 本机默认 NGINX_HTTP_PORT=8085、POSTGRES_PORT=15435（scripts/dev_env.ps1 冲突自动递增避让并强制跳过 8081）；
+#   3. 服务器运行 ./install.sh 时自动将 NGINX_HTTP_PORT 写为 80；PostgreSQL 始终仅绑定 127.0.0.1，严禁暴露 0.0.0.0；
+#   4. 镜像 tag 严格固定为当前 APP_VERSION（严禁使用浮动标签或经 .env 动态覆盖）。
+name: retailinsight
+
+services:
+  postgres:
+    image: postgres:16.8-alpine
+    container_name: retailinsight-postgres
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      POSTGRES_USER: ${POSTGRES_USER:-retailinsight}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_DB: ${POSTGRES_DB:-retailinsight}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-15435}:5432"
+    volumes:
+      - ./data/pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-retailinsight} -d ${POSTGRES_DB:-retailinsight}"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 10s
+
+  app:
+    image: retailinsight-app:0.1.0
+    container_name: retailinsight-app
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.app
+    restart: unless-stopped
+    mem_limit: 1g
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      MODEL_ENV: ${MODEL_ENV:-prod}
+      PRIVATE_API_KEY: ${PRIVATE_API_KEY:-}
+      ZHIPU_API_KEY: ${ZHIPU_API_KEY:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      STRICT_INNER_MODEL_ONLY: ${STRICT_INNER_MODEL_ONLY:-true}
+      INNER_LLM_HOST_WHITELIST: ${INNER_LLM_HOST_WHITELIST:-}
+      LLM_TIMEOUT_SEC: ${LLM_TIMEOUT_SEC:-60}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-retailinsight}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-retailinsight}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
+      SNAPSHOTS_DIR: /app/data/snapshots
+      VAULT_MASTER_KEY: ${VAULT_MASTER_KEY:?VAULT_MASTER_KEY must be set}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY must be set}
+      PII_HASH_SALT: ${PII_HASH_SALT:?PII_HASH_SALT must be set}
+      BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:-admin}
+      BOOTSTRAP_ADMIN_DISPLAY_NAME: ${BOOTSTRAP_ADMIN_DISPLAY_NAME:-系统管理员}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+      DEFAULT_AREA_CODE: ${DEFAULT_AREA_CODE:-QY1201}
+      DEFAULT_REGION_NAME: ${DEFAULT_REGION_NAME:-东北区域}
+      MAX_EXCEL_FILE_MB: ${MAX_EXCEL_FILE_MB:-100}
+      MAX_ZIP_UNCOMPRESSED_MB: ${MAX_ZIP_UNCOMPRESSED_MB:-256}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://127.0.0.1:8085,http://localhost:8085}
+      AUTO_SYNC_BACKGROUND_ENABLED: ${AUTO_SYNC_BACKGROUND_ENABLED:-true}
+    volumes:
+      - ./data/app-data:/app/data
+      - ./config:/app/config:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8015/health', timeout=3)"]
+      interval: 10s
+      timeout: 4s
+      retries: 10
+      start_period: 20s
+
+  nginx:
+    image: retailinsight-nginx:0.1.0
+    container_name: retailinsight-nginx
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.nginx
+    restart: unless-stopped
+    mem_limit: 64m
+    ports:
+      - "${NGINX_HTTP_PORT:-8085}:80"
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - NGINX_ENVSUBST_FILTER=NGINX_CLIENT_MAX_BODY_MB
+      - NGINX_CLIENT_MAX_BODY_MB=${NGINX_CLIENT_MAX_BODY_MB:-260}
+    depends_on:
+      app:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 10s

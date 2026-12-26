@@ -181,11 +181,17 @@ def create_backend_app(
             auto_sync_scheduler.stop()
 
     app = FastAPI(title="RetailInsight-Agent", version=APP_VERSION, lifespan=_lifespan)
-    cors_raw = os.environ.get(
-        "CORS_ALLOW_ORIGINS",
-        "http://localhost:5175,http://127.0.0.1:5175,http://localhost:5173,http://127.0.0.1:5173"
-        if cfg.model_env.lower() != "prod"
-        else "",
+    cors_env_val = os.environ.get("CORS_ALLOWED_ORIGINS")
+    if cors_env_val is None or not cors_env_val.strip():
+        cors_env_val = os.environ.get("CORS_ALLOW_ORIGINS")
+    cors_raw = (
+        cors_env_val
+        if cors_env_val is not None and cors_env_val.strip()
+        else (
+            "http://localhost:5175,http://127.0.0.1:5175,http://localhost:5173,http://127.0.0.1:5173"
+            if cfg.model_env.lower() != "prod"
+            else ""
+        )
     ).strip()
     cors_origins = [x.strip() for x in cors_raw.split(",") if x.strip()]
     if cors_origins:
