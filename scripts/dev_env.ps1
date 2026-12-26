@@ -334,9 +334,32 @@ function Invoke-UpAction {
     try {
         $argsList = @("compose", "-f", "docker-compose.yml", "up", "-d")
         if ($Build) { $argsList += "--build" }
-        & docker @argsList
-        if ($LASTEXITCODE -ne 0) { return $LASTEXITCODE }
-        Write-Host "[OK] RetailInsight-Agent stack is starting at http://127.0.0.1:$resolvedNginx"
+        & docker @argsList | Out-Host
+        $composeExit = $LASTEXITCODE
+        if ($composeExit -ne 0) {
+            Write-Host "[FAIL] docker compose up failed with exit code $composeExit"
+            return $composeExit
+        }
+        Write-Host "[INFO] Waiting for http://127.0.0.1:$resolvedNginx/health (up to 90s)..."
+        $healthy = $false
+        $healthBody = ""
+        for ($i = 0; $i -lt 30; $i++) {
+            try {
+                $resp = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$resolvedNginx/health" -TimeoutSec 3 -ErrorAction Stop
+                if ($resp.StatusCode -eq 200) {
+                    $healthy = $true
+                    $healthBody = $resp.Content
+                    break
+                }
+            } catch {
+                Start-Sleep -Seconds 3
+            }
+        }
+        if (-not $healthy) {
+            Write-Host "[FAIL] Health probe timed out at http://127.0.0.1:$resolvedNginx/health"
+            return 1
+        }
+        Write-Host "[OK] RetailInsight-Agent is ready at http://127.0.0.1:$resolvedNginx -> $healthBody"
         return 0
     } finally {
         Pop-Location
@@ -346,7 +369,7 @@ function Invoke-UpAction {
 function Invoke-DownAction {
     Push-Location $RepoRoot
     try {
-        & docker compose -f docker-compose.yml down
+        & docker compose -f docker-compose.yml down | Out-Host
         return $LASTEXITCODE
     } finally {
         Pop-Location
@@ -358,7 +381,7 @@ function Invoke-StatusAction {
     $nginxPort = if ($envMap["NGINX_HTTP_PORT"] -match "^\d+$") { [int]$envMap["NGINX_HTTP_PORT"] } else { $DefaultNginxPort }
     Push-Location $RepoRoot
     try {
-        & docker compose -f docker-compose.yml ps 2>$null
+        & docker compose -f docker-compose.yml ps 2>$null | Out-Host
     } finally {
         Pop-Location
     }
@@ -375,7 +398,7 @@ function Invoke-StatusAction {
 function Invoke-LogsAction {
     Push-Location $RepoRoot
     try {
-        & docker compose -f docker-compose.yml logs -f --tail=100 $Service
+        & docker compose -f docker-compose.yml logs -f --tail=100 $Service | Out-Host
         return $LASTEXITCODE
     } finally {
         Pop-Location
