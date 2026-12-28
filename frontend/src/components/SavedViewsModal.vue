@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 import { api, ApiError } from "../api";
 import type { DashboardPageKey, SavedViewRecord, SavedViewSpec, UserProfile } from "../types";
 import { fmtShortTimeCn } from "../utils/format";
+import { useEscapeClose } from "../utils/useEscapeClose";
 
 const props = defineProps<{
   visible: boolean;
@@ -18,6 +19,11 @@ const emit = defineEmits<{
   (e: "apply-view", view: SavedViewRecord): void;
   (e: "refresh-views"): void;
 }>();
+
+useEscapeClose(
+  () => props.visible,
+  () => emit("close")
+);
 
 const PAGE_LABELS: Record<DashboardPageKey, string> = {
   overview: "数据概览",

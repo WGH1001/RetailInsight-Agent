@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { FilterOptionsResponse } from "../types";
+import { useEscapeClose } from "../utils/useEscapeClose";
 
 const props = defineProps<{
   visible: boolean;
@@ -9,6 +10,11 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: "close"): void;
 }>();
+
+useEscapeClose(
+  () => props.visible,
+  () => emit("close")
+);
 </script>
 
 <template>
@@ -44,11 +50,11 @@ const emit = defineEmits<{
           <li>
             <b>会员结构</b>：全量会员数取 <code>4104</code>（已剔除合计行防双算），消费与卡级同比取
             <code>4113</code> 当/同期；消费时长 400 天以上合并为「无效 (400天以上)」（<code>4302</code>
-            同源）；「金卡生日顾客人数」因 BI 无独立交叉数据源透明标 <code>—</code>，严禁倒推估算。
+            同源）；「金卡生日顾客人数」当前 BI 暂无独立交叉数据源，以 <code>—</code> 展示，不做估算推演。
           </li>
           <li>
             <b>会员资产</b>：储值充值取 <code>4404</code> 本金、提货取 <code>POS</code> 本金消费、储值余额取
-            <code>4404</code> 余额表；按客户拍板取消期初积分，统一按 <code>消化积分 ÷ 新增积分</code>
+            <code>4404</code> 余额表；取消期初积分，统一按 <code>消化积分 ÷ 新增积分</code>
             计算积分消化率；礼品核销取 <code>4406/4407</code>（已剔除「整体 - 汇总」末行），金卡生日礼品板块明确标注为「金卡+礼品参考（BI 暂无单独生日礼品维度）」。
           </li>
           <li>

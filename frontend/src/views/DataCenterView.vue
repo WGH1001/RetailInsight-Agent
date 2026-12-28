@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { api, ApiError } from "../api";
 import type {
   AutoSyncStatusResponse,
@@ -209,6 +209,16 @@ function formatFriendlyVersionLabel(v: SnapshotVersion | null | undefined): stri
   return formatHeroVersionTitle(v);
 }
 
+function titleContainsTime(v: SnapshotVersion): boolean {
+  const title = (v.title || "").trim();
+  if (!title) return false;
+  if (v.created_at) {
+    const shortTs = fmtShortTimeCn(v.created_at);
+    if (shortTs && title.includes(shortTs)) return true;
+  }
+  return /\d{2}-\d{2}\s+\d{2}:\d{2}/.test(title);
+}
+
 const defaultConn = computed<UpstreamConnection | null>(
   () => connections.value.find((c) => c.is_default) || connections.value[0] || null
 );
@@ -409,8 +419,19 @@ async function handleRunAutoSyncNow(): Promise<void> {
   }
 }
 
+function onDocKeydown(ev: KeyboardEvent): void {
+  if (ev.key === "Escape" && reconcileModalVersionId.value) {
+    reconcileModalVersionId.value = null;
+  }
+}
+
 onMounted(() => {
   void loadMeta();
+  document.addEventListener("keydown", onDocKeydown);
+});
+
+onBeforeUnmount(() => {
+  document.removeEventListener("keydown", onDocKeydown);
 });
 
 function showOk(text: string): void {
@@ -861,7 +882,7 @@ function onConnSaved(msg: string): void {
                   <div style="font-weight: 600">{{ v.title || v.version_id }}</div>
                   <div style="font-size: 11px; color: var(--muted)">
                     <code>{{ v.version_id }}</code>
-                    <span v-if="v.created_at"> · {{ fmtShortTimeCn(v.created_at) }}</span>
+                    <span v-if="v.created_at && !titleContainsTime(v)"> · {{ fmtShortTimeCn(v.created_at) }}</span>
                     <span v-if="v.upstream_job_id"> · {{ v.upstream_job_id }}</span>
                   </div>
                 </td>

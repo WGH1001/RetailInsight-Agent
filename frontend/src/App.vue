@@ -128,10 +128,12 @@ interface ViewUndoEntry {
   highlight: ViewHighlightRule | null;
   topN: number | null;
   explanation: string;
+  parseMode: string;
 }
 
 const nlBusy = ref(false);
 const nlExplanation = ref("");
+const nlParseMode = ref("");
 const nlWarnings = ref<string[]>([]);
 const nlError = ref("");
 const activeHighlight = ref<ViewHighlightRule | null>(null);
@@ -368,6 +370,7 @@ function selectPage(page: PageKey): void {
     activeHighlight.value = null;
     activeTopN.value = null;
     nlExplanation.value = "";
+    nlParseMode.value = "";
     nlWarnings.value = [];
     nlError.value = "";
   }
@@ -431,7 +434,9 @@ function resetFilters(): void {
   filterState.hide_closed_zero = true;
   activeHighlight.value = null;
   activeTopN.value = null;
+  undoStack.value = [];
   nlExplanation.value = "";
+  nlParseMode.value = "";
   nlWarnings.value = [];
   nlError.value = "";
   void loadCurrentDashboardPage();
@@ -444,7 +449,8 @@ function pushUndoSnapshot(): void {
     filters: { ...filterState },
     highlight: activeHighlight.value ? { ...activeHighlight.value } : null,
     topN: activeTopN.value,
-    explanation: nlExplanation.value
+    explanation: nlExplanation.value,
+    parseMode: nlParseMode.value
   });
   if (undoStack.value.length > 10) {
     undoStack.value.shift();
@@ -509,14 +515,32 @@ async function handleNlQuery(query: string): Promise<void> {
       JSON.stringify(nextHighlight) !== JSON.stringify(activeHighlight.value) ||
       nextTopN !== activeTopN.value;
 
+    const isPureReset =
+      Boolean(p.reset_filters) &&
+      p.line === null &&
+      p.supervisor === null &&
+      p.brand === null &&
+      p.biz_type === null &&
+      p.keyword === null &&
+      p.sort_by === null &&
+      p.highlight === null &&
+      p.top_n === null;
+
     if (changed) {
-      pushUndoSnapshot();
+      if (isPureReset) {
+        undoStack.value = [];
+      } else {
+        pushUndoSnapshot();
+      }
       activePage.value = nextPage;
       Object.assign(filterState, nextFilters);
       activeHighlight.value = nextHighlight;
       activeTopN.value = nextTopN;
       await loadCurrentDashboardPage();
+    } else if (isPureReset) {
+      undoStack.value = [];
     }
+    nlParseMode.value = res.parse_mode || "";
     nlExplanation.value = res.explanation || (changed ? "已更新分析视角。" : "未识别到视角变化，保持当前状态。");
     nlWarnings.value = res.warnings || [];
   } catch (err) {
@@ -534,6 +558,7 @@ function handleUndoView(): void {
   activeHighlight.value = prev.highlight;
   activeTopN.value = prev.topN;
   nlExplanation.value = prev.explanation;
+  nlParseMode.value = prev.parseMode;
   nlWarnings.value = [];
   nlError.value = "";
   void loadCurrentDashboardPage();
@@ -554,6 +579,7 @@ function handleApplySavedView(view: SavedViewRecord): void {
   activeHighlight.value = s.highlight || null;
   activeTopN.value = s.top_n || null;
   nlExplanation.value = `已切换至常用视角「${view.name}」`;
+  nlParseMode.value = "";
   nlWarnings.value = [];
   nlError.value = "";
   void loadCurrentDashboardPage();
@@ -666,6 +692,7 @@ onMounted(async () => {
           :can-undo="undoStack.length > 0"
           :saved-view-count="savedViews.length"
           :active-explanation="nlExplanation"
+          :parse-mode="nlParseMode"
           :active-warnings="nlWarnings"
           :active-error="nlError"
           :active-highlight="activeHighlight"
@@ -678,7 +705,10 @@ onMounted(async () => {
           @open-saved-views="openSavedViewsModal('list')"
           @clear-highlight="activeHighlight = null"
           @clear-top-n="activeTopN = null"
-          @clear-banner="nlExplanation = ''"
+          @clear-banner="
+            nlExplanation = '';
+            nlParseMode = '';
+          "
         />
 
         <div v-if="pageError" class="banner err">{{ pageError }}</div>

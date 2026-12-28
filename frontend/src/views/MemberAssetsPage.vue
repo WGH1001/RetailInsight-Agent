@@ -118,7 +118,9 @@ const giftGoldOption = computed(() =>
 
 const couponBarOption = computed<EChartsCoreOption>(() => {
   const t = props.theme;
-  const cats = [...(props.data.coupon_redemption?.categories || [])].reverse();
+  const cats = (props.data.coupon_redemption?.categories || [])
+    .map((c, origIdx) => ({ ...c, origIdx }))
+    .reverse();
   return {
     tooltip: {
       trigger: "axis",
@@ -139,11 +141,9 @@ const couponBarOption = computed<EChartsCoreOption>(() => {
         ].join("<br/>");
       }
     },
-    grid: { left: 86, right: 24, top: 14, bottom: 26 },
+    grid: { left: 88, right: 32, top: 14, bottom: 26 },
     xAxis: {
       type: "value",
-      name: "万元",
-      nameTextStyle: { color: t.axisText, fontSize: 11 },
       axisLabel: { color: t.axisText, fontSize: 11 },
       splitLine: { lineStyle: { color: t.gridLine, type: "dashed" } }
     },
@@ -158,10 +158,10 @@ const couponBarOption = computed<EChartsCoreOption>(() => {
         name: "带动销售额(万)",
         type: "bar",
         barMaxWidth: 20,
-        data: cats.map((c, idx) => ({
+        data: cats.map((c) => ({
           value: c.driven_sales_wan,
           itemStyle: {
-            color: t.series[idx % t.series.length],
+            color: t.series[c.origIdx % t.series.length],
             borderRadius: [0, 5, 5, 0]
           }
         }))
@@ -333,7 +333,7 @@ function sortArrow(col: string): string {
           <span class="pill">参与门店 {{ fmtNum(props.data.coupon_redemption.active_store_cnt) }} 家</span>
         </h2>
         <div style="display: flex; align-items: center; gap: 8px">
-          <small>券类别核销张数、带动业绩与撬动倍数（汇总后现算）</small>
+          <small>券类别核销张数、带动业绩（单位：万元）与撬动倍数</small>
           <button
             type="button"
             class="btn"

@@ -387,7 +387,7 @@ def render_brief_markdown(
         for item in vf:
             lines.append(f"- `{item['fact_id']}` **{item['label']}**（{item['scope']}）：{item['formatted']}")
 
-    lines.extend(["", "> 声明：所有指标均由确定性核算引擎基于脱敏数据精确计算，严禁大模型自行编造或推算数值。"])
+    lines.extend(["", "> 声明：所有指标均由确定性核算引擎基于脱敏数据精确计算并经事实核验。"])
     return "\n".join(lines) + "\n"
 
 

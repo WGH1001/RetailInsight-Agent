@@ -217,7 +217,7 @@ function sortArrow(col: string): string {
         <div class="k-sub">
           <span>
             有效回购率 <b>{{ fmtPct(props.data.kpis.birthday.repurchase_rate_pct) }}</b>
-            <span :class="yoyClass(props.data.kpis.birthday.repurchase_rate_yoy_pct)">
+            <span class="yoy-gap" :class="yoyClass(props.data.kpis.birthday.repurchase_rate_yoy_pct)">
               {{ fmtSignedPct(props.data.kpis.birthday.repurchase_rate_yoy_pct) }}
             </span>
           </span>

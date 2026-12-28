@@ -520,6 +520,10 @@ code {
   font-size: 18px;
 }
 
+.yoy-gap {
+  margin-left: 6px;
+}
+
 .up {
   color: var(--good) !important;
   font-weight: 600;

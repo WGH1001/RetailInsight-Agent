@@ -115,7 +115,7 @@ const trendOption = computed<EChartsCoreOption>(() => {
       textStyle: { color: t.axisText, fontSize: 12 },
       data: ["本期全渠道（2106）", "去年同期（2106同期）"]
     },
-    grid: { left: 50, right: 20, top: 38, bottom: 28 },
+    grid: { left: 50, right: 24, top: 46, bottom: 28 },
     xAxis: {
       type: "category",
       boundaryGap: false,
@@ -156,10 +156,16 @@ const trendOption = computed<EChartsCoreOption>(() => {
         markPoint:
           peakIdx >= 0
             ? {
-                symbol: "pin",
-                symbolSize: 44,
-                itemStyle: { color: t.deep },
-                label: { color: "#fff", fontSize: 10.5, formatter: () => `${fmtWan(peakVal, 1)}万` },
+                symbol: "roundRect",
+                symbolSize: [78, 24],
+                symbolOffset: [0, -16],
+                itemStyle: { color: t.deep, borderRadius: 12 },
+                label: {
+                  color: "#fff",
+                  fontSize: 11,
+                  fontWeight: 600,
+                  formatter: () => `${fmtWan(peakVal, 1)}万`
+                },
                 data: [{ name: "峰值", coord: [peakIdx, peakVal] }]
               }
             : undefined
@@ -180,10 +186,6 @@ const trendOption = computed<EChartsCoreOption>(() => {
 function sortArrow(col: string): string {
   if (props.filterState.sort_by !== col) return "";
   return props.filterState.sort_asc ? " ↑" : " ↓";
-}
-
-function printPage(): void {
-  window.print();
 }
 </script>
 
@@ -237,7 +239,7 @@ function printPage(): void {
             <span>
               <strong>{{ fmtNum(props.data.kpis.basket.atv_yuan, 0) }}</strong>
               <span class="sub-num">元</span>
-              <span :class="yoyClass(props.data.kpis.basket.atv_yoy_pct)">
+              <span class="yoy-gap" :class="yoyClass(props.data.kpis.basket.atv_yoy_pct)">
                 {{ fmtSignedPct(props.data.kpis.basket.atv_yoy_pct) }}
               </span>
             </span>
@@ -247,7 +249,7 @@ function printPage(): void {
             <span>
               <strong>{{ fmtNum(props.data.kpis.basket.upt, 2) }}</strong>
               <span class="sub-num">件</span>
-              <span :class="yoyClass(props.data.kpis.basket.upt_yoy_pct)">
+              <span class="yoy-gap" :class="yoyClass(props.data.kpis.basket.upt_yoy_pct)">
                 {{ fmtSignedPct(props.data.kpis.basket.upt_yoy_pct) }}
               </span>
             </span>
@@ -263,7 +265,7 @@ function printPage(): void {
             <span>
               <strong>{{ fmtNum(props.data.kpis.orders_quality.big_order_cnt) }}</strong>
               <span class="sub-num">笔</span>
-              <span :class="yoyClass(props.data.kpis.orders_quality.big_order_yoy_pct)">
+              <span class="yoy-gap" :class="yoyClass(props.data.kpis.orders_quality.big_order_yoy_pct)">
                 {{ fmtSignedPct(props.data.kpis.orders_quality.big_order_yoy_pct) }}
               </span>
             </span>
@@ -272,7 +274,7 @@ function printPage(): void {
             <span>一单四+</span>
             <span>
               <strong>{{ fmtPct(props.data.kpis.orders_quality.four_plus_rate_pct) }}</strong>
-              <span :class="yoyClass(props.data.kpis.orders_quality.four_plus_yoy_pct)">
+              <span class="yoy-gap" :class="yoyClass(props.data.kpis.orders_quality.four_plus_yoy_pct)">
                 {{ fmtSignedPct(props.data.kpis.orders_quality.four_plus_yoy_pct) }}
               </span>
             </span>
@@ -503,7 +505,6 @@ function printPage(): void {
             列设置 / 派生指标
             <span v-if="customBadge" class="pill" style="margin-left: 4px">{{ customBadge }}</span>
           </button>
-          <button type="button" class="btn" @click="printPage">打印</button>
           <button type="button" class="btn primary" :disabled="props.exporting" @click="emit('export-xlsx')">
             {{ props.exporting ? "导出中..." : "导出 Excel" }}
           </button>

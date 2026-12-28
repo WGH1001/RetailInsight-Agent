@@ -116,12 +116,12 @@ const salesComboOption = computed<EChartsCoreOption>(() => {
       }
     },
     legend: {
-      right: 12,
+      left: "center",
       top: 0,
       textStyle: { color: t.axisText, fontSize: 12 },
       data: ["当期达成(万)", "去年同期(万)", "目标完成率(%)"]
     },
-    grid: { left: 54, right: 54, top: 38, bottom: 28 },
+    grid: { left: 56, right: 56, top: 54, bottom: 28 },
     xAxis: {
       type: "category",
       data: pts.map((p) => p.month),
@@ -132,6 +132,7 @@ const salesComboOption = computed<EChartsCoreOption>(() => {
       {
         type: "value",
         name: "万元",
+        nameGap: 12,
         nameTextStyle: { color: t.axisText, fontSize: 11.5 },
         axisLabel: { color: t.axisText, fontSize: 11.5 },
         splitLine: { lineStyle: { color: t.gridLine, type: "dashed" } }
@@ -139,6 +140,7 @@ const salesComboOption = computed<EChartsCoreOption>(() => {
       {
         type: "value",
         name: "完成率%",
+        nameGap: 12,
         nameTextStyle: { color: t.axisText, fontSize: 11.5 },
         axisLabel: { color: t.axisText, fontSize: 11.5, formatter: "{value}%" },
         splitLine: { show: false }
@@ -182,15 +184,27 @@ const onlineAssetsOption = computed<EChartsCoreOption>(() => {
       trigger: "axis",
       backgroundColor: t.tooltipBg,
       borderWidth: 0,
-      textStyle: { color: t.tooltipText, fontSize: 12 }
+      textStyle: { color: t.tooltipText, fontSize: 12 },
+      formatter: (params: unknown) => {
+        const list = Array.isArray(params) ? params : [];
+        const idx = list[0]?.dataIndex ?? 0;
+        const p = pts[idx];
+        if (!p) return "";
+        return [
+          `<b>${p.month}（${p.period_start || ""} ～ ${p.period_end || ""}）</b>`,
+          `双商城业绩：<b>${fmtWan(p.mall_sales_wan)} 万元</b>（环比 ${fmtSignedPct(p.mall_mom_pct)} · 占总业绩 ${fmtPct(p.mall_share_pct)}）`,
+          `企微添加率：<b>${fmtPct(p.wecom_rate_pct)}</b>`,
+          `积分消化率：<b>${fmtPct(p.points_digestion_rate_pct)}</b>`
+        ].join("<br/>");
+      }
     },
     legend: {
-      right: 12,
+      left: "center",
       top: 0,
       textStyle: { color: t.axisText, fontSize: 12 },
       data: ["双商城业绩(万)", "企微添加率(%)", "积分消化率(%)"]
     },
-    grid: { left: 52, right: 52, top: 38, bottom: 28 },
+    grid: { left: 54, right: 54, top: 54, bottom: 28 },
     xAxis: {
       type: "category",
       data: pts.map((p) => p.month),
@@ -201,6 +215,7 @@ const onlineAssetsOption = computed<EChartsCoreOption>(() => {
       {
         type: "value",
         name: "万元",
+        nameGap: 12,
         nameTextStyle: { color: t.axisText, fontSize: 11.5 },
         axisLabel: { color: t.axisText, fontSize: 11.5 },
         splitLine: { lineStyle: { color: t.gridLine, type: "dashed" } }
@@ -208,6 +223,7 @@ const onlineAssetsOption = computed<EChartsCoreOption>(() => {
       {
         type: "value",
         name: "%",
+        nameGap: 12,
         nameTextStyle: { color: t.axisText, fontSize: 11.5 },
         axisLabel: { color: t.axisText, fontSize: 11.5, formatter: "{value}%" },
         splitLine: { show: false }

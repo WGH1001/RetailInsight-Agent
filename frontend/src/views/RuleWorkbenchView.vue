@@ -558,7 +558,7 @@ function pickupSourceLabel(src: string): string {
           <div class="caliber-grid">
             <div class="cal-card">
               <div class="cal-title">① 门店同期销售口径</div>
-              <small>客户默认拍板 2101 店铺明细（含撤店同期，与区域 100% 勾稽）</small>
+              <small>默认采用 2101 店铺明细（含撤店同期，与区域 100% 核对一致）</small>
               <div class="radio-group">
                 <label>
                   <input v-model="draft.caliber.prior_sales_source" type="radio" value="2101" :disabled="!canWrite" />

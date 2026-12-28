@@ -8,6 +8,7 @@ const props = defineProps<{
   canUndo: boolean;
   savedViewCount: number;
   activeExplanation: string;
+  parseMode?: string;
   activeWarnings: string[];
   activeError: string;
   activeHighlight: ViewHighlightRule | null;
@@ -15,6 +16,15 @@ const props = defineProps<{
   visibleHighlightHitCount: number;
   activeTopN: number | null;
 }>();
+
+function parseModeBadge(mode?: string): { text: string; isAi: boolean } | null {
+  if (!mode) return null;
+  if (mode === "llm") return { text: "AI解析", isAi: true };
+  if (mode === "deterministic" || mode === "deterministic_fallback") {
+    return { text: "规则解析", isAi: false };
+  }
+  return null;
+}
 
 const emit = defineEmits<{
   (e: "submit-query", query: string): void;
@@ -109,6 +119,14 @@ function runQuickPrompt(q: string): void {
     >
       <span v-if="props.activeExplanation" class="nl-exp">
         <b>当前视角：</b>{{ props.activeExplanation }}
+      </span>
+      <span
+        v-if="parseModeBadge(props.parseMode)"
+        class="nl-mode-pill"
+        :class="{ ai: parseModeBadge(props.parseMode)?.isAi }"
+        :title="parseModeBadge(props.parseMode)?.isAi ? '由企业大模型解析生成' : '由确定性规则引擎解析生成（零费用）'"
+      >
+        {{ parseModeBadge(props.parseMode)?.text }}
       </span>
       <span
         v-if="props.activeHighlight"
@@ -231,6 +249,23 @@ function runQuickPrompt(q: string): void {
 
 .nl-exp {
   color: var(--ink);
+}
+
+.nl-mode-pill {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.nl-mode-pill.ai {
+  background: var(--badge-bg);
+  color: var(--badge-fg);
+  border-color: var(--badge-bd);
 }
 
 .nl-tag {

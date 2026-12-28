@@ -12,6 +12,7 @@ import type {
   ReportLayoutPayload
 } from "../types";
 import { fmtNum } from "../utils/format";
+import { useEscapeClose } from "../utils/useEscapeClose";
 
 const PAGE_LABELS: Record<DashboardPageKey, string> = {
   overview: "数据概览",
@@ -33,6 +34,11 @@ const emit = defineEmits<{
   (e: "close"): void;
   (e: "updated", payload: ReportLayoutPayload): void;
 }>();
+
+useEscapeClose(
+  () => props.visible,
+  () => emit("close")
+);
 
 const activeTab = ref<"columns" | "derived">("columns");
 const busy = ref(false);

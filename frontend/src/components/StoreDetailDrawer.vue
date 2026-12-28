@@ -5,6 +5,7 @@ import { api, ApiError } from "../api";
 import type { ThemePreset } from "../themes";
 import type { StoreDetailResponse } from "../types";
 import { fmtNum, fmtPct, fmtSignedPct, fmtWan, yoyClass } from "../utils/format";
+import { useEscapeClose } from "../utils/useEscapeClose";
 import EChartBox from "./EChartBox.vue";
 
 const props = defineProps<{
@@ -16,6 +17,11 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: "close"): void;
 }>();
+
+useEscapeClose(
+  () => Boolean(props.storeName),
+  () => emit("close")
+);
 
 const loading = ref(false);
 const errorMsg = ref("");

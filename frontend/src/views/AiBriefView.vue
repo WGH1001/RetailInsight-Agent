@@ -31,6 +31,8 @@ const generating = ref<"" | "ai" | "rule">("");
 const pendingFilterReload = ref(false);
 const errorMsg = ref("");
 const noticeMsg = ref("");
+const bannerDismissed = ref(false);
+const factsExpanded = ref(false);
 const copyDone = ref(false);
 
 const currentRes = ref<AiBriefCurrentResponse | null>(null);
@@ -94,11 +96,40 @@ function priorityLabel(p: string): string {
   return "一般提醒";
 }
 
+function cleanCardDetail(text: string): string {
+  if (!text) return "";
+  return text.replace(/(?:[（(]\s*(?:\[F\d{3}\][\s、,，/]*)+\s*[）)]|\s*(?:\[F\d{3}\]\s*)+)(?=[。！？；，,.;!?\s]*$)/g, "").trim();
+}
+
+const mergedNoticeBanner = computed<{ kind: "ok" | "info"; text: string } | null>(() => {
+  if (bannerDismissed.value) return null;
+  const notice = noticeMsg.value.trim();
+  const fallback = (activeReport.value?.fallback_reason || "").trim();
+  if (notice && fallback) {
+    return { kind: "info", text: `${notice}；${fallback}` };
+  }
+  if (notice) {
+    return { kind: "ok", text: notice };
+  }
+  if (fallback) {
+    return { kind: "info", text: fallback };
+  }
+  return null;
+});
+
+watch(
+  () => activeReport.value?.id,
+  () => {
+    factsExpanded.value = false;
+  }
+);
+
 async function loadCurrentAndHistory(): Promise<void> {
   if (!props.filterState.version_id) return;
   loading.value = true;
   errorMsg.value = "";
   noticeMsg.value = "";
+  bannerDismissed.value = false;
   try {
     const [cur, hist] = await Promise.all([
       api.getCurrentAiBrief({ ...props.filterState }),
@@ -168,6 +199,7 @@ async function handleGenerate(forceDeterministic: boolean): Promise<void> {
   generating.value = forceDeterministic ? "rule" : "ai";
   errorMsg.value = "";
   noticeMsg.value = "";
+  bannerDismissed.value = false;
   try {
     const res = await api.generateAiBrief(
       { ...props.filterState },
@@ -178,7 +210,7 @@ async function handleGenerate(forceDeterministic: boolean): Promise<void> {
     noticeMsg.value =
       res.report.generation_mode === "llm"
         ? `已生成经营简报 #${res.report.id}（${res.report.model_name} · 费用 ¥${res.report.cost_rmb}）`
-        : `已通过确定性规则引擎生成经营简报 #${res.report.id}（零幻觉、零费用）`;
+        : `已通过确定性规则引擎生成经营简报 #${res.report.id}`;
     const hist = await api.listAiBriefHistory(props.filterState.version_id, 20);
     historyList.value = hist.reports;
   } catch (err) {
@@ -191,6 +223,7 @@ async function handleGenerate(forceDeterministic: boolean): Promise<void> {
 async function openHistoryReport(reportId: number): Promise<void> {
   loading.value = true;
   errorMsg.value = "";
+  bannerDismissed.value = false;
   try {
     const res = await api.getAiBriefDetail(reportId);
     activeReport.value = res.report;
@@ -270,9 +303,15 @@ async function handleExport(reportId?: number): Promise<void> {
     </div>
 
     <div v-if="errorMsg" class="banner err">{{ errorMsg }}</div>
-    <div v-if="noticeMsg" class="banner ok">{{ noticeMsg }}</div>
-    <div v-if="activeReport?.fallback_reason" class="banner">
-      {{ activeReport.fallback_reason }}
+    <div
+      v-if="mergedNoticeBanner"
+      class="banner banner-dismissible"
+      :class="mergedNoticeBanner.kind === 'ok' ? 'ok' : ''"
+    >
+      <span>{{ mergedNoticeBanner.text }}</span>
+      <button type="button" class="banner-close" title="关闭提示" aria-label="关闭提示" @click="bannerDismissed = true">
+        ×
+      </button>
     </div>
     <div v-if="!canUseLlm" class="banner">
       当前账号为只读权限：可查看历史简报、浏览实时异常扫描并使用「规则快速生成」，调用大模型生成需管理员或分析师权限。
@@ -395,7 +434,7 @@ async function handleExport(reportId?: number): Promise<void> {
                 <b>{{ h.title }}</b>
                 <span v-for="fid in h.fact_ids" :key="fid" class="fid-chip">{{ fid }}</span>
               </div>
-              <p>{{ h.detail }}</p>
+              <p>{{ cleanCardDetail(h.detail) }}</p>
             </div>
             <div v-if="activeReport.structured_brief.highlights.length === 0" class="muted-empty">暂无亮点条目</div>
           </div>
@@ -408,7 +447,7 @@ async function handleExport(reportId?: number): Promise<void> {
                 <b>{{ r.title }}</b>
                 <span v-for="fid in r.fact_ids" :key="fid" class="fid-chip">{{ fid }}</span>
               </div>
-              <p>{{ r.detail }}</p>
+              <p>{{ cleanCardDetail(r.detail) }}</p>
             </div>
             <div v-if="activeReport.structured_brief.risks.length === 0" class="muted-empty">
               当前筛选范围内未检出重点风险。
@@ -431,10 +470,31 @@ async function handleExport(reportId?: number): Promise<void> {
           </div>
         </div>
 
-        <!-- 引用事实锚点速查 -->
+        <!-- 引用事实锚点速查（默认折叠为单行核验摘要条，点击可展开） -->
         <div v-if="activeReport.fact_verification?.verified_facts?.length" class="verified-strip">
-          <div class="vs-title">已核验确定性事实锚点（严禁大模型编造）：</div>
-          <div class="vs-chips">
+          <button
+            type="button"
+            class="vs-toggle"
+            :aria-expanded="factsExpanded"
+            @click="factsExpanded = !factsExpanded"
+          >
+            <span class="vs-summary">
+              <span class="tag" :class="activeReport.fact_verification.passed ? 'ok' : 'err'">
+                {{ activeReport.fact_verification.passed ? "核验通过" : "待复核" }}
+              </span>
+              <span>
+                {{
+                  activeReport.fact_verification.passed
+                    ? "已通过确定性事实核验"
+                    : "已完成确定性事实核验（含待复核项）"
+                }}
+                · 共核对 <b>{{ activeReport.fact_verification.verified_facts.length }}</b> 项底数 /
+                <b>{{ activeReport.fact_verification.checked_numbers_count || 0 }}</b> 处数值
+              </span>
+            </span>
+            <span class="vs-chevron">{{ factsExpanded ? "收起明细 ▴" : "展开底数明细 ▾" }}</span>
+          </button>
+          <div v-if="factsExpanded" class="vs-chips">
             <span v-for="vf in activeReport.fact_verification.verified_facts" :key="vf.fact_id" class="vf-item">
               <code>{{ vf.fact_id }}</code>
               <span>{{ vf.label }}：</span>
@@ -801,20 +861,69 @@ async function handleExport(reportId?: number): Promise<void> {
   background: var(--soft);
   border: 1px dashed var(--line);
   border-radius: 10px;
-  padding: 10px 12px;
+  padding: 8px 12px;
 }
 
-.vs-title {
+.vs-toggle {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 2px 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  text-align: left;
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.vs-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vs-chevron {
   font-size: 12px;
-  font-weight: 700;
-  color: var(--muted);
-  margin-bottom: 6px;
+  color: var(--accent);
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .vs-chips {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+
+.banner-dismissible {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.banner-close {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 16px;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 6px;
+  opacity: 0.72;
+  flex: none;
+}
+
+.banner-close:hover {
+  opacity: 1;
+  background: rgba(0, 0, 0, 0.06);
 }
 
 .vf-item {

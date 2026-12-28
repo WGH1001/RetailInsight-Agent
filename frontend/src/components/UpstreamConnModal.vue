@@ -2,6 +2,7 @@
 import { ref, watch } from "vue";
 import { api, ApiError } from "../api";
 import type { UpstreamConnection } from "../types";
+import { useEscapeClose } from "../utils/useEscapeClose";
 
 const props = defineProps<{
   visible: boolean;
@@ -12,6 +13,11 @@ const emit = defineEmits<{
   (e: "close"): void;
   (e: "saved", msg: string): void;
 }>();
+
+useEscapeClose(
+  () => props.visible,
+  () => emit("close")
+);
 
 const authMode = ref<"api_key" | "password">("api_key");
 const name = ref("行者采集-生产");

@@ -3,6 +3,7 @@ import { computed, reactive, ref, watch } from "vue";
 import { api, ApiError } from "../api";
 import type { AdminUserRecord, UserRole } from "../types";
 import { fmtDateTimeCn } from "../utils/format";
+import { useEscapeClose } from "../utils/useEscapeClose";
 
 const props = defineProps<{
   visible: boolean;
@@ -11,6 +12,11 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: "close"): void;
 }>();
+
+useEscapeClose(
+  () => props.visible,
+  () => emit("close")
+);
 
 const loading = ref(false);
 const saving = ref(false);
