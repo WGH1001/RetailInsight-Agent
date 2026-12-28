@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
+import gc
+import hashlib
 import json
 from pathlib import Path
 import re
-from typing import Any, Mapping
+import threading
+from typing import Any, Iterator, Mapping
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -34,6 +38,22 @@ CARD_TIERS = ("黑金卡", "金卡", "银卡", "积分卡")
 DURATION_KEYS = ("6A", "6B", "6C", "invalid_400plus")
 
 _CLOSED_SUFFIX_RE = re.compile(r"(?:[-－—]撤|[（(]撤[)）])$")
+_VERSION_LOCKS_GUARD = threading.Lock()
+_VERSION_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _get_version_lock(lock_id: str) -> threading.Lock:
+    with _VERSION_LOCKS_GUARD:
+        lk = _VERSION_LOCKS.get(lock_id)
+        if lk is None:
+            lk = threading.Lock()
+            _VERSION_LOCKS[lock_id] = lk
+        return lk
+
+
+def _pg_advisory_key(namespace: str, key: str) -> int:
+    digest = hashlib.blake2b(f"{namespace}:{key}".encode("utf-8"), digest_size=8).digest()
+    return int.from_bytes(digest, byteorder="big", signed=True)
 
 
 class EtlError(RuntimeError):
@@ -118,6 +138,64 @@ class RetailEtlPipeline:
         self.engine = engine
         self.settings = settings
 
+    @contextmanager
+    def _acquire_version_lock(self, lock_id: str) -> Iterator[None]:
+        """按 version_id 维度加进程内互斥锁，并在 PostgreSQL 下叠加会话级 pg_advisory_lock 防止多 Worker 并发重复物化。"""
+        local_lock = _get_version_lock(lock_id)
+        local_lock.acquire()
+        pg_conn = None
+        pg_key = _pg_advisory_key("retailinsight_etl", lock_id)
+        try:
+            if self.engine.dialect.name == "postgresql":
+                pg_conn = self.engine.connect()
+                pg_conn.execute(text("SELECT pg_advisory_lock(:k)"), {"k": pg_key})
+                pg_conn.commit()
+            yield
+        finally:
+            if pg_conn is not None:
+                try:
+                    pg_conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": pg_key})
+                    pg_conn.commit()
+                except Exception:
+                    pass
+                finally:
+                    pg_conn.close()
+            local_lock.release()
+
+    def _get_existing_materialized_result(self, session: Session, version_id: str) -> MaterializeResult | None:
+        existing_stores = int(
+            session.execute(
+                select(func.count()).select_from(DimStoreORM).where(DimStoreORM.version_id == version_id)
+            ).scalar_one()
+            or 0
+        )
+        if existing_stores <= 0:
+            return None
+        existing_daily = int(
+            session.execute(
+                select(func.count())
+                .select_from(FactStoreDailySalesORM)
+                .where(FactStoreDailySalesORM.version_id == version_id)
+            ).scalar_one()
+            or 0
+        )
+        existing_seg = int(
+            session.execute(
+                select(func.count())
+                .select_from(FactMemberSegmentORM)
+                .where(FactMemberSegmentORM.version_id == version_id)
+            ).scalar_one()
+            or 0
+        )
+        return MaterializeResult(
+            version_id=version_id,
+            store_count=existing_stores,
+            daily_row_count=existing_daily,
+            segment_row_count=existing_seg,
+            parsed_report_count=0,
+            already_materialized=True,
+        )
+
     def is_materialized(self, version_id: str) -> bool:
         with Session(self.engine) as session:
             cnt = session.execute(
@@ -126,7 +204,7 @@ class RetailEtlPipeline:
             return int(cnt or 0) > 0
 
     def ensure_coupon_4411_materialized(self, version_id: str) -> int:
-        """为旧已物化快照按需快速补刷 bi_4411_current 券核销切片（仅解析单表，幂等）。"""
+        """为旧已物化快照按需快速补刷 bi_4411_current 券核销切片（仅解析单表，并发互斥且幂等）。"""
         with Session(self.engine) as session:
             existing_cnt = int(
                 session.execute(
@@ -141,92 +219,108 @@ class RetailEtlPipeline:
             )
             if existing_cnt > 0:
                 return 0
-            ver = session.execute(
-                select(DatasetVersionORM).where(DatasetVersionORM.version_id == version_id)
-            ).scalar_one_or_none()
-            if ver is None:
-                return 0
-            f_row = session.execute(
-                select(DatasetFileORM).where(
-                    DatasetFileORM.version_id == version_id,
-                    DatasetFileORM.report_key == "bi_4411_current",
-                    DatasetFileORM.parse_status == "ok",
-                )
-            ).scalar_one_or_none()
-            if f_row is None:
-                return 0
-            fpath = Path(ver.snapshot_dir) / f_row.filename
-            if not fpath.is_file():
-                return 0
-            dim_stores = set(
-                session.execute(
-                    select(DimStoreORM.store_name).where(DimStoreORM.version_id == version_id)
-                ).scalars().all()
-            )
-            area_code = ver.area_code or self.settings.default_area_code
 
-        parsed_4411 = parse_report_file(
-            "bi_4411_current",
-            fpath,
-            pii_salt=self.settings.pii_hash_salt,
-            target_region=self.settings.default_region_name,
-            area_code=area_code,
-        )
-        agg: dict[tuple[str, str], dict[str, Any]] = {}
-        for rec in parsed_4411.records:
-            st = (rec.get("store_name") or "").strip()
-            if not st or (dim_stores and st not in dim_stores):
-                continue
-            cat = (str(rec.get("coupon_category") or "").strip() or "未分类券")[:32]
-            k = (st, cat)
-            if k not in agg:
-                agg[k] = {
-                    "member_cnt": 0,
-                    "buyer_cnt": 0,
-                    "contrib_yuan": Decimal("0"),
-                    "prior_member_cnt": 0,
-                    "prior_buyer_cnt": 0,
-                    "prior_contrib_yuan": Decimal("0"),
-                }
-            b = agg[k]
-            b["member_cnt"] += int(rec.get("redeemed_cnt") or 0)
-            b["buyer_cnt"] += _round_int(rec["coupon_amount_wan"] * Decimal("1000000"))
-            b["contrib_yuan"] += rec["driven_sales_wan"] * WAN_TO_YUAN
-            b["prior_member_cnt"] += int(rec.get("prior_redeemed_cnt") or 0)
-            b["prior_buyer_cnt"] += _round_int(rec["prior_coupon_amount_wan"] * Decimal("1000000"))
-            b["prior_contrib_yuan"] += rec["prior_driven_sales_wan"] * WAN_TO_YUAN
-
-        orms: list[FactMemberSegmentORM] = []
-        for (st, cat), v in sorted(agg.items()):
-            if (
-                v["member_cnt"] == 0
-                and v["buyer_cnt"] == 0
-                and v["prior_member_cnt"] == 0
-                and v["prior_buyer_cnt"] == 0
-                and v["contrib_yuan"] == Decimal("0")
-                and v["prior_contrib_yuan"] == Decimal("0")
-            ):
-                continue
-            orms.append(
-                FactMemberSegmentORM(
-                    version_id=version_id,
-                    store_name=st,
-                    segment_type="coupon_4411",
-                    segment_key=cat,
-                    member_cnt=int(v["member_cnt"]),
-                    buyer_cnt=int(v["buyer_cnt"]),
-                    contrib_yuan=_q2_str(v["contrib_yuan"]),
-                    prior_member_cnt=int(v["prior_member_cnt"]),
-                    prior_buyer_cnt=int(v["prior_buyer_cnt"]),
-                    prior_contrib_yuan=_q2_str(v["prior_contrib_yuan"]),
+        with self._acquire_version_lock(f"coupon4411:{version_id}"):
+            with Session(self.engine) as session:
+                existing_cnt = int(
+                    session.execute(
+                        select(func.count())
+                        .select_from(FactMemberSegmentORM)
+                        .where(
+                            FactMemberSegmentORM.version_id == version_id,
+                            FactMemberSegmentORM.segment_type == "coupon_4411",
+                        )
+                    ).scalar_one()
+                    or 0
                 )
+                if existing_cnt > 0:
+                    return 0
+                ver = session.execute(
+                    select(DatasetVersionORM).where(DatasetVersionORM.version_id == version_id)
+                ).scalar_one_or_none()
+                if ver is None:
+                    return 0
+                f_row = session.execute(
+                    select(DatasetFileORM).where(
+                        DatasetFileORM.version_id == version_id,
+                        DatasetFileORM.report_key == "bi_4411_current",
+                        DatasetFileORM.parse_status == "ok",
+                    )
+                ).scalar_one_or_none()
+                if f_row is None:
+                    return 0
+                fpath = Path(ver.snapshot_dir) / f_row.filename
+                if not fpath.is_file():
+                    return 0
+                dim_stores = set(
+                    session.execute(
+                        select(DimStoreORM.store_name).where(DimStoreORM.version_id == version_id)
+                    ).scalars().all()
+                )
+                area_code = ver.area_code or self.settings.default_area_code
+
+            parsed_4411 = parse_report_file(
+                "bi_4411_current",
+                fpath,
+                pii_salt=self.settings.pii_hash_salt,
+                target_region=self.settings.default_region_name,
+                area_code=area_code,
             )
-        if not orms:
-            return 0
-        with Session(self.engine) as session:
-            session.add_all(orms)
-            session.commit()
-        return len(orms)
+            agg: dict[tuple[str, str], dict[str, Any]] = {}
+            for rec in parsed_4411.records:
+                st = (rec.get("store_name") or "").strip()
+                if not st or (dim_stores and st not in dim_stores):
+                    continue
+                cat = (str(rec.get("coupon_category") or "").strip() or "未分类券")[:32]
+                k = (st, cat)
+                if k not in agg:
+                    agg[k] = {
+                        "member_cnt": 0,
+                        "buyer_cnt": 0,
+                        "contrib_yuan": Decimal("0"),
+                        "prior_member_cnt": 0,
+                        "prior_buyer_cnt": 0,
+                        "prior_contrib_yuan": Decimal("0"),
+                    }
+                b = agg[k]
+                b["member_cnt"] += int(rec.get("redeemed_cnt") or 0)
+                b["buyer_cnt"] += _round_int(rec["coupon_amount_wan"] * Decimal("1000000"))
+                b["contrib_yuan"] += rec["driven_sales_wan"] * WAN_TO_YUAN
+                b["prior_member_cnt"] += int(rec.get("prior_redeemed_cnt") or 0)
+                b["prior_buyer_cnt"] += _round_int(rec["prior_coupon_amount_wan"] * Decimal("1000000"))
+                b["prior_contrib_yuan"] += rec["prior_driven_sales_wan"] * WAN_TO_YUAN
+
+            orms: list[FactMemberSegmentORM] = []
+            for (st, cat), v in sorted(agg.items()):
+                if (
+                    v["member_cnt"] == 0
+                    and v["buyer_cnt"] == 0
+                    and v["prior_member_cnt"] == 0
+                    and v["prior_buyer_cnt"] == 0
+                    and v["contrib_yuan"] == Decimal("0")
+                    and v["prior_contrib_yuan"] == Decimal("0")
+                ):
+                    continue
+                orms.append(
+                    FactMemberSegmentORM(
+                        version_id=version_id,
+                        store_name=st,
+                        segment_type="coupon_4411",
+                        segment_key=cat,
+                        member_cnt=int(v["member_cnt"]),
+                        buyer_cnt=int(v["buyer_cnt"]),
+                        contrib_yuan=_q2_str(v["contrib_yuan"]),
+                        prior_member_cnt=int(v["prior_member_cnt"]),
+                        prior_buyer_cnt=int(v["prior_buyer_cnt"]),
+                        prior_contrib_yuan=_q2_str(v["prior_contrib_yuan"]),
+                    )
+                )
+            if not orms:
+                return 0
+            with Session(self.engine) as session:
+                session.add_all(orms)
+                session.commit()
+            return len(orms)
 
     def materialize_version(
         self,
@@ -235,74 +329,66 @@ class RetailEtlPipeline:
         parsed_reports: Mapping[str, ParsedReportResult] | None = None,
         force: bool = False,
     ) -> MaterializeResult:
-        with Session(self.engine) as session:
-            ver = session.execute(
-                select(DatasetVersionORM).where(DatasetVersionORM.version_id == version_id)
-            ).scalar_one_or_none()
-            if ver is None:
-                raise EtlError(f"Dataset version not found: {version_id}")
-            if not force:
-                existing_stores = int(
-                    session.execute(
-                        select(func.count()).select_from(DimStoreORM).where(DimStoreORM.version_id == version_id)
-                    ).scalar_one()
-                    or 0
-                )
-                if existing_stores > 0:
-                    existing_daily = int(
-                        session.execute(
-                            select(func.count())
-                            .select_from(FactStoreDailySalesORM)
-                            .where(FactStoreDailySalesORM.version_id == version_id)
-                        ).scalar_one()
-                        or 0
+        # 锁前快速路径：常规读请求命中已物化版本直接返回，零锁竞争
+        if not force:
+            with Session(self.engine) as session:
+                ver = session.execute(
+                    select(DatasetVersionORM).where(DatasetVersionORM.version_id == version_id)
+                ).scalar_one_or_none()
+                if ver is None:
+                    raise EtlError(f"Dataset version not found: {version_id}")
+                fast_res = self._get_existing_materialized_result(session, version_id)
+                if fast_res is not None:
+                    return fast_res
+
+        with self._acquire_version_lock(version_id):
+            with Session(self.engine) as session:
+                ver = session.execute(
+                    select(DatasetVersionORM).where(DatasetVersionORM.version_id == version_id)
+                ).scalar_one_or_none()
+                if ver is None:
+                    raise EtlError(f"Dataset version not found: {version_id}")
+                # Double-check：拿锁后再次核验是否已被并发请求/另一 Worker 完成物化
+                if not force:
+                    existing_res = self._get_existing_materialized_result(session, version_id)
+                    if existing_res is not None:
+                        return existing_res
+
+                file_rows = session.execute(
+                    select(DatasetFileORM).where(
+                        DatasetFileORM.version_id == version_id,
+                        DatasetFileORM.parse_status == "ok",
                     )
-                    existing_seg = int(
-                        session.execute(
-                            select(func.count())
-                            .select_from(FactMemberSegmentORM)
-                            .where(FactMemberSegmentORM.version_id == version_id)
-                        ).scalar_one()
-                        or 0
-                    )
-                    return MaterializeResult(
-                        version_id=version_id,
-                        store_count=existing_stores,
-                        daily_row_count=existing_daily,
-                        segment_row_count=existing_seg,
-                        parsed_report_count=0,
-                        already_materialized=True,
-                    )
+                ).scalars().all()
+                snapshot_dir = Path(ver.snapshot_dir)
+                area_code = ver.area_code or self.settings.default_area_code
 
-            file_rows = session.execute(
-                select(DatasetFileORM).where(
-                    DatasetFileORM.version_id == version_id,
-                    DatasetFileORM.parse_status == "ok",
-                )
-            ).scalars().all()
-            snapshot_dir = Path(ver.snapshot_dir)
-            area_code = ver.area_code or self.settings.default_area_code
+            parsed_internally = parsed_reports is None
+            parsed: dict[str, ParsedReportResult] = {}
+            try:
+                if parsed_reports is not None:
+                    parsed = dict(parsed_reports)
+                else:
+                    for f_row in file_rows:
+                        fpath = snapshot_dir / f_row.filename
+                        if not fpath.is_file():
+                            continue
+                        parsed[f_row.report_key] = parse_report_file(
+                            f_row.report_key,
+                            fpath,
+                            pii_salt=self.settings.pii_hash_salt,
+                            target_region=self.settings.default_region_name,
+                            area_code=area_code,
+                        )
 
-        if parsed_reports is not None:
-            parsed = dict(parsed_reports)
-        else:
-            parsed = {}
-            for f_row in file_rows:
-                fpath = snapshot_dir / f_row.filename
-                if not fpath.is_file():
-                    continue
-                parsed[f_row.report_key] = parse_report_file(
-                    f_row.report_key,
-                    fpath,
-                    pii_salt=self.settings.pii_hash_salt,
-                    target_region=self.settings.default_region_name,
-                    area_code=area_code,
-                )
+                if not parsed:
+                    raise EtlError(f"No parsed reports available to materialize for version {version_id}")
 
-        if not parsed:
-            raise EtlError(f"No parsed reports available to materialize for version {version_id}")
-
-        return self._write_facts(version_id=version_id, parsed=parsed, force=force)
+                return self._write_facts(version_id=version_id, parsed=parsed, force=force)
+            finally:
+                if parsed_internally and parsed:
+                    parsed.clear()
+                    gc.collect()
 
     def _write_facts(
         self,

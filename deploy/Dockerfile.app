@@ -32,4 +32,4 @@ USER 10001
 
 EXPOSE 8015
 
-CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8015", "--workers", "1"]
+CMD ["sh", "-c", "exec uvicorn backend.main:app --host 0.0.0.0 --port 8015 --workers ${UVICORN_WORKERS:-2}"]

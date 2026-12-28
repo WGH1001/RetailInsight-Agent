@@ -156,6 +156,7 @@ class LLMResponse:
     cost_rmb: Decimal
     latency_ms: int
     raw_finish_reason: str = ""
+    reasoning_tokens: int = 0
 
 
 def sanitize_text(text: str, extra_secrets: Sequence[str] = ()) -> str:
@@ -922,6 +923,8 @@ class LLMGateway:
                     p_tok = int(usage.get("prompt_tokens") or 0)
                     c_tok = int(usage.get("completion_tokens") or 0)
                     t_tok = int(usage.get("total_tokens") or (p_tok + c_tok))
+                    c_details = usage.get("completion_tokens_details")
+                    r_tok = int(c_details.get("reasoning_tokens") or 0) if isinstance(c_details, Mapping) else 0
                     cost = calculate_cost_rmb(
                         prompt_tokens=p_tok,
                         completion_tokens=c_tok,
@@ -939,6 +942,7 @@ class LLMGateway:
                         cost_rmb=cost,
                         latency_ms=latency_ms,
                         raw_finish_reason=finish_reason,
+                        reasoning_tokens=r_tok,
                     )
                 except LLMGatewayError:
                     raise
@@ -982,7 +986,7 @@ class LLMGateway:
         env_name: str | None = None,
         model_alias: str | None = None,
         temperature: float | None = 0.1,
-        max_tokens: int = 2000,
+        max_tokens: int = 8192,
         max_retries: int = 2,
     ) -> tuple[TModel, LLMResponse]:
         """调用大模型并按 Pydantic Schema 强校验，格式/字段错误时自动回灌精准报错自愈（最多 max_retries 轮）。"""
@@ -992,6 +996,7 @@ class LLMGateway:
         ]
         total_prompt = 0
         total_completion = 0
+        total_reasoning = 0
         total_cost = Decimal("0.0000")
         total_latency = 0
         last_err_msg = ""
@@ -1007,10 +1012,18 @@ class LLMGateway:
             )
             total_prompt += resp.prompt_tokens
             total_completion += resp.completion_tokens
+            total_reasoning += resp.reasoning_tokens
             total_cost = (total_cost + resp.cost_rmb).quantize(_COST_QUANT, rounding=ROUND_HALF_UP)
             total_latency += resp.latency_ms
 
             try:
+                if not resp.content.strip():
+                    raise ValueError(
+                        "Empty model response "
+                        f"(finish_reason={resp.raw_finish_reason or 'unknown'}, "
+                        f"completion_tokens={resp.completion_tokens}, "
+                        f"reasoning_tokens={resp.reasoning_tokens})"
+                    )
                 raw_json = _extract_json_payload(resp.content)
                 parsed_obj = json.loads(raw_json)
                 validated = schema_cls.model_validate(parsed_obj)
@@ -1024,19 +1037,21 @@ class LLMGateway:
                     cost_rmb=total_cost,
                     latency_ms=total_latency,
                     raw_finish_reason=resp.raw_finish_reason,
+                    reasoning_tokens=total_reasoning,
                 )
                 return validated, agg_resp
             except (ValueError, ValidationError, json.JSONDecodeError) as exc:
                 last_err_msg = str(exc)[:600]
                 if attempt >= max_retries:
                     break
-                convo.append({"role": "assistant", "content": resp.content})
+                if resp.content.strip():
+                    convo.append({"role": "assistant", "content": resp.content})
                 convo.append(
                     {
                         "role": "user",
                         "content": (
                             f"你刚才返回的 JSON 未通过严格 Schema 校验，错误信息如下：\n{last_err_msg}\n"
-                            "请严格修复上述字段结构与类型，仅返回合法 JSON 对象，不要包含额外字段或解释。"
+                            "请严格修复上述字段结构与类型，精简推理并仅返回合法 JSON 对象，不要包含额外字段或解释。"
                         ),
                     }
                 )

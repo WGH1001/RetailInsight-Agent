@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import gc
 import io
 import json
 import os
@@ -224,6 +225,7 @@ class SnapshotService:
         settings: AppSettings,
         master_key: str | None = None,
         transport_factory: Callable[[str], httpx.BaseTransport | None] | None = None,
+        etl_pipeline: Any | None = None,
     ) -> None:
         self.engine = engine
         self.settings = settings
@@ -231,6 +233,7 @@ class SnapshotService:
         self.snapshots_root = Path(settings.snapshots_dir).resolve()
         self.snapshots_root.mkdir(parents=True, exist_ok=True)
         self._transport_factory = transport_factory
+        self._etl_pipeline = etl_pipeline
 
     def _audit(
         self,
@@ -749,47 +752,61 @@ class SnapshotService:
             manual_kind=manual_kind,
         )
 
-        with Session(self.engine) as session:
-            if activate and ver_status == "ready":
-                session.execute(update(DatasetVersionORM).values(is_active=False))
-            ver_orm = DatasetVersionORM(
-                version_id=version_id,
-                title=resolved_title[:128],
-                source_type=source_type,
-                upstream_job_id=upstream_job_id,
-                target_month=resolved_month,
-                period_start=period_start,
-                period_end=period_end,
-                area_code=area_code,
-                status=ver_status,
-                is_active=bool(activate and ver_status == "ready"),
-                snapshot_dir=str(raw_dir),
-                manifest_json=json.dumps(manifest, ensure_ascii=False),
-                reconciliation_json=json.dumps(recon, ensure_ascii=False),
-                created_by=actor_username,
-            )
-            session.add(ver_orm)
-            for f_orm in file_orms:
-                session.add(f_orm)
-            self._audit(
-                session,
-                actor_username=actor_username,
-                actor_role=actor_role,
-                action="SNAPSHOT_CREATED",
-                target_type="dataset_version",
-                target_id=version_id,
-                detail={
-                    "source_type": source_type,
-                    "upstream_job_id": upstream_job_id,
-                    "parsed_ok_count": len(parsed_ok),
-                    "parsed_failed_count": failed_count,
-                    "reconciliation_passed": bool(recon.get("all_passed")),
-                    **(dict(extra_audit) if extra_audit else {}),
-                },
-            )
-            session.commit()
-            session.refresh(ver_orm)
-            return self._version_to_dict(ver_orm, file_orms)
+        try:
+            with Session(self.engine) as session:
+                if activate and ver_status == "ready":
+                    session.execute(update(DatasetVersionORM).values(is_active=False))
+                ver_orm = DatasetVersionORM(
+                    version_id=version_id,
+                    title=resolved_title[:128],
+                    source_type=source_type,
+                    upstream_job_id=upstream_job_id,
+                    target_month=resolved_month,
+                    period_start=period_start,
+                    period_end=period_end,
+                    area_code=area_code,
+                    status=ver_status,
+                    is_active=bool(activate and ver_status == "ready"),
+                    snapshot_dir=str(raw_dir),
+                    manifest_json=json.dumps(manifest, ensure_ascii=False),
+                    reconciliation_json=json.dumps(recon, ensure_ascii=False),
+                    created_by=actor_username,
+                )
+                session.add(ver_orm)
+                for f_orm in file_orms:
+                    session.add(f_orm)
+                self._audit(
+                    session,
+                    actor_username=actor_username,
+                    actor_role=actor_role,
+                    action="SNAPSHOT_CREATED",
+                    target_type="dataset_version",
+                    target_id=version_id,
+                    detail={
+                        "source_type": source_type,
+                        "upstream_job_id": upstream_job_id,
+                        "parsed_ok_count": len(parsed_ok),
+                        "parsed_failed_count": failed_count,
+                        "reconciliation_passed": bool(recon.get("all_passed")),
+                        **(dict(extra_audit) if extra_audit else {}),
+                    },
+                )
+                session.commit()
+                session.refresh(ver_orm)
+                version_dict = self._version_to_dict(ver_orm, file_orms)
+
+            # 入库即物化：直接复用内存中已解析好的 24 表结果，消除二次解析 Excel 带来的 CPU/内存峰值
+            if self._etl_pipeline is not None and ver_status == "ready" and parsed_ok:
+                self._etl_pipeline.materialize_version(
+                    version_id,
+                    parsed_reports=parsed_ok,
+                    force=False,
+                )
+            return version_dict
+        finally:
+            parsed_ok.clear()
+            del parsed_ok
+            gc.collect()
 
     # ------------------------------------------------------------------
     # 版本查询、激活切换、安全删除与原件只读路径解析

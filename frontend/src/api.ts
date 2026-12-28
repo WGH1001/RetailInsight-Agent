@@ -74,6 +74,53 @@ export function setStoredToken(token: string): void {
   }
 }
 
+const HTML_BODY_RE = /<!doctype\s+html|<html[\s>]|<head[\s>]|<body[\s>]|<title[\s>]/i;
+
+export function formatHttpErrorDetail(status: number, rawBody: string, fallbackPrefix = "请求失败"): string {
+  const trimmed = (rawBody || "").trim();
+  if (trimmed) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object" && "detail" in parsed) {
+        const d = (parsed as { detail: unknown }).detail;
+        if (typeof d === "string" && d.trim()) return d.trim();
+        if (Array.isArray(d)) {
+          const msgs = d
+            .map((item) => (typeof item === "object" && item && "msg" in item ? String((item as { msg: unknown }).msg) : String(item)))
+            .filter(Boolean);
+          if (msgs.length > 0) return msgs.join("；");
+        }
+      }
+    } catch {
+      // non-JSON response (e.g. Nginx HTML error page)
+    }
+  }
+
+  const isHtml = HTML_BODY_RE.test(trimmed);
+  if (status === 504) {
+    return "网关超时（504）：后台仍在处理数据计算，请稍后刷新查看";
+  }
+  if (status === 502) {
+    return "后端服务暂不可达（502），请稍候重试";
+  }
+  if (status === 503) {
+    return "后端服务暂不可用（503），服务可能正在启动或重启，请稍候重试";
+  }
+  if (status === 413) {
+    return "上传文件体积超出网关限制（413），请检查文件大小后重试";
+  }
+  if (isHtml) {
+    if (status === 500) {
+      return "服务器内部处理异常（500），请稍候重试或联系管理员查看日志";
+    }
+    return `${fallbackPrefix}（HTTP ${status}）：服务返回异常页面，请稍候重试`;
+  }
+  if (trimmed) {
+    return trimmed.length > 300 ? `${trimmed.slice(0, 300)}...` : trimmed;
+  }
+  return `${fallbackPrefix}（HTTP ${status}）`;
+}
+
 async function requestJson<T>(path: string, init: RequestInit = {}, auth = true): Promise<T> {
   const headers = new Headers(init.headers || {});
   if (auth) {
@@ -89,22 +136,15 @@ async function requestJson<T>(path: string, init: RequestInit = {}, auth = true)
     if (onUnauthorizedCb) onUnauthorizedCb();
   }
   const text = await resp.text();
-  let parsed: unknown = null;
-  if (text) {
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      parsed = { detail: text };
-    }
-  }
   if (!resp.ok) {
-    const detail =
-      typeof parsed === "object" && parsed && "detail" in parsed
-        ? String((parsed as { detail: unknown }).detail)
-        : `请求失败 (HTTP ${resp.status})`;
-    throw new ApiError(resp.status, detail);
+    throw new ApiError(resp.status, formatHttpErrorDetail(resp.status, text, "请求失败"));
   }
-  return parsed as T;
+  if (!text) return null as T;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new ApiError(resp.status, formatHttpErrorDetail(resp.status, text, "响应解析失败"));
+  }
 }
 
 async function downloadBinary(path: string, fallbackName: string, init: RequestInit = {}): Promise<void> {
@@ -122,18 +162,7 @@ async function downloadBinary(path: string, fallbackName: string, init: RequestI
   }
   if (!resp.ok) {
     const txt = await resp.text();
-    let msg = txt || `下载失败 (HTTP ${resp.status})`;
-    if (txt) {
-      try {
-        const parsed = JSON.parse(txt);
-        if (parsed && typeof parsed === "object" && "detail" in parsed) {
-          msg = String((parsed as { detail: unknown }).detail);
-        }
-      } catch {
-        // keep plain text
-      }
-    }
-    throw new ApiError(resp.status, msg);
+    throw new ApiError(resp.status, formatHttpErrorDetail(resp.status, txt, "下载失败"));
   }
   const disp = resp.headers.get("Content-Disposition") || "";
   let filename = fallbackName;

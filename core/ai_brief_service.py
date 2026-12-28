@@ -73,9 +73,41 @@ class AiBriefStructured(BaseModel):
 
 
 _FACT_ID_INLINE_RE = re.compile(r"\b(F\d{3})\b")
+_FACT_ID_PAREN_RE = re.compile(r"\s*[（(]\s*(?:\[?F\d{3}\]?[\s、,，/]+)*\[?F\d{3}\]?\s*[）)]")
+_FACT_ID_BRACKET_RE = re.compile(r"\s*\[\s*F\d{3}(?:[\s、,，/]+F\d{3})*\s*\]")
+_SPACE_BEFORE_CN_PUNCT_RE = re.compile(r"[ \t]+([，。；：！？、）】])")
+_SPACE_AFTER_CN_OPEN_RE = re.compile(r"([（【])[ \t]+")
+_MULTI_SPACE_RE = re.compile(r"[ \t]{2,}")
 _UNIT_NUMBER_RE = re.compile(r"([+\-−]?\d+(?:,\d{3})*(?:\.\d+)?)\s*(万元|万分|万|%|人|件|笔|元)")
 _BARE_NUMBER_RE = re.compile(r"[+\-−]?\d+(?:,\d{3})*(?:\.\d+)?")
 _INVALID_FILENAME_CHARS_RE = re.compile(r'[:\\/*?"<>|]+')
+
+
+def strip_inline_fact_ids(text: str) -> str:
+    """剔除展示正文中的 [F001]、(F001 / F002) 等内部事实编号，保持业务中文流畅自然。"""
+    if not text:
+        return ""
+    out = _FACT_ID_PAREN_RE.sub("", str(text))
+    out = _FACT_ID_BRACKET_RE.sub("", out)
+    out = _SPACE_BEFORE_CN_PUNCT_RE.sub(r"\1", out)
+    out = _SPACE_AFTER_CN_OPEN_RE.sub(r"\1", out)
+    out = _MULTI_SPACE_RE.sub(" ", out)
+    return out.strip()
+
+
+def _strip_fact_ids_from_markdown_prose(md_text: str) -> str:
+    """仅清洗简报正文段落（## 四、 之前）的内部事实编号，完整保留底部异常明细与事实核对附录供审计。"""
+    if not md_text:
+        return ""
+    marker = "\n## 四、"
+    idx = md_text.find(marker)
+    if idx < 0:
+        prose_lines = [strip_inline_fact_ids(ln) if ln.strip() else "" for ln in md_text.splitlines()]
+        return "\n".join(prose_lines) + ("\n" if md_text.endswith("\n") else "")
+    prose = md_text[:idx]
+    appendix = md_text[idx:]
+    cleaned_lines = [strip_inline_fact_ids(ln) if ln.strip() else "" for ln in prose.splitlines()]
+    return "\n".join(cleaned_lines) + appendix
 
 
 def _sanitize_filename_segment(raw: str, fallback: str) -> str:
@@ -348,30 +380,32 @@ def render_brief_markdown(
         f"- **生成时间（北京时间）**：{created_at_cn}",
         f"- **生成方式**：{mode_label}（{model_name}） · 事实核验：{'通过' if fact_verification.get('passed') else '含待复核项'}",
         "",
-        f"## 核心结论：{brief.headline}",
+        f"## 核心结论：{strip_inline_fact_ids(brief.headline)}",
         "",
-        brief.executive_summary,
+        strip_inline_fact_ids(brief.executive_summary),
         "",
         "## 一、经营亮点",
         "",
     ]
     for idx, h in enumerate(brief.highlights, start=1):
-        fids = f"（{' / '.join(h.fact_ids)}）" if h.fact_ids else ""
-        lines.append(f"{idx}. **{h.title}**{fids}：{h.detail}")
+        lines.append(f"{idx}. **{strip_inline_fact_ids(h.title)}**：{strip_inline_fact_ids(h.detail)}")
 
     lines.extend(["", "## 二、重点关注与风险预警", ""])
     if brief.risks:
         prio_map = {"high": "红灯高优", "medium": "黄灯关注", "low": "一般提醒"}
         for idx, r in enumerate(brief.risks, start=1):
-            fids = f"（{' / '.join(r.fact_ids)}）" if r.fact_ids else ""
-            lines.append(f"{idx}. **[{prio_map.get(r.priority, r.priority)}] {r.title}**{fids}：{r.detail}")
+            lines.append(
+                f"{idx}. **[{prio_map.get(r.priority, r.priority)}] {strip_inline_fact_ids(r.title)}**："
+                f"{strip_inline_fact_ids(r.detail)}"
+            )
     else:
         lines.append("- 当前筛选范围内未触发红黄灯重点异常。")
 
     lines.extend(["", "## 三、建议落地行动", ""])
     for idx, a in enumerate(brief.action_plan, start=1):
-        imp = f"（预期效果：{a.expected_impact}）" if a.expected_impact else ""
-        lines.append(f"{idx}. **[{a.owner_role}]** {a.action}{imp}")
+        clean_imp = strip_inline_fact_ids(a.expected_impact)
+        imp = f"（预期效果：{clean_imp}）" if clean_imp else ""
+        lines.append(f"{idx}. **[{a.owner_role}]** {strip_inline_fact_ids(a.action)}{imp}")
 
     lines.extend(["", "## 四、确定性异常扫描明细", "", "| 编号 | 级别 | 板块 | 对象 | 指标 | 实测值 | 阈值 | 事实锚点 |", "|---|---|---|---|---|---|---|---|"])
     sev_cn = {"red": "红灯预警", "amber": "黄灯关注", "green": "绿灯亮点"}
@@ -613,7 +647,7 @@ class AiBriefService:
                     messages,
                     AiBriefStructured,
                     temperature=0.15,
-                    max_tokens=2000,
+                    max_tokens=8192,
                     max_retries=2,
                 )
                 generation_mode = "llm"
@@ -631,7 +665,7 @@ class AiBriefService:
                 structured_brief = build_deterministic_brief(fact_bundle, anomalies)
             except (StructuredRepairError, LLMGatewayError) as exc:
                 generation_mode = "deterministic_fallback"
-                fallback_reason = f"大模型调用暂时不可用（{str(exc)[:120]}），已自动降级为确定性规则简报。"
+                fallback_reason = f"大模型调用暂时不可用（{str(exc)[:220]}），已自动降级为确定性规则简报。"
                 structured_brief = build_deterministic_brief(fact_bundle, anomalies)
 
         assert structured_brief is not None
@@ -660,7 +694,7 @@ class AiBriefService:
                     repair_messages,
                     AiBriefStructured,
                     temperature=0.1,
-                    max_tokens=2000,
+                    max_tokens=8192,
                     max_retries=1,
                 )
                 prompt_tokens += repair_resp.prompt_tokens
@@ -812,7 +846,8 @@ class AiBriefService:
         month = _sanitize_filename_segment(str(meta.get("target_month") or "current").replace("/", "-"), "current")
         scope = _sanitize_filename_segment(str((rep.get("filter_summary") or {}).get("scope_label") or "区域"), "区域")
         filename = f"经营简报_{scope}_{month}_R{report_id}.md"
-        return filename, str(rep.get("summary_markdown") or "").encode("utf-8")
+        cleaned_md = _strip_fact_ids_from_markdown_prose(str(rep.get("summary_markdown") or ""))
+        return filename, cleaned_md.encode("utf-8")
 
     def _orm_to_dict(self, row: AiReportORM, *, include_full_facts: bool = True) -> dict[str, Any]:
         stored = json.loads(row.facts_json or "{}")

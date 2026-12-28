@@ -355,7 +355,7 @@ code {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
 }
 
 .filters select,
@@ -364,9 +364,46 @@ code {
   border: 1px solid var(--line);
   background: var(--panel);
   border-radius: 8px;
-  padding: 0 12px;
+  padding: 0 11px;
   font-size: 13px;
   transition: 0.15s;
+}
+
+.filters select {
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 9px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.filters select.flt-ver {
+  max-width: 264px;
+}
+
+.filters select.flt-line {
+  width: 122px;
+  max-width: 132px;
+}
+
+.filters select.flt-sup {
+  width: 136px;
+  max-width: 148px;
+}
+
+.filters select.flt-brand {
+  width: 138px;
+  max-width: 152px;
+}
+
+.filters select.flt-biz {
+  width: 108px;
+  max-width: 122px;
+}
+
+.filters .btn {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .filters select.sel {

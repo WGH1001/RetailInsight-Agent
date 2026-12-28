@@ -130,15 +130,18 @@ def create_backend_app(
     init_database(db_engine)
 
     auth_service = AuthService(engine=db_engine, settings=cfg, jwt_secret=jwt_secret)
+    etl_pipeline = RetailEtlPipeline(engine=db_engine, settings=cfg)
     snap_service = snapshot_service or SnapshotService(
         engine=db_engine,
         settings=cfg,
         master_key=master_key,
         transport_factory=transport_factory,
+        etl_pipeline=etl_pipeline,
     )
+    if snap_service._etl_pipeline is None:
+        snap_service._etl_pipeline = etl_pipeline
     rule_store = RuleStore(engine=db_engine)
     rule_store.ensure_default_profile()
-    etl_pipeline = RetailEtlPipeline(engine=db_engine, settings=cfg)
     metrics_engine = MetricsEngine(
         engine=db_engine,
         settings=cfg,

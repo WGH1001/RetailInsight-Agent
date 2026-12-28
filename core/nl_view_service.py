@@ -795,7 +795,7 @@ class NLViewService:
                     messages,
                     ViewPatchSpec,
                     temperature=0.05,
-                    max_tokens=700,
+                    max_tokens=2048,
                     max_retries=2,
                 )
                 parse_mode = "llm"

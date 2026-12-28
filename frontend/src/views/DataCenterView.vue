@@ -58,11 +58,25 @@ function applyAutoSyncToForm(st: AutoSyncStatusResponse): void {
 
 function autoSyncResultLabel(res: string): { text: string; kind: string } {
   if (res === "new_snapshot") return { text: "已拉取新批次", kind: "ok" };
-  if (res === "up_to_date") return { text: "已是最新（零下载跳过）", kind: "ok" };
+  if (res === "up_to_date") return { text: "已是最新（无需重复下载）", kind: "ok" };
   if (res === "skipped_window") return { text: "非工作时段跳过", kind: "strip" };
   if (res === "no_connection") return { text: "未配置上游连接", kind: "warn" };
   if (res === "error") return { text: "最近轮询异常", kind: "err" };
   return { text: "待首次检查", kind: "strip" };
+}
+
+function formatAutoSyncSummary(raw: string | null | undefined): string {
+  const txt = (raw || "").trim();
+  if (!txt) return "尚未执行自动轮询检查。";
+  if (txt.includes("已入库且校验一致")) {
+    return "上游最新批次已入库且校验一致，无需重复下载。";
+  }
+  return txt
+    .replace(/\s*(?:bc|sync|zip|upl|ver)_[A-Za-z0-9_]+\s*/g, " ")
+    .replace(/批次\s+已/g, "批次已")
+    .replace(/批次\s+，/g, "批次，")
+    .replace(/\s{2,}/g, " ")
+    .trim();
 }
 
 type ReconcileKind = "ok" | "warn" | "err" | "muted";
@@ -207,6 +221,15 @@ function formatHeroVersionTitle(v: SnapshotVersion | null): string {
 function formatFriendlyVersionLabel(v: SnapshotVersion | null | undefined): string {
   if (!v) return "最新快照";
   return formatHeroVersionTitle(v);
+}
+
+function formatVersionSelectOption(v: SnapshotVersion): string {
+  const base = formatHeroVersionTitle(v);
+  const src = v.source_type === "weboperon" ? "自动采集" : "手工上传";
+  const ts = v.created_at ? fmtShortTimeCn(v.created_at) : "";
+  const extra = [src, ts].filter(Boolean).join(" ");
+  const activeTag = v.is_active ? " · 当前激活" : "";
+  return extra ? `${base} · ${extra}${activeTag}` : `${base}${activeTag}`;
 }
 
 function titleContainsTime(v: SnapshotVersion): boolean {
@@ -408,9 +431,9 @@ async function handleRunAutoSyncNow(): Promise<void> {
     const res = await api.runAutoSyncNow();
     applyAutoSyncToForm(res.status);
     if (res.run.result === "error") {
-      notice.value = { kind: "err", text: res.run.summary };
+      notice.value = { kind: "err", text: formatAutoSyncSummary(res.run.summary) };
     } else {
-      showOk(res.run.summary);
+      showOk(formatAutoSyncSummary(res.run.summary));
       if (res.run.result === "new_snapshot" || res.run.result === "up_to_date") {
         if (res.run.version_id) {
           inspectedVersionId.value = res.run.version_id;
@@ -454,7 +477,7 @@ async function handleProbe(): Promise<void> {
   try {
     const res = await api.probeUpstreamConnection();
     showOk(
-      `行者采集（WebOperon）连通成功（${res.base_url} · 认证：${res.auth_mode === "api_key" ? "只读密钥" : "账号登录"} · 最新批次：${res.latest_job_id || "暂无"}）`
+      `行者采集连通成功（${res.base_url} · 认证：${res.auth_mode === "api_key" ? "只读密钥" : "账号登录"} · 最新批次：${res.latest_job_id || "暂无"}）`
     );
   } catch (err) {
     showErr(err, "探测上游采集系统连接失败");
@@ -621,7 +644,7 @@ function onConnSaved(msg: string): void {
       <div class="title-wrap">
         <h1>数据管理与版本快照中心</h1>
         <span class="submeta">
-          行者采集（WebOperon）跨机同步（支持只读密钥 / 账号登录）· 手工 ZIP/Excel 兜底 · 原件只读保护
+          行者采集跨机同步（支持只读密钥 / 账号登录）· 手工 ZIP/Excel 兜底 · 原件只读保护
         </span>
       </div>
       <div class="filters">
@@ -715,7 +738,7 @@ function onConnSaved(msg: string): void {
                   {{ defaultConn.auth_mode === "api_key" ? "只读密钥" : "账号登录" }}
                 </span>
               </template>
-              <span v-else style="color: var(--muted)">尚未配置行者采集（WebOperon）连接</span>
+              <span v-else style="color: var(--muted)">尚未配置行者采集连接</span>
             </div>
             <div style="display: flex; gap: 6px">
               <button v-if="isAdmin" type="button" class="btn" @click="connModalOpen = true">
@@ -851,7 +874,7 @@ function onConnSaved(msg: string): void {
               </span>
               <span>累计新入库：<b>{{ autoSyncStatus.state.total_synced_new }}</b> 次</span>
             </div>
-            <div class="as-summary">{{ autoSyncStatus.state.last_summary }}</div>
+            <div class="as-summary">{{ formatAutoSyncSummary(autoSyncStatus.state.last_summary) }}</div>
           </div>
         </div>
       </div>
@@ -865,7 +888,7 @@ function onConnSaved(msg: string): void {
           <table>
             <thead>
               <tr>
-                <th>版本名称 / 编号</th>
+                <th>版本名称</th>
                 <th>来源</th>
                 <th>月份</th>
                 <th>表数</th>
@@ -885,11 +908,9 @@ function onConnSaved(msg: string): void {
                 @click="inspectedVersionId = v.version_id"
               >
                 <td>
-                  <div style="font-weight: 600">{{ v.title || v.version_id }}</div>
-                  <div style="font-size: 11px; color: var(--muted)">
-                    <code>{{ v.version_id }}</code>
-                    <span v-if="v.created_at && !titleContainsTime(v)"> · {{ fmtShortTimeCn(v.created_at) }}</span>
-                    <span v-if="v.upstream_job_id"> · {{ v.upstream_job_id }}</span>
+                  <div style="font-weight: 600">{{ v.title || formatHeroVersionTitle(v) }}</div>
+                  <div v-if="v.created_at && !titleContainsTime(v)" style="font-size: 11px; color: var(--muted)">
+                    入库于 {{ fmtShortTimeCn(v.created_at) }}
                   </div>
                 </td>
                 <td>{{ v.source_type === "weboperon" ? "行者采集" : "手工上传" }}</td>
@@ -942,7 +963,7 @@ function onConnSaved(msg: string): void {
               </tr>
               <tr v-if="props.snapshots.length === 0">
                 <td colspan="6" style="text-align: center; padding: 24px; color: var(--muted)">
-                  暂无数据快照，请先点击左侧一键拉取行者采集（WebOperon）或上传 ZIP/Excel
+                  暂无数据快照，请先点击左侧一键拉取行者采集或上传 ZIP/Excel
                 </td>
               </tr>
             </tbody>
@@ -954,12 +975,25 @@ function onConnSaved(msg: string): void {
     <!-- 底部：选中版本的 24 表标准清单 -->
     <div class="box tbl-box">
       <div class="card-h">
-        <h2>
-          24 表标准数据源清单
-          <span v-if="inspectedVersion" class="pill" :title="`版本编号：${inspectedVersion.version_id}`">
-            {{ formatHeroVersionTitle(inspectedVersion) }}
-          </span>
-        </h2>
+        <div class="dm-list-title">
+          <h2>24 表标准数据源清单</h2>
+          <select
+            v-if="props.snapshots.length > 0"
+            class="dm-ver-select"
+            aria-label="切换查看历史月份版本"
+            :value="inspectedVersion?.version_id || ''"
+            :title="
+              inspectedVersion
+                ? `版本编号：${inspectedVersion.version_id}${inspectedVersion.upstream_job_id ? ` · 上游批次：${inspectedVersion.upstream_job_id}` : ''}`
+                : ''
+            "
+            @change="inspectedVersionId = ($event.target as HTMLSelectElement).value"
+          >
+            <option v-for="v in props.snapshots" :key="v.version_id" :value="v.version_id">
+              {{ formatVersionSelectOption(v) }}
+            </option>
+          </select>
+        </div>
         <div class="tbl-tools">
           <div class="sys-tabs">
             <button
@@ -1085,7 +1119,7 @@ function onConnSaved(msg: string): void {
       </div>
 
       <div class="foot-note">
-        <span>标准目录已锁定行者采集（WebOperon）共 {{ catalogMap.size || 24 }} 份标准报表契约。</span>
+        <span>标准目录已锁定行者采集共 {{ catalogMap.size || 24 }} 份标准报表契约。</span>
         <button type="button" class="btn" @click="emit('open-caliber')">查看完整口径说明 ↗</button>
       </div>
     </div>
@@ -1400,5 +1434,31 @@ tr.row-selected {
   color: var(--accent);
   background: var(--soft);
   border-color: var(--line);
+}
+
+.dm-list-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.dm-ver-select {
+  height: 31px;
+  max-width: 340px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  color: var(--ink);
+  border-radius: 8px;
+  padding: 0 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
+
+.dm-ver-select:hover,
+.dm-ver-select:focus {
+  border-color: var(--accent);
+  outline: none;
 }
 </style>

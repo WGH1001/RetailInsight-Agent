@@ -96,9 +96,62 @@ function priorityLabel(p: string): string {
   return "一般提醒";
 }
 
-function cleanCardDetail(text: string): string {
+function stripInlineFactIds(text: string | null | undefined): string {
   if (!text) return "";
-  return text.replace(/(?:[（(]\s*(?:\[F\d{3}\][\s、,，/]*)+\s*[）)]|\s*(?:\[F\d{3}\]\s*)+)(?=[。！？；，,.;!?\s]*$)/g, "").trim();
+  return text
+    .replace(/\s*[（(]\s*(?:\[?F\d{3}\]?[\s、,，/]+)*\[?F\d{3}\]?\s*[）)]/g, "")
+    .replace(/\s*\[\s*F\d{3}(?:[\s、,，/]+F\d{3})*\s*\]/g, "")
+    .replace(/[ \t]+([，。；：！？、）】])/g, "$1")
+    .replace(/([（【])[ \t]+/g, "$1")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
+
+function buildShareBriefText(rep: AiBriefReport): string {
+  const sb = rep.structured_brief;
+  if (!sb) {
+    const raw = rep.summary_markdown || "";
+    const cutIdx = raw.indexOf("\n## 四、");
+    const prose = cutIdx >= 0 ? raw.slice(0, cutIdx) : raw;
+    return prose
+      .split("\n")
+      .map((ln) => (ln.trim() ? stripInlineFactIds(ln) : ""))
+      .join("\n")
+      .trim();
+  }
+  const meta = rep.fact_bundle?.meta;
+  const scope = rep.filter_summary?.scope_label || meta?.region || "当前范围";
+  const period =
+    meta?.period_start && meta?.period_end
+      ? `${meta.target_month || ""}（${meta.period_start} ～ ${meta.period_end}）`
+      : meta?.target_month || "";
+  const lines: string[] = [
+    `【零售经营阶段简报 · ${scope}】`,
+    ...(period ? [`统计周期：${period}`] : []),
+    `核心结论：${stripInlineFactIds(sb.headline)}`,
+    "",
+    stripInlineFactIds(sb.executive_summary)
+  ];
+  if (sb.highlights.length > 0) {
+    lines.push("", "一、经营亮点");
+    sb.highlights.forEach((h, i) => {
+      lines.push(`${i + 1}. ${stripInlineFactIds(h.title)}：${stripInlineFactIds(h.detail)}`);
+    });
+  }
+  if (sb.risks.length > 0) {
+    lines.push("", "二、重点关注与风险预警");
+    sb.risks.forEach((r, i) => {
+      lines.push(`${i + 1}. [${priorityLabel(r.priority)}] ${stripInlineFactIds(r.title)}：${stripInlineFactIds(r.detail)}`);
+    });
+  }
+  if (sb.action_plan.length > 0) {
+    lines.push("", "三、建议落地行动");
+    sb.action_plan.forEach((a, i) => {
+      const imp = stripInlineFactIds(a.expected_impact);
+      lines.push(`${i + 1}. [${a.owner_role}] ${stripInlineFactIds(a.action)}${imp ? `（预期效果：${imp}）` : ""}`);
+    });
+  }
+  return lines.join("\n").trim();
 }
 
 const mergedNoticeBanner = computed<{ kind: "ok" | "info"; text: string } | null>(() => {
@@ -236,10 +289,11 @@ async function openHistoryReport(reportId: number): Promise<void> {
 }
 
 async function handleCopyMarkdown(): Promise<void> {
-  const md = activeReport.value?.summary_markdown || "";
-  if (!md) return;
+  if (!activeReport.value) return;
+  const shareText = buildShareBriefText(activeReport.value);
+  if (!shareText) return;
   try {
-    await navigator.clipboard.writeText(md);
+    await navigator.clipboard.writeText(shareText);
     copyDone.value = true;
     setTimeout(() => {
       copyDone.value = false;
@@ -410,10 +464,10 @@ async function handleExport(reportId?: number): Promise<void> {
       <div class="chart-body">
         <div class="headline-box">
           <span class="pill" style="margin-right: 8px">核心定调</span>
-          <strong>{{ activeReport.structured_brief.headline }}</strong>
+          <strong>{{ stripInlineFactIds(activeReport.structured_brief.headline) }}</strong>
         </div>
 
-        <p class="exec-summary">{{ activeReport.structured_brief.executive_summary }}</p>
+        <p class="exec-summary">{{ stripInlineFactIds(activeReport.structured_brief.executive_summary) }}</p>
 
         <div
           v-if="activeReport.fact_verification && !activeReport.fact_verification.passed"
@@ -431,10 +485,9 @@ async function handleExport(reportId?: number): Promise<void> {
             <h3>一、经营亮点</h3>
             <div v-for="(h, idx) in activeReport.structured_brief.highlights" :key="idx" class="point-item good">
               <div class="pt-hd">
-                <b>{{ h.title }}</b>
-                <span v-for="fid in h.fact_ids" :key="fid" class="fid-chip">{{ fid }}</span>
+                <b>{{ stripInlineFactIds(h.title) }}</b>
               </div>
-              <p>{{ cleanCardDetail(h.detail) }}</p>
+              <p>{{ stripInlineFactIds(h.detail) }}</p>
             </div>
             <div v-if="activeReport.structured_brief.highlights.length === 0" class="muted-empty">暂无亮点条目</div>
           </div>
@@ -444,10 +497,9 @@ async function handleExport(reportId?: number): Promise<void> {
             <div v-for="(r, idx) in activeReport.structured_brief.risks" :key="idx" class="point-item" :class="r.priority">
               <div class="pt-hd">
                 <span class="tag" :class="r.priority === 'high' ? 'err' : 'pii'">{{ priorityLabel(r.priority) }}</span>
-                <b>{{ r.title }}</b>
-                <span v-for="fid in r.fact_ids" :key="fid" class="fid-chip">{{ fid }}</span>
+                <b>{{ stripInlineFactIds(r.title) }}</b>
               </div>
-              <p>{{ cleanCardDetail(r.detail) }}</p>
+              <p>{{ stripInlineFactIds(r.detail) }}</p>
             </div>
             <div v-if="activeReport.structured_brief.risks.length === 0" class="muted-empty">
               当前筛选范围内未检出重点风险。
@@ -462,10 +514,11 @@ async function handleExport(reportId?: number): Promise<void> {
             <div v-for="(act, idx) in activeReport.structured_brief.action_plan" :key="idx" class="action-card">
               <div class="act-top">
                 <span class="pill">{{ act.owner_role }}</span>
-                <span v-for="fid in act.fact_ids" :key="fid" class="fid-chip">{{ fid }}</span>
               </div>
-              <div class="act-body">{{ act.action }}</div>
-              <div v-if="act.expected_impact" class="act-impact">预期效果：{{ act.expected_impact }}</div>
+              <div class="act-body">{{ stripInlineFactIds(act.action) }}</div>
+              <div v-if="act.expected_impact" class="act-impact">
+                预期效果：{{ stripInlineFactIds(act.expected_impact) }}
+              </div>
             </div>
           </div>
         </div>
@@ -658,7 +711,7 @@ async function handleExport(reportId?: number): Promise<void> {
               <td>#{{ h.id }}</td>
               <td style="text-align: left; white-space: normal; min-width: 260px">
                 <div><b>{{ h.filter_summary?.scope_label || "全区" }}</b></div>
-                <div style="font-size: 12px; color: var(--muted)">{{ h.headline }}</div>
+                <div style="font-size: 12px; color: var(--muted)">{{ stripInlineFactIds(h.headline) }}</div>
               </td>
               <td>{{ modeLabel(h.generation_mode) }}</td>
               <td>

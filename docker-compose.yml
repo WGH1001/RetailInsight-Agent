@@ -35,9 +35,10 @@ services:
       context: .
       dockerfile: deploy/Dockerfile.app
     restart: unless-stopped
-    mem_limit: 1g
+    mem_limit: 4g
     environment:
       TZ: ${TZ:-Asia/Shanghai}
+      UVICORN_WORKERS: ${UVICORN_WORKERS:-2}
       MODEL_ENV: ${MODEL_ENV:-prod}
       PRIVATE_API_KEY: ${PRIVATE_API_KEY:-}
       ZHIPU_API_KEY: ${ZHIPU_API_KEY:-}

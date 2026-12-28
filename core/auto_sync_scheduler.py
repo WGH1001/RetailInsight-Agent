@@ -8,8 +8,8 @@ import threading
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import select, update
-from sqlalchemy.engine import Engine
+from sqlalchemy import select, text, update
+from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import Session
 
 from core.db_models import AuditLogORM, RuleProfileORM
@@ -21,6 +21,9 @@ from core.time_utils import CN_TZ, format_cn_iso, now_cn
 
 AUTO_SYNC_RULE_TYPE = "auto_sync_config"
 AUTO_SYNC_RULE_NAME = "上游行者采集自动轮询调度"
+# PostgreSQL 多 Worker 集群单活咨询锁固定整数键（严禁随机哈希）
+AUTO_SYNC_DAEMON_PG_LOCK_KEY = 2026122801
+AUTO_SYNC_RUN_PG_LOCK_KEY = 2026122802
 
 
 class AutoSyncConfig(BaseModel):
@@ -224,8 +227,39 @@ class AutoSyncScheduler:
         self._wake_event.set()
         return self.get_status(role=actor_role)
 
+    def _try_acquire_pg_advisory_lock(self, lock_key: int) -> Connection | None:
+        """在 PostgreSQL 下尝试获取非阻塞会话咨询锁；非 PG 返回 None 交由进程内锁兜底。"""
+        if self.engine.dialect.name != "postgresql":
+            return None
+        conn = self.engine.connect()
+        try:
+            got = bool(conn.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": lock_key}).scalar())
+            conn.commit()
+            if not got:
+                conn.close()
+                return None
+            return conn
+        except Exception:
+            conn.close()
+            raise
+
+    @staticmethod
+    def _release_pg_advisory_lock(conn: Connection | None, lock_key: int) -> None:
+        if conn is None:
+            return
+        try:
+            conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": lock_key})
+            conn.commit()
+        except Exception:
+            pass
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
     # ------------------------------------------------------------------
-    # 单次轮询检查执行（线程安全 + 幂等去重 + 自动物化）
+    # 单次轮询检查执行（线程安全 + PG 跨进程咨询锁 + 幂等去重 + 自动物化）
     # ------------------------------------------------------------------
     def run_once(
         self,
@@ -245,7 +279,19 @@ class AutoSyncScheduler:
                 "job_id": "",
                 "ran_at": format_cn_iso(now_dt or now_cn()),
             }
+        pg_run_conn: Connection | None = None
         try:
+            if self.engine.dialect.name == "postgresql":
+                pg_run_conn = self._try_acquire_pg_advisory_lock(AUTO_SYNC_RUN_PG_LOCK_KEY)
+                if pg_run_conn is None:
+                    return {
+                        "result": "busy",
+                        "summary": "另一服务工作进程正在执行同步检查，本次触发已跳过。",
+                        "idempotent_reused": False,
+                        "version_id": "",
+                        "job_id": "",
+                        "ran_at": format_cn_iso(now_dt or now_cn()),
+                    }
             cfg, state, _u, _t = self._load_bundle()
             cur_dt = (now_dt.astimezone(CN_TZ) if now_dt and now_dt.tzinfo else (now_dt.replace(tzinfo=CN_TZ) if now_dt else now_cn()))
             ran_iso = format_cn_iso(cur_dt)
@@ -309,9 +355,7 @@ class AutoSyncScheduler:
 
                 if outcome.idempotent_reused:
                     state["last_result"] = "up_to_date"
-                    state["last_summary"] = (
-                        f"上游最新批次 {job_id or ver_id} 已入库且校验一致，零下载幂等跳过。"
-                    )
+                    state["last_summary"] = "上游最新批次已入库且校验一致，无需重复下载。"
                     self._save_bundle(cfg, state, actor_username=actor_username, actor_role=actor_role)
                     return {
                         "result": "up_to_date",
@@ -322,13 +366,13 @@ class AutoSyncScheduler:
                         "ran_at": ran_iso,
                     }
 
-                # 新批次自动物化至四页事实表，确保看板即刻可读
+                # 新批次自动物化至四页事实表（入库已物化时自动命中快速路径，零二次解析）
                 mat = self.etl_pipeline.materialize_version(ver_id, force=False)
                 state["last_result"] = "new_snapshot"
                 state["total_synced_new"] = int(state.get("total_synced_new") or 0) + 1
                 state["last_summary"] = (
-                    f"发现新批次 {job_id or ver_id}，已自动拉取入库并物化激活"
-                    f"（{ver.get('parsed_ok_count', 0)}/24 成功，{mat.store_count} 家门店）。"
+                    f"发现上游新批次，已自动拉取入库并物化激活"
+                    f"（{ver.get('parsed_ok_count', 0)}/24 表成功，{mat.store_count} 家门店）。"
                 )
                 self._save_bundle(
                     cfg,
@@ -368,6 +412,7 @@ class AutoSyncScheduler:
                     "ran_at": ran_iso,
                 }
         finally:
+            self._release_pg_advisory_lock(pg_run_conn, AUTO_SYNC_RUN_PG_LOCK_KEY)
             self._run_lock.release()
 
     # ------------------------------------------------------------------
@@ -400,31 +445,56 @@ class AutoSyncScheduler:
         # 启动后稍作等待，避免抢占应用初始化 I/O
         if self._stop_event.wait(timeout=3.0):
             return
-        while not self._stop_event.is_set():
-            self._wake_event.clear()
-            try:
-                cfg, state, _u, _t = self._load_bundle()
-            except Exception:
-                if self._stop_event.wait(timeout=30.0):
+        leader_conn: Connection | None = None
+        is_pg = self.engine.dialect.name == "postgresql"
+        try:
+            while not self._stop_event.is_set():
+                self._wake_event.clear()
+
+                # 多 Worker 下通过 PostgreSQL 非阻塞咨询锁确保全集群仅有一个 Worker 执行定时轮询
+                if is_pg:
+                    if leader_conn is not None:
+                        try:
+                            leader_conn.execute(text("SELECT 1"))
+                            leader_conn.commit()
+                        except Exception:
+                            self._release_pg_advisory_lock(leader_conn, AUTO_SYNC_DAEMON_PG_LOCK_KEY)
+                            leader_conn = None
+                    if leader_conn is None:
+                        try:
+                            leader_conn = self._try_acquire_pg_advisory_lock(AUTO_SYNC_DAEMON_PG_LOCK_KEY)
+                        except Exception:
+                            leader_conn = None
+                        if leader_conn is None:
+                            if self._stop_event.wait(timeout=30.0):
+                                break
+                            continue
+
+                try:
+                    cfg, state, _u, _t = self._load_bundle()
+                except Exception:
+                    if self._stop_event.wait(timeout=30.0):
+                        break
+                    continue
+
+                if not cfg.enabled:
+                    self._wake_event.wait(timeout=30.0)
+                    continue
+
+                interval_sec = float(cfg.interval_minutes * 60)
+                last_dt = _parse_iso_dt(str(state.get("last_run_at") or ""))
+                wait_sec = 0.0
+                if last_dt is not None:
+                    elapsed = (now_cn() - last_dt).total_seconds()
+                    wait_sec = max(0.0, interval_sec - elapsed)
+
+                if wait_sec > 0.0:
+                    self._wake_event.wait(timeout=min(wait_sec, 60.0))
+                    continue
+
+                self.run_once(manual=False, actor_username="auto_sync", actor_role="SYSTEM")
+                if self._stop_event.is_set():
                     break
-                continue
-
-            if not cfg.enabled:
-                self._wake_event.wait(timeout=30.0)
-                continue
-
-            interval_sec = float(cfg.interval_minutes * 60)
-            last_dt = _parse_iso_dt(str(state.get("last_run_at") or ""))
-            wait_sec = 0.0
-            if last_dt is not None:
-                elapsed = (now_cn() - last_dt).total_seconds()
-                wait_sec = max(0.0, interval_sec - elapsed)
-
-            if wait_sec > 0.0:
-                self._wake_event.wait(timeout=min(wait_sec, 60.0))
-                continue
-
-            self.run_once(manual=False, actor_username="auto_sync", actor_role="SYSTEM")
-            if self._stop_event.is_set():
-                break
-            self._wake_event.wait(timeout=min(interval_sec, 60.0))
+                self._wake_event.wait(timeout=min(interval_sec, 60.0))
+        finally:
+            self._release_pg_advisory_lock(leader_conn, AUTO_SYNC_DAEMON_PG_LOCK_KEY)

@@ -41,6 +41,11 @@ const currentVersionTooltip = computed(() => {
   const batch = v.upstream_job_id ? ` | 上游批次：${v.upstream_job_id}` : " | 来源：手工上传";
   return `版本编号：${v.version_id}${batch}`;
 });
+const currentBrandTooltip = computed(() => {
+  if (!props.filterState.brand) return "全部品牌";
+  const matched = props.options?.options.brands.find((b) => b.code === props.filterState.brand);
+  return matched ? matched.label : props.filterState.brand;
+});
 </script>
 
 <template>
@@ -58,6 +63,7 @@ const currentVersionTooltip = computed(() => {
     <div class="filters">
       <select
         v-if="props.snapshots.length > 0"
+        class="flt-ver"
         aria-label="数据版本"
         :title="currentVersionTooltip"
         :value="props.filterState.version_id || props.options?.version.version_id || ''"
@@ -69,6 +75,7 @@ const currentVersionTooltip = computed(() => {
       </select>
 
       <select
+        class="flt-line"
         aria-label="管理条线"
         :class="{ sel: !!props.filterState.line }"
         :value="props.filterState.line"
@@ -79,6 +86,7 @@ const currentVersionTooltip = computed(() => {
       </select>
 
       <select
+        class="flt-sup"
         aria-label="运营负责人"
         :class="{ sel: !!props.filterState.supervisor }"
         :value="props.filterState.supervisor"
@@ -91,7 +99,9 @@ const currentVersionTooltip = computed(() => {
       </select>
 
       <select
+        class="flt-brand"
         aria-label="品牌"
+        :title="currentBrandTooltip"
         :class="{ sel: !!props.filterState.brand }"
         :value="props.filterState.brand"
         @change="onSelect('brand', $event)"
@@ -103,6 +113,7 @@ const currentVersionTooltip = computed(() => {
       </select>
 
       <select
+        class="flt-biz"
         aria-label="业态"
         :class="{ sel: !!props.filterState.biz_type }"
         :value="props.filterState.biz_type"
