@@ -1,8 +1,12 @@
-# 新服务器部署手册（Debian 12 · 公司内网 · RetailInsight-Agent）
+# 新服务器部署手册（Debian 12 · 公司内网 · RetailInsight-Agent V1.0.0）
 
-> 适用场景：公司分配一台全新 IP 的最小化 Debian 12（x86_64）虚拟机/物理机，离线部署 **RetailInsight-Agent（零售经营数据分析智能体）** 三容器应用（`postgres` + `app` + `nginx`）；同时涵盖跨机对接上游行者 `WebOperon V1.1.1`、换目录带数据无损升级、SQLite 迁入 PostgreSQL 16、日常备份恢复与 3 分钟快速回退 SOP。
+> 当前发版版本：**1.0.0**（`APP_VERSION="1.0.0"`；离线包 `retailinsight-deploy-1.0.0.tar.gz`，镜像 `retailinsight-app:1.0.0`、`retailinsight-nginx:1.0.0` + `postgres:16.8-alpine`）。
+>
+> 适用场景：公司分配一台全新 IP 的最小化 Debian 12（x86_64）虚拟机/物理机，离线部署 **RetailInsight-Agent（零售经营数据分析智能体）** 三容器应用（`postgres` + `app` + `nginx`）；同时涵盖跨机对接上游行者 `WebOperon V1.1.1+`、换目录带数据无损升级、SQLite 迁入 PostgreSQL 16、日常备份恢复与 3 分钟快速回退 SOP。
 >
 > 端口与单编排口径：本项目全环境统一使用**单个 `docker-compose.yml` + `.env`**（不拆分 `docker-compose.prod.yml`）。独立内网服务器运行 `./install.sh` 时自动将入口端口 `NGINX_HTTP_PORT` 写为 **80**（支持 `--port <端口>` 调整）；PostgreSQL 始终仅绑定 **`127.0.0.1:${POSTGRES_PORT:-15435}:5432`**（严禁暴露 `0.0.0.0`）；全局严禁分配禁用端口 **8081**（VMware NAT）。Debian 12 默认在 `root` 会话下直接执行 `./install.sh` / `./ctl.sh`，**无需加 `sudo`**。
+>
+> 本版能力要点：统一单个 `docker-compose.yml` 三容器编排（本机开发默认 Nginx `8085` / PG `15435`，服务器 `./install.sh` 默认入口 `80`）；前端 **「模型配置」** 弹窗加密维护运行时大模型通道与单价；规则工作台 **EC 邀约默认核心 6 类**（金卡/黑金卡常规与 30 天降级 + 即将升级准黑金卡 + 有效休眠生日维护，可自由勾选全部 13 类）；**本月生日顾客默认口径 `4302` 有效休眠**（可切 `4104` 全量）；上游对接 **WebOperon V1.1.1+ 只读 `X-API-Key`** 并支持 **定时自动轮询联动**（SHA-256 幂等去重、新批次自动入库物化激活）。
 >
 > 核心思路：**公司内网外网受限，系统软件源与 Docker 安装走国内镜像；应用镜像通过离线部署包带走，不在服务器上联网拉取或构建。**
 
@@ -94,12 +98,12 @@ docker --version && docker compose version
 
 ### 2.1 离线部署包目录结构
 
-在开发机执行 `deploy/scripts/build_offline_bundle.ps1` 生成 `dist/retailinsight-deploy-<版本>.tar.gz` 后上传服务器并解压，顶层目录结构如下：
+在开发机执行 `deploy/scripts/build_offline_bundle.ps1` 生成 `dist/retailinsight-deploy-1.0.0.tar.gz` 后上传服务器并解压，顶层目录结构如下：
 
 ```text
-retailinsight-deploy-<版本>/
-├── retailinsight-app.tar          # FastAPI 后端镜像（retailinsight-app:<版本>）
-├── retailinsight-infra.tar        # 基础设施镜像（retailinsight-nginx:<版本> + postgres:16.8-alpine）
+retailinsight-deploy-1.0.0/
+├── retailinsight-app.tar          # FastAPI 后端镜像（retailinsight-app:1.0.0）
+├── retailinsight-infra.tar        # 基础设施镜像（retailinsight-nginx:1.0.0 + postgres:16.8-alpine）
 ├── docker-compose.yml             # 统一单编排（固定 name: retailinsight、固定镜像 tag、全绑定目录挂载）
 ├── install.sh                     # 一键安装：生成/核验 .env → 校验 SHA256SUMS → docker load → 启动 → 探活 → 初始化管理员
 ├── ctl.sh                         # 日常运维：status/health/logs/restart/recreate/up/down/backup
@@ -127,13 +131,13 @@ retailinsight-deploy-<版本>/
 
 ```bash
 # 本地上传部署包至目标服务器（scp 或 MobaXterm 拖拽）
-scp dist/retailinsight-deploy-<版本>.tar.gz root@<服务器IP>:/opt/retailinsight/
+scp dist/retailinsight-deploy-1.0.0.tar.gz root@<服务器IP>:/opt/retailinsight/
 
 # 服务器解压并一键安装（Debian 12 root 下直接运行，无需 sudo）
 mkdir -p /opt/retailinsight
 cd /opt/retailinsight
-tar -xzf retailinsight-deploy-<版本>.tar.gz
-cd retailinsight-deploy-<版本>
+tar -xzf retailinsight-deploy-1.0.0.tar.gz
+cd retailinsight-deploy-1.0.0
 chmod +x install.sh ctl.sh
 
 ./install.sh                  # 默认入口端口 80
@@ -175,7 +179,7 @@ cp .env /opt/backup/retailinsight-env-$(date +%F).bak
 chmod 600 /opt/backup/retailinsight-env-$(date +%F).bak
 ```
 
-### 2.5 跨机对接行者 WebOperon V1.1.1（只读 `X-API-Key`）
+### 2.5 跨机对接行者 WebOperon V1.1.1+（只读 `X-API-Key`）
 
 1. 确认行者服务器（如 `10.0.2.103`）已按其手册配置 `BULK_COLLECT_READ_API_KEY` 与 `BULK_COLLECT_READ_API_TENANT_ID=tenant_a`；
 2. 浏览器访问 `http://<本机IP>/`，用 `admin` 登录后进入 **「数据管理」 → 「上游连接配置」**：
@@ -183,12 +187,13 @@ chmod 600 /opt/backup/retailinsight-env-$(date +%F).bak
    - 认证方式：**只读密钥（推荐）**，填入 `BULK_COLLECT_READ_API_KEY`
    - 区域编码：`QY1201`
    - 点击 **「测试连通」** → **「保存配置」**；
-3. 点击 **「一键从上游拉取」** 验证 24 表拉取、四方销售零误差核对与看板出数；按需开启 **「定时自动同步调度」**（如每 30 分钟、仅工作时段）。
+3. 点击 **「一键从上游拉取」** 验证 24 表拉取、四方销售零误差核对与看板出数；按需开启 **「定时自动同步调度」**（支持全天或工作时段窗口，可设轮询间隔如每 30 分钟）：调度按同批次 SHA-256 幂等去重，无新批次零下载跳过，发现新批次自动拉取、校验、入库、物化并激活；
+4. 验证最新口径默认值：第 2 页「邀约维护」默认统计 **EC 核心 6 类**；第 3 页「本月生日顾客」默认取 **`4302` 有效休眠**（可在「规则工作台」切换 `4104` 全量或自由勾选 13 类邀约任务）。
 
 ### 2.6 上线验收五连
 
 ```bash
-cd /opt/retailinsight/retailinsight-deploy-<版本>
+cd /opt/retailinsight/retailinsight-deploy-1.0.0
 
 # ① 三容器均 Up / healthy，且镜像 tag 与发版版本一致
 ./ctl.sh status
@@ -204,7 +209,8 @@ docker compose logs --tail=100 app nginx
 
 # ⑤ 浏览器验证全链路：
 #    登录 -> 数据管理配置上游只读 Key 并拉取 24 表 -> 四页看板核对数值与换肤 ->
-#    导出 Excel -> 规则配置试算 -> 经营简报与智能视角 -> 账号权限为运营负责人建受限账号复验隔离
+#    导出 Excel -> 规则配置试算（EC 默认核心 6 类 / 生日默认 4302 有效休眠）-> 顶栏「模型配置」弹窗加密维护 ->
+#    经营简报与智能视角 -> 账号权限为运营负责人建受限账号复验隔离 -> 数据管理开启定时自动同步调度
 ```
 
 ---
@@ -245,7 +251,7 @@ cd "${OLD_DIR}"
 ./ctl.sh backup
 ./ctl.sh down
 
-# 2. 解压新版部署包到平级新目录（切勿覆盖旧目录！）
+# 2. 解压新版部署包到平级新目录（切勿覆盖旧目录！例如 NEW_TAR=/opt/retailinsight/retailinsight-deploy-1.0.0.tar.gz）
 cd /opt/retailinsight
 tar -xzf "${NEW_TAR}"
 
