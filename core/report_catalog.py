@@ -223,7 +223,7 @@ REPORT_CATALOG: tuple[ReportCatalogItem, ...] = (
         system="ec",
         period="current",
         area_policy="all",
-        description="门店 13 类邀约任务维护与回购明细（默认核心 5 类：金卡+/黑金卡常规及降级 + 有效休眠生日）",
+        description="门店 13 类邀约任务维护与回购明细（默认核心 6 类：金卡+/黑金卡常规及降级 + 即将升级准黑金卡 + 有效休眠生日）",
     ),
 )
 

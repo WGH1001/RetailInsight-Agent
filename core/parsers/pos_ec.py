@@ -30,6 +30,7 @@ CORE_INVITE_TASK_NAMES: frozenset[str] = frozenset(
         "30天即将降级_黑金卡",
         "金卡_常规",
         "30天即将降级_金卡",
+        "即将升级_准黑金卡",
         "有效休眠生日维护",
     }
 )

@@ -73,7 +73,7 @@ def test_live_24_reports_materialize_and_four_page_dashboard_parity(
         rates = [x["completion_rate_pct"] for x in p1["rankings"][dim_key] if x["completion_rate_pct"] is not None]
         assert rates == sorted(rates, reverse=True)
 
-    # 第 2 页：线上销售（双商城 54.05 万 vs 同期 15.88 万、企微累计/期间、EC 朋友圈/群发/核心5类邀约）
+    # 第 2 页：线上销售（双商城 54.05 万 vs 同期 15.88 万、企微累计/期间、EC 朋友圈/群发/核心6类邀约）
     r_p2 = client.get("/api/v1/dashboard/online-sales", headers=headers)
     assert r_p2.status_code == 200
     p2 = r_p2.json()
@@ -87,16 +87,20 @@ def test_live_24_reports_materialize_and_four_page_dashboard_parity(
     assert p2["kpis"]["wecom"]["added_period_cnt"] == 430
     assert p2["kpis"]["task_exec"]["target_cnt"] == 1667 + 1698
     assert p2["kpis"]["task_exec"]["done_cnt"] == 1601 + 1359
-    assert p2["kpis"]["invite_maintenance"]["target_cnt"] == 13280
-    assert p2["kpis"]["invite_maintenance"]["done_cnt"] == 10686
+    assert p2["kpis"]["invite_maintenance"]["task_scope_label"] == "核心6类"
+    assert p2["kpis"]["invite_maintenance"]["target_cnt"] == 13301
+    assert p2["kpis"]["invite_maintenance"]["done_cnt"] == 10701
 
-    # 第 3 页：会员结构（4104 全量 437,236、4113 有消费 3,955、生日 36,514、金卡生日 None、4 档时长）
+    # 第 3 页：会员结构（4104 全量 437,236、4113 有消费 3,955、生日默认 4302 有效休眠 5,006 / 4104 全量 36,514、金卡生日 None、4 档时长）
     r_p3 = client.get("/api/v1/dashboard/member-structure", headers=headers)
     assert r_p3.status_code == 200
     p3 = r_p3.json()
     assert p3["kpis"]["total_members"]["count"] == 437236
     assert p3["kpis"]["purchasing_members"]["count"] == 3955
-    assert p3["kpis"]["birthday"]["count"] == 36514
+    assert p3["kpis"]["birthday"]["source"] == "4302_active_dormant"
+    assert p3["kpis"]["birthday"]["count"] == 5006
+    assert p3["kpis"]["birthday"]["count_4302_active_dormant"] == 5006
+    assert p3["kpis"]["birthday"]["count_4104_all"] == 36514
     assert p3["kpis"]["birthday"]["gold_birthday_count"] is None
     assert [x["tier"] for x in p3["tier_distribution"]] == ["黑金卡", "金卡", "银卡", "积分卡"]
     assert [x["bucket"] for x in p3["duration_distribution"]] == ["6A", "6B", "6C", "invalid_400plus"]
@@ -128,12 +132,12 @@ def test_live_24_reports_materialize_and_four_page_dashboard_parity(
     assert st_body["overview"]["sales_wan"] == 149.09
     assert len(st_body["daily_trend"]) == 23
 
-    # 实时规则热切换：切换全部 13 类 EC 邀约任务，目标人数应大于核心 5 类 13,280
+    # 实时规则热切换：切换全部 13 类 EC 邀约任务，目标人数应大于核心 6 类 13,301
     rule_cfg = client.get("/api/v1/rules/active", headers=headers).json()["rule"]["config"]
     rule_cfg["caliber"]["ec_invite_task_names"] = []
     assert client.put("/api/v1/rules/active", json={"config": rule_cfg}, headers=headers).status_code == 200
     p2_all_tasks = client.get("/api/v1/dashboard/online-sales", headers=headers).json()
-    assert p2_all_tasks["kpis"]["invite_maintenance"]["target_cnt"] > 13280
+    assert p2_all_tasks["kpis"]["invite_maintenance"]["target_cnt"] > 13301
 
     # 全接口响应零明文手机号 PII 核验
     for blob in (flt_body, p1, p2, p3, p4, st_body):

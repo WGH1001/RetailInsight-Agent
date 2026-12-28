@@ -64,7 +64,7 @@ def test_rule_workbench_stores_preview_diff_history_rollback_and_rbac(tmp_path: 
     draft["caliber"] = {
         "prior_sales_source": "4204",
         "wecom_mode": "period_new",
-        "birthday_source": "4302_active_dormant",
+        "birthday_source": "4104_all",
         "recharge_pickup_source": "cs_card",
         "points_digestion_mode": "total_deduct_over_gain",
         "ec_invite_task_names": [],  # 全部任务（目标 200 vs 核心 100）
@@ -87,8 +87,8 @@ def test_rule_workbench_stores_preview_diff_history_rollback_and_rbac(tmp_path: 
     assert m_map["wecom_rate_pct"]["after"] == 54.17
     assert m_map["invite_target_cnt"]["before"] == 100
     assert m_map["invite_target_cnt"]["after"] == 200
-    assert m_map["birthday_cnt"]["before"] == 40
-    assert m_map["birthday_cnt"]["after"] == 25
+    assert m_map["birthday_cnt"]["before"] == 25
+    assert m_map["birthday_cnt"]["after"] == 40
     assert m_map["pickup_wan"]["before"] == 18.0
     assert m_map["pickup_wan"]["after"] == 12.0
     assert m_map["points_digestion_pct"]["before"] == 75.0

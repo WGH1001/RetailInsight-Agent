@@ -450,7 +450,7 @@ class MetricsEngine:
         seg_by_store: dict[str, dict[tuple[str, str], FactMemberSegmentORM]],
         rule: RuleProfileConfig,
     ) -> tuple[int, int]:
-        """按规则白名单动态汇总单店 EC 邀约维护（空列表 = 全部任务；默认核心 5 类）。"""
+        """按规则白名单动态汇总单店 EC 邀约维护（空列表 = 全部任务；默认核心 6 类）。"""
         store_segs = seg_by_store.get(store_name, {})
         task_rows = [sg for (st, _sk), sg in store_segs.items() if st == "ec_invite_task"]
         if not task_rows:
@@ -948,7 +948,7 @@ class MetricsEngine:
         if not sel_tasks:
             task_scope_label = "全部邀约任务"
         elif set(sel_tasks) == set(DEFAULT_CORE_INVITE_TASKS):
-            task_scope_label = "核心5类"
+            task_scope_label = "核心6类"
         else:
             task_scope_label = f"自定义{len(sel_tasks)}类"
 
@@ -1071,7 +1071,7 @@ class MetricsEngine:
             "caliber_notes": [
                 "商城销售额取 2106 全品牌明细拆分「EEKA 商城」与「品牌商城小程序」，同比对照去年同期（2106同期）。",
                 "企微添加率同时返回「累计已加」与「期间新加」两组口径，可在规则配置自由切换主展示口径。",
-                "EC 朋友圈与群发已剔除「无需发送」与「创建失败」；邀约维护默认统计核心 5 类并支持自由勾选全部 13 类。",
+                "EC 朋友圈与群发已剔除「无需发送」与「创建失败」；邀约维护默认统计核心 6 类并支持自由勾选全部 13 类。",
             ],
         }
 

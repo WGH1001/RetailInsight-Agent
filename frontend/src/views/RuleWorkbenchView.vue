@@ -152,6 +152,7 @@ function selectCoreTasks(): void {
     "30天即将降级_黑金卡",
     "金卡_常规",
     "30天即将降级_金卡",
+    "即将升级_准黑金卡",
     "有效休眠生日维护"
   ];
   draft.value.caliber.ec_invite_task_names = [...core];
@@ -588,15 +589,15 @@ function pickupSourceLabel(src: string): string {
 
             <div class="cal-card">
               <div class="cal-title">③ 本月生日顾客人数口径</div>
-              <small>默认取 4104 全量生日顾客，可切 4302 有效休眠生日基数</small>
+              <small>默认取 4302 有效休眠生日基数，可切换至 4104 全量生日顾客</small>
               <div class="radio-group">
                 <label>
-                  <input v-model="draft.caliber.birthday_source" type="radio" value="4104_all" :disabled="!canWrite" />
-                  <code>4104</code> 全量本月生日（默认）
+                  <input v-model="draft.caliber.birthday_source" type="radio" value="4302_active_dormant" :disabled="!canWrite" />
+                  <code>4302</code> 有效休眠生日（默认）
                 </label>
                 <label>
-                  <input v-model="draft.caliber.birthday_source" type="radio" value="4302_active_dormant" :disabled="!canWrite" />
-                  <code>4302</code> 有效休眠生日
+                  <input v-model="draft.caliber.birthday_source" type="radio" value="4104_all" :disabled="!canWrite" />
+                  <code>4104</code> 全量本月生日
                 </label>
               </div>
             </div>
@@ -646,7 +647,7 @@ function pickupSourceLabel(src: string): string {
               </div>
               <div style="display: flex; gap: 6px">
                 <button type="button" class="btn" style="height: 28px" :disabled="!canWrite" @click="selectCoreTasks">
-                  恢复核心 5 类
+                  恢复核心 6 类
                 </button>
                 <button type="button" class="btn" style="height: 28px" :disabled="!canWrite" @click="selectAllTasks">
                   全选全部 ({{ ecAllTasks.length }})

@@ -23,6 +23,7 @@ DEFAULT_CORE_INVITE_TASKS: tuple[str, ...] = (
     "30天即将降级_黑金卡",
     "金卡_常规",
     "30天即将降级_金卡",
+    "即将升级_准黑金卡",
     "有效休眠生日维护",
 )
 
@@ -72,7 +73,7 @@ class CaliberSwitches(BaseModel):
 
     prior_sales_source: Literal["2101", "4204"] = "2101"
     wecom_mode: Literal["cumulative", "period_new"] = "cumulative"
-    birthday_source: Literal["4104_all", "4302_active_dormant"] = "4104_all"
+    birthday_source: Literal["4104_all", "4302_active_dormant"] = "4302_active_dormant"
     recharge_pickup_source: Literal["pos_principal", "cs_card"] = "pos_principal"
     points_digestion_mode: Literal["used_over_gain", "total_deduct_over_gain"] = "used_over_gain"
     ec_invite_task_names: list[str] = Field(default_factory=lambda: list(DEFAULT_CORE_INVITE_TASKS))

@@ -391,13 +391,13 @@ def test_weighted_ratios_zero_denominator_brand_merge_and_caliber_switches(tmp_p
     assert zero_row["atv_yuan"] is None
     assert zero_row["four_plus_rate_pct"] is None
 
-    # 2. 切换口径：4204 同期（75+15=90万）+ 企微期间新加 + 全部 EC 邀约任务 + CS 提货 + 4302 生日 + 单店督导覆写
+    # 2. 切换口径：4204 同期（75+15=90万）+ 企微期间新加 + 全部 EC 邀约任务 + CS 提货 + 4104 全量生日 + 单店督导覆写
     alt_rule = RuleProfileConfig(
         store_overrides={"长春测试B店L": StoreOverrideRule(supervisor="王宇")},
         caliber={
             "prior_sales_source": "4204",
             "wecom_mode": "period_new",
-            "birthday_source": "4302_active_dormant",
+            "birthday_source": "4104_all",
             "recharge_pickup_source": "cs_card",
             "points_digestion_mode": "total_deduct_over_gain",
             "ec_invite_task_names": [],  # 空列表 = 全部任务（100+100=200目标，80+20=100维护 -> 50%）
@@ -410,7 +410,7 @@ def test_weighted_ratios_zero_denominator_brand_merge_and_caliber_switches(tmp_p
     # 覆写后全部 3 店均归属王宇
     assert [s["key"] for s in ov_alt["rankings"]["supervisor"]] == ["王宇"]
 
-    # 3. 第 2 页：默认核心 5 类（80/100=80%）vs 全量（100/200=50%）；双商城拆分占比
+    # 3. 第 2 页：默认核心 6 类（80/100=80%）vs 全量（100/200=50%）；双商城拆分占比
     on_def = metrics.get_online_sales(DashboardFilter(version_id=ver_id))
     assert on_def["kpis"]["mall_sales"]["total_wan"] == 10.0
     assert on_def["kpis"]["mall_sales"]["share_of_total_sales_pct"] == 10.0
@@ -423,15 +423,17 @@ def test_weighted_ratios_zero_denominator_brand_merge_and_caliber_switches(tmp_p
     assert on_alt["kpis"]["wecom"]["active_rate_pct"] == 54.17
     assert on_alt["kpis"]["invite_maintenance"]["rate_pct"] == 50.0
 
-    # 4. 第 3 页：全量会员、金卡生日透明留空 None、生日口径切换
+    # 4. 第 3 页：全量会员、金卡生日透明留空 None、生日口径默认 4302 有效休眠（25）可切 4104 全量（40）
     ms_def = metrics.get_member_structure(DashboardFilter(version_id=ver_id))
     assert ms_def["kpis"]["total_members"]["count"] == 200
-    assert ms_def["kpis"]["birthday"]["count"] == 40
+    assert ms_def["kpis"]["birthday"]["source"] == "4302_active_dormant"
+    assert ms_def["kpis"]["birthday"]["count"] == 25
     assert ms_def["kpis"]["birthday"]["gold_birthday_count"] is None
     assert len(ms_def["duration_distribution"]) == 4
 
     ms_alt = metrics.get_member_structure(DashboardFilter(version_id=ver_id, rule_override=alt_rule))
-    assert ms_alt["kpis"]["birthday"]["count"] == 25
+    assert ms_alt["kpis"]["birthday"]["source"] == "4104_all"
+    assert ms_alt["kpis"]["birthday"]["count"] == 40
 
     # 5. 第 4 页：积分消化率（75% 默认 vs 90% 全扣减）、POS(18万) vs CS(12万) 提货、礼品核销与金卡+参考标注
     ma_def = metrics.get_member_assets(DashboardFilter(version_id=ver_id))
