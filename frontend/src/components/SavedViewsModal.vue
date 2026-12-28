@@ -176,7 +176,7 @@ async function handleDelete(view: SavedViewRecord): Promise<void> {
 </script>
 
 <template>
-  <div v-if="props.visible" class="modal-mask" @click.self="emit('close')">
+  <div v-if="props.visible" class="modal-mask">
     <div class="modal-card" style="max-width: 780px">
       <div class="dlg-h">
         <h3>{{ props.mode === "save" ? "保存当前分析视角" : "常用视角管理" }}</h3>

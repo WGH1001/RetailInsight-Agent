@@ -179,7 +179,7 @@ async function handleSubmit(): Promise<void> {
 </script>
 
 <template>
-  <div v-if="props.visible" class="drawer-mask" @click.self="emit('close')">
+  <div v-if="props.visible" class="drawer-mask">
     <div class="drawer-panel" style="width: min(96vw, 880px)">
       <div class="dlg-h">
         <div>

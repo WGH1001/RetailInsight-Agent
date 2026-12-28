@@ -122,7 +122,7 @@ async function submit(andProbe: boolean): Promise<void> {
 </script>
 
 <template>
-  <div v-if="props.visible" class="modal-mask" @click.self="emit('close')">
+  <div v-if="props.visible" class="modal-mask">
     <div class="modal-card" style="max-width: 560px">
       <div class="dlg-h">
         <h3>配置上游采集连接（行者采集 · 密钥加密存储）</h3>

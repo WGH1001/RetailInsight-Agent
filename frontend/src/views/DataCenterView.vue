@@ -364,6 +364,10 @@ async function loadMeta(): Promise<void> {
   try {
     const syncSt = await api.getAutoSyncStatus();
     applyAutoSyncToForm(syncSt);
+    const lastVerId = (syncSt.state?.last_version_id || "").trim();
+    if (lastVerId && !props.snapshots.some((s) => s.version_id === lastVerId)) {
+      emit("refresh-all");
+    }
   } catch {
     // ignore
   }
@@ -407,8 +411,10 @@ async function handleRunAutoSyncNow(): Promise<void> {
       notice.value = { kind: "err", text: res.run.summary };
     } else {
       showOk(res.run.summary);
-      if (res.run.result === "new_snapshot") {
-        if (res.run.version_id) inspectedVersionId.value = res.run.version_id;
+      if (res.run.result === "new_snapshot" || res.run.result === "up_to_date") {
+        if (res.run.version_id) {
+          inspectedVersionId.value = res.run.version_id;
+        }
         emit("refresh-all");
       }
     }

@@ -412,7 +412,7 @@ async function removeDerived(scope: "personal" | "shared", idx: number): Promise
 </script>
 
 <template>
-  <div v-if="props.visible" class="drawer-mask" @click.self="emit('close')">
+  <div v-if="props.visible" class="drawer-mask">
     <div class="drawer-panel">
       <div class="dlg-h">
         <div>

@@ -171,7 +171,7 @@ function keySourceLabel(src: string | undefined): string {
 </script>
 
 <template>
-  <div v-if="props.visible" class="modal-mask" @click.self="emit('close')">
+  <div v-if="props.visible" class="modal-mask">
     <div class="modal-card" style="max-width: 720px">
       <div class="dlg-h">
         <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
