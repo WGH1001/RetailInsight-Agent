@@ -9,6 +9,8 @@ const props = defineProps<{
   options: FilterOptionsResponse | null;
   snapshots: SnapshotVersion[];
   matchedStoreCount: number;
+  hideVersionSelect?: boolean;
+  periodOverride?: string;
 }>();
 
 const emit = defineEmits<{
@@ -28,7 +30,7 @@ function formatVersionLabel(v: SnapshotVersion): string {
       ? `${v.period_start.slice(5).replace("-", ".")}~${v.period_end.slice(5).replace("-", ".")}`
       : "";
   const stamp = fmtShortTimeCn(v.created_at);
-  const srcPrefix = v.source_type === "weboperon" ? "" : "手工上传 ";
+  const srcPrefix = v.source_type === "weboperon" ? "" : "手工 ";
   const innerParts = [period, stamp ? `${srcPrefix}${stamp}` : srcPrefix.trim()].filter(Boolean);
   const suffix = v.is_active ? " · 当前" : "";
   return innerParts.length > 0 ? `${month}（${innerParts.join(" · ")}）${suffix}` : `${month}${suffix}`;
@@ -54,15 +56,18 @@ const currentBrandTooltip = computed(() => {
       <h1>{{ props.title }}</h1>
       <span v-if="props.options" class="submeta">
         {{ props.options.version.region }} ·
-        {{ props.options.version.period_start || props.options.version.target_month }}
-        <template v-if="props.options.version.period_end">～{{ props.options.version.period_end }}</template>
+        <template v-if="props.periodOverride">{{ props.periodOverride }}</template>
+        <template v-else>
+          {{ props.options.version.period_start || props.options.version.target_month }}
+          <template v-if="props.options.version.period_end">～{{ props.options.version.period_end }}</template>
+        </template>
         · 筛选命中 {{ props.matchedStoreCount }} 家门店
       </span>
     </div>
 
     <div class="filters">
       <select
-        v-if="props.snapshots.length > 0"
+        v-if="!props.hideVersionSelect && props.snapshots.length > 0"
         class="flt-ver"
         aria-label="数据版本"
         :title="currentVersionTooltip"

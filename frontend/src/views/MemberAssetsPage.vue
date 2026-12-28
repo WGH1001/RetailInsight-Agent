@@ -121,6 +121,17 @@ const couponBarOption = computed<EChartsCoreOption>(() => {
   const cats = (props.data.coupon_redemption?.categories || [])
     .map((c, origIdx) => ({ ...c, origIdx }))
     .reverse();
+  const vals = cats.map((c) => Number(c.driven_sales_wan || 0));
+  const maxVal = Math.max(0, ...vals);
+  const minVal = Math.min(0, ...vals);
+  let xMin: number | undefined = 0;
+  if (minVal < 0) {
+    if (maxVal > 0 && Math.abs(minVal) < maxVal * 0.08) {
+      xMin = -Math.ceil(Math.max(Math.abs(minVal) * 1.6, maxVal * 0.03));
+    } else {
+      xMin = undefined;
+    }
+  }
   return {
     tooltip: {
       trigger: "axis",
@@ -141,9 +152,14 @@ const couponBarOption = computed<EChartsCoreOption>(() => {
         ].join("<br/>");
       }
     },
-    grid: { left: 88, right: 32, top: 14, bottom: 26 },
+    grid: { left: 90, right: 56, top: 14, bottom: 26 },
     xAxis: {
       type: "value",
+      name: "万元",
+      nameLocation: "end",
+      nameGap: 8,
+      nameTextStyle: { color: t.axisText, fontSize: 11 },
+      min: xMin,
       axisLabel: { color: t.axisText, fontSize: 11 },
       splitLine: { lineStyle: { color: t.gridLine, type: "dashed" } }
     },
@@ -158,11 +174,19 @@ const couponBarOption = computed<EChartsCoreOption>(() => {
         name: "带动销售额(万)",
         type: "bar",
         barMaxWidth: 20,
+        label: {
+          show: true,
+          position: "right",
+          distance: 5,
+          color: t.axisText,
+          fontSize: 11,
+          formatter: (p: { value?: unknown }) => fmtWan(Number(p.value ?? 0))
+        },
         data: cats.map((c) => ({
           value: c.driven_sales_wan,
           itemStyle: {
             color: t.series[c.origIdx % t.series.length],
-            borderRadius: [0, 5, 5, 0]
+            borderRadius: c.driven_sales_wan < 0 ? [5, 0, 0, 5] : [0, 5, 5, 0]
           }
         }))
       }

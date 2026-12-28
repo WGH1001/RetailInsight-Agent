@@ -291,24 +291,23 @@ def test_llm_max_tokens_reasoning_tokens_and_empty_response_diagnostics(tmp_path
 
 
 def test_brief_prose_strips_internal_fact_ids_and_retains_audit_appendix(tmp_path: Path) -> None:
-    """校验简报正文/亮点/风险/行动及旧缓存导出剔除 [F001]/(F001) 编号，同时保留底部核验附录供审计。"""
+    """校验简报正文/亮点/风险/行动及旧缓存导出剔除 [F001]/(F001)/[ANM001]/[F001, ANM003] 编号，同时保留底部核验附录供审计。"""
     cleaned = strip_inline_fact_ids(
-        "全渠道累计销售达成 1757.38万元 [F001]，完成率 70.30% [F003]（F001 / F003）；重点关注（[F026]、[F034]）。"
+        "全渠道累计销售达成 1757.38万元 [F001]，完成率 70.30% [F003, ANM003]（F001 / ANM002）；"
+        "风险预警 [ANM001] 需跟进 (ANM012)，重点关注（[F026]、[ANM034]）。"
     )
-    assert "[F001]" not in cleaned
-    assert "[F003]" not in cleaned
-    assert "F001" not in cleaned
-    assert "F026" not in cleaned
-    assert "1757.38万元，完成率 70.30%；重点关注。" in cleaned
+    for leaked in ("[F001]", "[F003", "F001", "F026", "ANM001", "ANM002", "ANM003", "ANM012", "ANM034"):
+        assert leaked not in cleaned, f"仍残留内部编号 {leaked}: {cleaned}"
+    assert "1757.38万元，完成率 70.30%；风险预警 需跟进，重点关注。" in cleaned
 
     brief = AiBriefStructured(
-        headline="阶段达成1757.38万元 [F001]",
-        executive_summary="本周期达成 1757.38万元 [F001]，同比 -16.34% [F004]。",
-        highlights=[BriefPoint(title="标杆门店领跑 [F026]", detail="达成 100.00万元 [F026]。", fact_ids=["F026"])],
+        headline="阶段达成1757.38万元 [F001, ANM001]",
+        executive_summary="本周期达成 1757.38万元 [F001]，同比 -16.34% [F004]，异常 [ANM001]。",
+        highlights=[BriefPoint(title="标杆门店领跑 [F026]", detail="达成 100.00万元 [F026]（ANM009）。", fact_ids=["F026"])],
         risks=[
             BriefRiskPoint(
-                title="完成率滞后 [F003]",
-                detail="整体完成率偏低 [F003]。",
+                title="完成率滞后 [F003, ANM001]",
+                detail="整体完成率偏低 [F003] (ANM001)。",
                 priority="high",
                 fact_ids=["F003"],
                 anomaly_ids=["ANM001"],
@@ -317,8 +316,8 @@ def test_brief_prose_strips_internal_fact_ids_and_retains_audit_appendix(tmp_pat
         action_plan=[
             BriefActionItem(
                 owner_role="运营负责人",
-                action="跟进滞后门店 [F003]",
-                expected_impact="拉动达成 [F001]",
+                action="跟进滞后门店 [F003] [ANM001]",
+                expected_impact="拉动达成 [F001, ANM002]",
                 fact_ids=["F003"],
             )
         ],
@@ -350,13 +349,13 @@ def test_brief_prose_strips_internal_fact_ids_and_retains_audit_appendix(tmp_pat
         created_at_cn="2026-12-28 16:00:00",
     )
     prose, appendix = md.split("\n## 四、", 1)
-    assert "F001" not in prose
-    assert "F003" not in prose
-    assert "F026" not in prose
+    for tok in ("F001", "F003", "F026", "ANM001", "ANM002", "ANM009"):
+        assert tok not in prose
     assert "F001" in appendix
     assert "F003" in appendix
+    assert "ANM001" in appendix
 
-    # 验证数据库里已落盘的旧版带 [F001] 简报在 export_report_markdown 时同样被清洗正文并保留附录
+    # 验证数据库里已落盘的旧版带 [F001]/[ANM001] 简报在 export_report_markdown 时同样被清洗正文并保留附录
     cfg, engine, ver_id = _seed_version(tmp_path)
     app = create_backend_app(
         settings=cfg,
@@ -371,7 +370,11 @@ def test_brief_prose_strips_internal_fact_ids_and_retains_audit_appendix(tmp_pat
             filter_hash="b" * 16,
             facts_json=json.dumps({"fact_bundle": {"meta": {"target_month": "2026-12"}}, "filter_summary": {"scope_label": "全区"}}),
             anomalies_json="[]",
-            summary_markdown="# 简报\n\n## 核心结论：达成100万元 [F001]\n\n1. **亮点**（F026）：说明 [F026]。\n\n## 四、确定性异常扫描明细\n| ANM001 | `F001` |\n",
+            summary_markdown=(
+                "# 简报\n\n## 核心结论：达成100万元 [F001, ANM003]\n\n"
+                "1. **亮点**（F026）：说明 [F026] [ANM001]。\n\n"
+                "## 四、确定性异常扫描明细\n| ANM001 | `F001` |\n"
+            ),
             model_name="deterministic",
             prompt_tokens=0,
             completion_tokens=0,
@@ -384,13 +387,15 @@ def test_brief_prose_strips_internal_fact_ids_and_retains_audit_appendix(tmp_pat
 
     _fn, exported_bytes = app.state.ai_brief_service.export_report_markdown(legacy_id)
     exp_prose, exp_appendix = exported_bytes.decode("utf-8").split("\n## 四、", 1)
-    assert "F001" not in exp_prose
-    assert "F026" not in exp_prose
+    for tok in ("F001", "F026", "ANM001", "ANM003"):
+        assert tok not in exp_prose
     assert "F001" in exp_appendix
+    assert "ANM001" in exp_appendix
 
-    # 静态核验 AiBriefView.vue 已移除卡片上的 fid-chip 展示并保留底部事实核验折叠条
+    # 静态核验 AiBriefView.vue 已移除卡片上的 fid-chip 展示、支持 (?:F|ANM)\d{2,4} 清洗并保留底部事实核验折叠条
     vue_txt = (_REPO_ROOT / "frontend/src/views/AiBriefView.vue").read_text(encoding="utf-8")
     assert "class=\"fid-chip\"" not in vue_txt
+    assert "(?:F|ANM)\\d{2,4}" in vue_txt
     assert "stripInlineFactIds" in vue_txt
     assert "buildShareBriefText" in vue_txt
     assert "verified-strip" in vue_txt
@@ -438,6 +443,19 @@ console.log("API_HTML_ERROR_OK");
     gfb_txt = (_REPO_ROOT / "frontend/src/components/GlobalFilterBar.vue").read_text(encoding="utf-8")
     for cls in ("flt-ver", "flt-line", "flt-sup", "flt-brand", "flt-biz"):
         assert cls in gfb_txt
+    assert "hideVersionSelect" in gfb_txt
+    assert "periodOverride" in gfb_txt
+
+    mm_txt = (_REPO_ROOT / "frontend/src/views/MultiMonthTrendPage.vue").read_text(encoding="utf-8")
+    assert "个百分点" in mm_txt
+    assert "toFixed(2)}pt" not in mm_txt
+
+    ms_txt = (_REPO_ROOT / "frontend/src/views/MemberStructurePage.vue").read_text(encoding="utf-8")
+    assert "gold_birthday_count !== null && props.data.kpis.birthday.gold_birthday_count !== undefined" in ms_txt
+
+    ma_txt = (_REPO_ROOT / "frontend/src/views/MemberAssetsPage.vue").read_text(encoding="utf-8")
+    assert 'name: "万元"' in ma_txt
+    assert "min: xMin" in ma_txt
 
     # 3. 容器 4g 内存与 UVICORN_WORKERS 默认 2 配置 + APP_VERSION=1.0.0 冻结
     assert APP_VERSION == "1.0.0"

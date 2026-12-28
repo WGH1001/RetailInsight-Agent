@@ -120,6 +120,27 @@ const pageError = ref("");
 const exporting = ref(false);
 const aiBriefMatchedCount = ref<number | null>(null);
 const multiMonthMatchedCount = ref<number | null>(null);
+const multiMonthSelectedMonths = ref<string[]>([]);
+
+const multiMonthPeriodLabel = computed(() => {
+  const months =
+    multiMonthSelectedMonths.value.length > 0
+      ? [...multiMonthSelectedMonths.value].sort()
+      : Array.from(
+          new Set(
+            snapshots.value
+              .map((v) => v.target_month || (v.period_start ? v.period_start.slice(0, 7) : ""))
+              .filter(Boolean)
+          )
+        ).sort();
+  if (months.length >= 2) {
+    return `跨月对比（${months[0]} ～ ${months[months.length - 1]}）`;
+  }
+  if (months.length === 1) {
+    return `跨月对比（${months[0]}）`;
+  }
+  return "跨月对比";
+});
 
 // R07: 自然语言视角 + 行高亮 + TopN + 撤销栈 + 常用视角
 interface ViewUndoEntry {
@@ -235,6 +256,7 @@ function handleLogout(): void {
   modelConfigOpen.value = false;
   userAccessOpen.value = false;
   activePage.value = "overview";
+  multiMonthSelectedMonths.value = [];
   resetVisitedPages();
   userSessionKey.value += 1;
   undoStack.value = [];
@@ -351,6 +373,7 @@ async function onLoggedIn(res: TokenResponse): Promise<void> {
   setStoredToken(res.access_token);
   user.value = res.user;
   activePage.value = "overview";
+  multiMonthSelectedMonths.value = [];
   resetVisitedPages();
   userSessionKey.value += 1;
   try {
@@ -681,6 +704,8 @@ onMounted(async () => {
           :options="filterOptions"
           :snapshots="snapshots"
           :matched-store-count="matchedStoreCount"
+          :hide-version-select="activePage === 'multi_month'"
+          :period-override="activePage === 'multi_month' ? multiMonthPeriodLabel : ''"
           @update-filter="updateFilter"
           @reset="resetFilters"
         />
@@ -727,6 +752,7 @@ onMounted(async () => {
             :theme="themePreset"
             :active="activePage === 'multi_month'"
             @matched-count="(n) => (multiMonthMatchedCount = n)"
+            @months-changed="(ms) => (multiMonthSelectedMonths = ms)"
             @open-caliber="caliberOpen = true"
           />
 

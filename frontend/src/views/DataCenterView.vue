@@ -224,12 +224,16 @@ function formatFriendlyVersionLabel(v: SnapshotVersion | null | undefined): stri
 }
 
 function formatVersionSelectOption(v: SnapshotVersion): string {
-  const base = formatHeroVersionTitle(v);
-  const src = v.source_type === "weboperon" ? "自动采集" : "手工上传";
+  const month = (v.target_month || (v.period_start ? v.period_start.slice(0, 7) : "未标月")).trim();
+  const period =
+    v.period_start && v.period_end && v.period_start.length >= 10 && v.period_end.length >= 10
+      ? `${formatShortMmDd(v.period_start)}~${formatShortMmDd(v.period_end)}`
+      : "";
+  const src = v.source_type === "weboperon" ? "" : "手工 ";
   const ts = v.created_at ? fmtShortTimeCn(v.created_at) : "";
-  const extra = [src, ts].filter(Boolean).join(" ");
-  const activeTag = v.is_active ? " · 当前激活" : "";
-  return extra ? `${base} · ${extra}${activeTag}` : `${base}${activeTag}`;
+  const inner = [period, ts ? `${src}${ts}` : src.trim()].filter(Boolean).join(" · ");
+  const activeTag = v.is_active ? " · 当前" : "";
+  return inner ? `${month}（${inner}）${activeTag}` : `${month}${activeTag}`;
 }
 
 function titleContainsTime(v: SnapshotVersion): boolean {
@@ -1445,7 +1449,7 @@ tr.row-selected {
 
 .dm-ver-select {
   height: 31px;
-  max-width: 340px;
+  max-width: 376px;
   border: 1px solid var(--line);
   background: var(--soft);
   color: var(--ink);

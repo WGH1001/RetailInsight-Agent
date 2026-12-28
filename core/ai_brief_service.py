@@ -73,8 +73,8 @@ class AiBriefStructured(BaseModel):
 
 
 _FACT_ID_INLINE_RE = re.compile(r"\b(F\d{3})\b")
-_FACT_ID_PAREN_RE = re.compile(r"\s*[（(]\s*(?:\[?F\d{3}\]?[\s、,，/]+)*\[?F\d{3}\]?\s*[）)]")
-_FACT_ID_BRACKET_RE = re.compile(r"\s*\[\s*F\d{3}(?:[\s、,，/]+F\d{3})*\s*\]")
+_FACT_ID_PAREN_RE = re.compile(r"\s*[（(]\s*(?:\[?(?:F|ANM)\d{2,4}\]?[\s、,，/]+)*\[?(?:F|ANM)\d{2,4}\]?\s*[）)]")
+_FACT_ID_BRACKET_RE = re.compile(r"\s*\[\s*(?:F|ANM)\d{2,4}(?:[\s、,，/]+(?:F|ANM)\d{2,4})*\s*\]")
 _SPACE_BEFORE_CN_PUNCT_RE = re.compile(r"[ \t]+([，。；：！？、）】])")
 _SPACE_AFTER_CN_OPEN_RE = re.compile(r"([（【])[ \t]+")
 _MULTI_SPACE_RE = re.compile(r"[ \t]{2,}")
@@ -84,7 +84,7 @@ _INVALID_FILENAME_CHARS_RE = re.compile(r'[:\\/*?"<>|]+')
 
 
 def strip_inline_fact_ids(text: str) -> str:
-    """剔除展示正文中的 [F001]、(F001 / F002) 等内部事实编号，保持业务中文流畅自然。"""
+    """剔除展示正文中的 [F001]、[ANM001]、(F001 / ANM002) 等内部事实与异常编号，保持业务中文流畅自然。"""
     if not text:
         return ""
     out = _FACT_ID_PAREN_RE.sub("", str(text))

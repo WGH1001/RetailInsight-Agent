@@ -15,6 +15,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: "matched-count", count: number): void;
+  (e: "months-changed", months: string[]): void;
   (e: "open-caliber"): void;
 }>();
 
@@ -31,6 +32,7 @@ async function loadTrend(): Promise<void> {
     const res = await api.getMultiMonthTrend({ ...props.filterState }, selectedMonths.value);
     data.value = res;
     emit("matched-count", res.meta.matched_store_count);
+    emit("months-changed", res.meta.selected_months || []);
     if (selectedMonths.value.length === 0 && res.meta.selected_months.length > 0) {
       selectedMonths.value = [...res.meta.selected_months];
     }
@@ -90,7 +92,7 @@ function selectAllMonths(): void {
 function fmtSignedPp(val: number | null): string {
   if (val === null || val === undefined) return "—";
   const sign = val > 0 ? "+" : "";
-  return `${sign}${val.toFixed(2)}pt`;
+  return `${sign}${val.toFixed(2)} 个百分点`;
 }
 
 const salesComboOption = computed<EChartsCoreOption>(() => {

@@ -221,8 +221,11 @@ function sortArrow(col: string): string {
               {{ fmtSignedPct(props.data.kpis.birthday.repurchase_rate_yoy_pct) }}
             </span>
           </span>
-          <span :title="props.data.kpis.birthday.gold_birthday_note">
-            金卡生日：<b>{{ props.data.kpis.birthday.gold_birthday_count ?? "—" }}</b>
+          <span
+            v-if="props.data.kpis.birthday.gold_birthday_count !== null && props.data.kpis.birthday.gold_birthday_count !== undefined"
+            :title="props.data.kpis.birthday.gold_birthday_note"
+          >
+            金卡生日：<b>{{ fmtNum(props.data.kpis.birthday.gold_birthday_count) }}</b>
           </span>
         </div>
       </div>

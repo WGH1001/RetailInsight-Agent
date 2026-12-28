@@ -99,8 +99,8 @@ function priorityLabel(p: string): string {
 function stripInlineFactIds(text: string | null | undefined): string {
   if (!text) return "";
   return text
-    .replace(/\s*[（(]\s*(?:\[?F\d{3}\]?[\s、,，/]+)*\[?F\d{3}\]?\s*[）)]/g, "")
-    .replace(/\s*\[\s*F\d{3}(?:[\s、,，/]+F\d{3})*\s*\]/g, "")
+    .replace(/\s*[（(]\s*(?:\[?(?:F|ANM)\d{2,4}\]?[\s、,，/]+)*\[?(?:F|ANM)\d{2,4}\]?\s*[）)]/g, "")
+    .replace(/\s*\[\s*(?:F|ANM)\d{2,4}(?:[\s、,，/]+(?:F|ANM)\d{2,4})*\s*\]/g, "")
     .replace(/[ \t]+([，。；：！？、）】])/g, "$1")
     .replace(/([（【])[ \t]+/g, "$1")
     .replace(/[ \t]{2,}/g, " ")
