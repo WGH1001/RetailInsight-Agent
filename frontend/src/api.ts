@@ -216,6 +216,12 @@ export const api = {
 
   getMe: () => requestJson<UserProfile>("/api/v1/auth/me"),
 
+  changePassword: (old_password: string, new_password: string) =>
+    requestJson<{ ok: boolean; message: string }>("/api/v1/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify({ old_password, new_password })
+    }),
+
   getPreferences: () => requestJson<{ preferences: { theme?: string } }>("/api/v1/auth/preferences"),
 
   saveThemePreference: (theme: ThemeId) =>
@@ -556,5 +562,20 @@ export const api = {
     qs.set("hide_closed_zero", String(flt.hide_closed_zero));
     const qstr = qs.toString();
     return requestJson<MultiMonthTrendResponse>(`/api/v1/dashboard/multi-month-trend${qstr ? `?${qstr}` : ""}`);
+  },
+
+  exportMultiMonthTrendXlsx: (flt: FilterState, months: string[] = []) => {
+    const qs = new URLSearchParams();
+    if (months.length > 0) qs.set("months", months.join(","));
+    if (flt.line) qs.set("line", flt.line);
+    if (flt.supervisor) qs.set("supervisor", flt.supervisor);
+    if (flt.brand) qs.set("brand", flt.brand);
+    if (flt.biz_type) qs.set("biz_type", flt.biz_type);
+    qs.set("hide_closed_zero", String(flt.hide_closed_zero));
+    const qstr = qs.toString();
+    return downloadBinary(
+      `/api/v1/dashboard/multi-month-trend/export-xlsx${qstr ? `?${qstr}` : ""}`,
+      "多月历史趋势对比.xlsx"
+    );
   }
 };

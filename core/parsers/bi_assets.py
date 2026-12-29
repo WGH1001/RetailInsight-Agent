@@ -174,7 +174,10 @@ def parse_bi_4404(path: Path, *, pii_salt: str = "", target_region: str = "ä¸œåŒ
                 }
             )
 
-    sum_principal = sum((r["principal_yuan"] for r in store_records), Decimal("0"))
+    sum_principal = sum(
+        (r["discount_principal_yuan"] + r["principal_yuan"] for r in store_records),
+        Decimal("0"),
+    )
     sum_bal_principal = sum((r["principal_balance_yuan"] for r in balance_records if not r["is_void"]), Decimal("0"))
     sum_bal_total = sum((r["total_balance_yuan"] for r in balance_records if not r["is_void"]), Decimal("0"))
     return ParsedReportResult(

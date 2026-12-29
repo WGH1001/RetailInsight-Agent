@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import json
+import math
 import re
 from typing import Any, Literal, Mapping, Sequence
 
@@ -272,9 +273,11 @@ def _parse_and_validate_ast(expression: str, allowed_vars: frozenset[str]) -> tu
             return
 
         if isinstance(node, ast.Constant):
-            # 注意：Python 中 bool 是 int 的子类，必须显式拦截 bool
+            # 注意：Python 中 bool 是 int 的子类，必须显式拦截 bool 及 NaN/Infinity
             if type(node.value) not in (int, float):
                 raise FormulaValidationError("公式常量仅允许整数或小数，禁止字符串或布尔值。")
+            if isinstance(node.value, float) and not math.isfinite(node.value):
+                raise FormulaValidationError("公式常量不允许 NaN 或无穷大数值。")
             return
 
         if isinstance(node, ast.Name):
@@ -327,8 +330,11 @@ def evaluate_formula_decimal(
 
 def _eval_node(node: ast.AST, row: Mapping[str, Any]) -> Decimal | None:
     if isinstance(node, ast.Constant):
+        if isinstance(node.value, float) and not math.isfinite(node.value):
+            return None
         try:
-            return Decimal(str(node.value))
+            dec = Decimal(str(node.value))
+            return dec if dec.is_finite() else None
         except InvalidOperation:
             return None
 
@@ -336,8 +342,11 @@ def _eval_node(node: ast.AST, row: Mapping[str, Any]) -> Decimal | None:
         raw = row.get(node.id)
         if raw is None or raw == "":
             return None
+        if isinstance(raw, float) and not math.isfinite(raw):
+            return None
         try:
-            return Decimal(str(raw))
+            dec = Decimal(str(raw))
+            return dec if dec.is_finite() else None
         except InvalidOperation:
             return None
 

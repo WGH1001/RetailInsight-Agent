@@ -501,12 +501,12 @@ def test_r09_multi_month_trend_deterministic_mom_single_month_and_scope(tmp_path
     assert b3["summary"]["cumulative_sales_wan"] == 450.0
     assert b3["summary"]["avg_monthly_sales_wan"] == 150.0
 
-    # 3. 手动勾选只对比 2026-10 与 2026-12 -> 180 vs 120 = +50.0%
+    # 3. 手动勾选跳月对比 2026-10 与 2026-12 -> R10.4 严格相邻月环比规则：非相邻跳月环比返回 None（前端展示 —）
     r_pick = client.get("/api/v1/dashboard/multi-month-trend?months=2026-10,2026-12", headers=h_admin)
     assert r_pick.status_code == 200
     bp = r_pick.json()
     assert [x["month"] for x in bp["series"]] == ["2026-10", "2026-12"]
-    assert bp["series"][1]["sales_mom_pct"] == 50.0
+    assert bp["series"][1]["sales_mom_pct"] is None
 
     # 4. 运营负责人行级隔离：王宇仅聚合沈阳测试A店K（80 -> 100 -> 120 万），绝不含徐晨波的店
     r_w3 = client.get("/api/v1/dashboard/multi-month-trend", headers=h_wang)

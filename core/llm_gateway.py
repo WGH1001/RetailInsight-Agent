@@ -362,6 +362,12 @@ class LLMRuntimeConfigStore:
             enc_b64 = ""
             nonce_b64 = ""
             clean_new_key = (payload.api_key or "").strip()
+            prev_env = str(prev_raw.get("env") or "").strip()
+            prev_base_url = str(prev_raw.get("base_url") or "").strip().rstrip("/")
+            endpoint_changed = bool(
+                prev is not None
+                and (payload.env != prev_env or payload.base_url.rstrip("/") != prev_base_url)
+            )
             if clean_new_key:
                 ct, nonce = encrypt_secret(
                     clean_new_key,
@@ -370,7 +376,7 @@ class LLMRuntimeConfigStore:
                 )
                 enc_b64 = base64.b64encode(ct).decode("ascii")
                 nonce_b64 = base64.b64encode(nonce).decode("ascii")
-            elif not payload.clear_api_key:
+            elif not payload.clear_api_key and not endpoint_changed:
                 enc_b64 = str(prev_raw.get("api_key_enc_b64") or "")
                 nonce_b64 = str(prev_raw.get("api_key_nonce_b64") or "")
 
@@ -655,6 +661,9 @@ class LLMGateway:
 
         if probe_draft is not None:
             draft_env = probe_draft.env or route.env
+            custom_base_url_changed = bool(
+                probe_draft.base_url and probe_draft.base_url.rstrip("/") != route.base_url.rstrip("/")
+            )
             if probe_draft.env and probe_draft.env != route.env and not probe_draft.base_url:
                 draft_base_route, draft_env_key = self._resolve_yaml_route(env_name=draft_env)
             else:
@@ -672,7 +681,10 @@ class LLMGateway:
                 else:
                     d_opts.pop("reasoning_effort", None)
             draft_key = (probe_draft.api_key or "").strip()
-            if draft_key:
+            if custom_base_url_changed:
+                # 安全防挟持红线：探测自定义 base_url 时严禁复用任何 DB/环境变量既有密钥，必须显式提供 api_key
+                api_key = draft_key
+            elif draft_key:
                 api_key = draft_key
             elif probe_draft.env and probe_draft.env != route.env:
                 api_key = draft_env_key
@@ -839,11 +851,17 @@ class LLMGateway:
             route=route,
             api_key=api_key,
             temperature=0.0,
-            max_tokens=16,
+            max_tokens=128,
             response_format=None,
             max_http_retries=0,
         )
         preview = sanitize_text(resp.content, extra_secrets=(api_key,))[:80]
+        if not preview:
+            raise LLMGatewayError(
+                "模型返回空内容，请检查模型兼容性或思考深度设置"
+                f"（finish_reason={resp.raw_finish_reason or 'unknown'}，"
+                f"completion_tokens={resp.completion_tokens}，reasoning_tokens={resp.reasoning_tokens}）"
+            )
         return {
             "ok": True,
             "env": resp.env,
@@ -851,7 +869,9 @@ class LLMGateway:
             "model_name": resp.model_name,
             "base_url_host": (urlparse(route.base_url).hostname or "").strip(),
             "latency_ms": resp.latency_ms,
-            "reply_preview": preview or "OK",
+            "reply_preview": preview,
+            "finish_reason": resp.raw_finish_reason,
+            "reasoning_tokens": resp.reasoning_tokens,
             "prompt_tokens": resp.prompt_tokens,
             "completion_tokens": resp.completion_tokens,
             "cost_rmb": str(resp.cost_rmb),
@@ -867,6 +887,7 @@ class LLMGateway:
         max_tokens: int = 1800,
         response_format: dict[str, Any] | None = None,
         max_http_retries: int = 2,
+        timeout_sec_override: float | None = None,
     ) -> LLMResponse:
         if self.settings.strict_inner_model_only and not is_inner_or_whitelisted_host(
             route.base_url, self.settings.inner_llm_host_whitelist
@@ -901,8 +922,9 @@ class LLMGateway:
         }
         t0 = time.monotonic()
         last_err: Exception | None = None
+        eff_timeout = float(timeout_sec_override) if timeout_sec_override is not None else float(route.timeout_sec)
 
-        with httpx.Client(timeout=route.timeout_sec, transport=self._transport) as client:
+        with httpx.Client(timeout=max(1.0, eff_timeout), transport=self._transport) as client:
             for attempt in range(max_http_retries + 1):
                 try:
                     resp = client.post(endpoint, headers=headers, json=payload)
@@ -946,6 +968,10 @@ class LLMGateway:
                     )
                 except LLMGatewayError:
                     raise
+                except httpx.TimeoutException as exc:
+                    # 防 Nginx 504：超时后立即失败交由上层降级，绝不重复阻塞重试
+                    safe_err = sanitize_text(str(exc), extra_secrets=(api_key,))
+                    raise LLMGatewayError(f"LLM request timed out: {safe_err}") from None
                 except Exception as exc:
                     last_err = exc
                     if attempt < max_http_retries:
@@ -966,6 +992,7 @@ class LLMGateway:
         max_tokens: int = 1800,
         response_format: dict[str, Any] | None = None,
         max_http_retries: int = 2,
+        timeout_sec_override: float | None = None,
     ) -> LLMResponse:
         route, api_key = self._resolve_route(env_name=env_name, model_alias=model_alias)
         return self._chat_with_route(
@@ -976,6 +1003,7 @@ class LLMGateway:
             max_tokens=max_tokens,
             response_format=response_format,
             max_http_retries=max_http_retries,
+            timeout_sec_override=timeout_sec_override,
         )
 
     def chat_structured_with_repair(
@@ -988,6 +1016,7 @@ class LLMGateway:
         temperature: float | None = 0.1,
         max_tokens: int = 8192,
         max_retries: int = 2,
+        total_budget_sec: float | None = None,
     ) -> tuple[TModel, LLMResponse]:
         """调用大模型并按 Pydantic Schema 强校验，格式/字段错误时自动回灌精准报错自愈（最多 max_retries 轮）。"""
         convo: list[dict[str, str]] = [
@@ -1000,8 +1029,15 @@ class LLMGateway:
         total_cost = Decimal("0.0000")
         total_latency = 0
         last_err_msg = ""
+        t_start = time.monotonic()
 
         for attempt in range(max_retries + 1):
+            timeout_override: float | None = None
+            if total_budget_sec is not None:
+                remaining = total_budget_sec - (time.monotonic() - t_start)
+                if remaining <= 2.0:
+                    raise LLMGatewayError(f"LLM total time budget ({total_budget_sec:.0f}s) exhausted")
+                timeout_override = remaining
             resp = self.chat(
                 convo,
                 env_name=env_name,
@@ -1009,6 +1045,7 @@ class LLMGateway:
                 temperature=temperature,
                 max_tokens=max_tokens,
                 response_format={"type": "json_object"},
+                timeout_sec_override=timeout_override,
             )
             total_prompt += resp.prompt_tokens
             total_completion += resp.completion_tokens

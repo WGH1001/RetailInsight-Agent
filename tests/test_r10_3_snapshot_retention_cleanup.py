@@ -210,7 +210,7 @@ def test_retention_plan_and_execute_all_redlines_facts_and_disk_cleanup(tmp_path
 
     dirs: dict[str, Path] = {}
 
-    # 1. 当月 2026-12 共 7 份完整 24/24 自动采集快照（最新 5 份 cur_1..cur_5 保留，cur_6/cur_7 应清理）
+    # 1. 当月 2026-12 共 7 份完整 24/24 自动采集快照（最新 5 份 cur_1..cur_5 保留，cur_6 应清理，cur_7 故意设为当前激活版触发红线①绝不删）
     for i in range(1, 8):
         vid = f"sync_cur_{i}"
         dirs[vid] = _seed_snapshot_with_facts_and_disk(
@@ -221,11 +221,11 @@ def test_retention_plan_and_execute_all_redlines_facts_and_disk_cleanup(tmp_path
             source_type="weboperon",
             target_month="2026-12",
             ok_count=24,
-            is_active=False,
+            is_active=(i == 7),
             created_at_cn=ref_now - timedelta(hours=i * 6),
         )
 
-    # 2. 历史月 2026-11 共 3 份完整 24/24 自动采集快照：nov_1 最新保留，nov_2 应清理，nov_3 故意设为当前激活版（红线①绝不删）
+    # 2. 历史月 2026-11 共 3 份非激活完整 24/24 自动采集快照：nov_1 最新锚点保留，nov_2 与 nov_3 应清理
     dirs["sync_nov_1"] = _seed_snapshot_with_facts_and_disk(
         engine,
         snaps_root,
@@ -248,15 +248,15 @@ def test_retention_plan_and_execute_all_redlines_facts_and_disk_cleanup(tmp_path
         is_active=False,
         created_at_cn=datetime(2026, 11, 20, 18, 0, tzinfo=CN_TZ),
     )
-    dirs["sync_nov_3_active"] = _seed_snapshot_with_facts_and_disk(
+    dirs["sync_nov_3"] = _seed_snapshot_with_facts_and_disk(
         engine,
         snaps_root,
-        version_id="sync_nov_3_active",
-        title="2026-11 当前激活版",
+        version_id="sync_nov_3",
+        title="2026-11 冗余早期版",
         source_type="weboperon",
         target_month="2026-11",
         ok_count=24,
-        is_active=True,
+        is_active=False,
         created_at_cn=datetime(2026, 11, 10, 18, 0, tzinfo=CN_TZ),
     )
 
@@ -338,7 +338,7 @@ def test_retention_plan_and_execute_all_redlines_facts_and_disk_cleanup(tmp_path
     assert tc.post("/api/v1/snapshots/cleanup", json={"dry_run": True, "extra": 1}, headers=h_admin).status_code == 422
 
     # 1. dry_run=True 预览：精准命中 4 个冗余版本，零删除
-    expected_delete = {"sync_cur_6", "sync_cur_7", "sync_nov_2", "sync_inc_old"}
+    expected_delete = {"sync_cur_6", "sync_nov_2", "sync_nov_3", "sync_inc_old"}
     plan = app.state.snapshot_service.plan_retention_cleanup(now_dt=ref_now)
     assert plan["dry_run"] is True
     assert plan["current_month"] == "2026-12"

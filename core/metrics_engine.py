@@ -2,6 +2,7 @@
 """R03 · 确定性四页经营指标核算引擎（100% Decimal 精算、汇总后再算比率、分母为 0 返回 None）。"""
 from __future__ import annotations
 
+import calendar
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -23,6 +24,7 @@ from core.db_models import (
 )
 from core.etl_pipeline import CARD_TIERS, DURATION_KEYS, RetailEtlPipeline
 from core.parsers.models import WAN_TO_YUAN
+from core.report_catalog import EXPECTED_REPORT_COUNT
 from core.rules_store import DEFAULT_CORE_INVITE_TASKS, RuleProfileConfig, RuleStore
 from core.settings import AppSettings
 
@@ -177,6 +179,43 @@ def _ratio_2(num: Decimal | int, den: Decimal | int) -> float | None:
     return float(_q2(Decimal(num) / d_den))
 
 
+def _compute_time_pace(period_end: str | None) -> tuple[int | None, int | None, float | None]:
+    """根据快照截止日期用 Decimal 确定性计算当月序时时间进度（已过天数 ÷ 当月自然总天数 × 100）。"""
+    clean = (period_end or "").strip()[:10]
+    if len(clean) != 10:
+        return None, None, None
+    try:
+        dt = date.fromisoformat(clean)
+    except ValueError:
+        return None, None, None
+    total_days = calendar.monthrange(dt.year, dt.month)[1]
+    elapsed_days = max(1, min(dt.day, total_days))
+    pace_pct = float(_q2(Decimal(elapsed_days) / Decimal(total_days) * HUNDRED))
+    return elapsed_days, total_days, pace_pct
+
+
+def _pace_gap_pp(rate_pct: float | None, time_pace_pct: float | None) -> float | None:
+    if rate_pct is None or time_pace_pct is None:
+        return None
+    return float(_q2(Decimal(str(rate_pct)) - Decimal(str(time_pace_pct))))
+
+
+def _is_adjacent_prev_month(prev_ym: str | None, cur_ym: str | None) -> bool:
+    """严格校验 prev_ym 是否为 cur_ym 的相邻上一自然月（正确处理 YYYY-01 对比 (YYYY-1)-12 跨年）。"""
+    if not prev_ym or not cur_ym or len(prev_ym) != 7 or len(cur_ym) != 7:
+        return False
+    if prev_ym[4] != "-" or cur_ym[4] != "-":
+        return False
+    try:
+        py, pm = int(prev_ym[:4]), int(prev_ym[5:7])
+        cy, cm = int(cur_ym[:4]), int(cur_ym[5:7])
+    except ValueError:
+        return False
+    if not (1 <= pm <= 12 and 1 <= cm <= 12):
+        return False
+    return (cy * 12 + cm) - (py * 12 + pm) == 1
+
+
 def _sort_rows(rows: list[dict[str, Any]], sort_by: str | None, sort_asc: bool, default_key: str) -> list[dict[str, Any]]:
     key = sort_by or default_key
     asc = sort_asc if sort_by else False
@@ -252,8 +291,11 @@ class MetricsEngine:
             self.etl.materialize_version(ver.version_id)
             ver = self._resolve_version(ver.version_id)
 
+        persisted_rule: RuleProfileConfig | None = None
         if flt.rule_override is not None:
             rule_id, rule_name, rule = 0, "试算预览规则", flt.rule_override
+            if any(s and s.strip() for s in flt.scope_supervisors):
+                _, _, persisted_rule = self.rule_store.get_active_profile()
         else:
             rule_id, rule_name, rule = self.rule_store.get_active_profile()
 
@@ -288,8 +330,17 @@ class MetricsEngine:
             m = monthly_map.get(d.store_name)
             ov = rule.store_overrides.get(d.store_name)
             sup = (ov.supervisor if ov and ov.supervisor is not None else d.supervisor) or "未分配"
-            if scope_set and sup not in scope_set:
-                continue
+            if scope_set:
+                # 纵深防御：传入草稿 rule_override 时，行级准入严格依据当前已落库生效规则的负责人判定，禁止草稿 store_overrides 越权套数
+                if persisted_rule is not None:
+                    base_ov = persisted_rule.store_overrides.get(d.store_name)
+                    auth_sup = (
+                        base_ov.supervisor if base_ov and base_ov.supervisor is not None else d.supervisor
+                    ) or "未分配"
+                else:
+                    auth_sup = sup
+                if auth_sup not in scope_set:
+                    continue
             raw_brand = ov.brand_code if ov and ov.brand_code is not None else d.brand_code
             brand = rule.resolve_brand(raw_brand)
             is_closed = ov.is_closed if ov and ov.is_closed is not None else bool(d.is_closed)
@@ -501,8 +552,9 @@ class MetricsEngine:
         biz_seen = {s.biz_type for s in stores if s.biz_type}
         biz_types = [b for b in BIZ_TYPE_ORDER if b in biz_seen] + sorted(biz_seen - set(BIZ_TYPE_ORDER))
 
+        scope_restricted = any(s and s.strip() for s in scope_supervisors)
         four_way_src = (recon.get("four_way_sales_wan") or {}).get("sources") or {}
-        four_way_val = next((v for v in four_way_src.values() if v is not None), None)
+        four_way_val = None if scope_restricted else next((v for v in four_way_src.values() if v is not None), None)
 
         return {
             "version": {
@@ -581,6 +633,8 @@ class MetricsEngine:
 
         cust_total = new_sales_yuan + old_sales_yuan
         delta_yuan = sales_yuan - prior_yuan
+        elapsed_days, total_month_days, time_pace_pct = _compute_time_pace(ctx["ver"].period_end)
+        comp_rate_pct = _pct(sales_yuan, target_yuan)
 
         kpis = {
             "sales": {
@@ -591,9 +645,14 @@ class MetricsEngine:
                 "four_way_reconciled": bool((ctx["recon"].get("four_way_sales_wan") or {}).get("exact_match")),
             },
             "completion": {
-                "rate_pct": _pct(sales_yuan, target_yuan),
+                "rate_pct": comp_rate_pct,
                 "target_wan": _wan(target_yuan),
                 "target_yuan": _q2_str(target_yuan),
+                "time_pace_pct": time_pace_pct,
+                "pace_gap_pp": _pace_gap_pp(comp_rate_pct, time_pace_pct),
+                "elapsed_days": elapsed_days,
+                "total_month_days": total_month_days,
+                "benchmark_mode": rule.caliber.completion_benchmark_mode,
             },
             "prior_sales": {
                 "prior_wan": _wan(prior_yuan),
@@ -633,10 +692,10 @@ class MetricsEngine:
         }
 
         rankings = {
-            "line": self._build_ranking(stores, "line", sales_yuan, rule),
-            "supervisor": self._build_ranking(stores, "supervisor", sales_yuan, rule),
-            "brand": self._build_ranking(stores, "brand", sales_yuan, rule),
-            "biz_type": self._build_ranking(stores, "biz_type", sales_yuan, rule),
+            "line": self._build_ranking(stores, "line", sales_yuan, rule, time_pace_pct=time_pace_pct),
+            "supervisor": self._build_ranking(stores, "supervisor", sales_yuan, rule, time_pace_pct=time_pace_pct),
+            "brand": self._build_ranking(stores, "brand", sales_yuan, rule, time_pace_pct=time_pace_pct),
+            "biz_type": self._build_ranking(stores, "biz_type", sales_yuan, rule, time_pace_pct=time_pace_pct),
         }
 
         # 每日全渠道与同期对照趋势（按 MM-DD 对齐）及周环比进度
@@ -654,6 +713,7 @@ class MetricsEngine:
             sp_upt = _q2(Decimal(s.prior_units_cnt) / Decimal(s.prior_orders_cnt)) if s.prior_orders_cnt > 0 else None
             s_four = _pct(s.four_plus_order_cnt, s.orders_cnt)
             sp_four = _pct(s.prior_four_plus_order_cnt, s.prior_orders_cnt)
+            s_comp = _pct(s.sales_yuan, s.target_yuan)
             store_rows.append(
                 {
                     "store_name": s.store_name,
@@ -664,7 +724,8 @@ class MetricsEngine:
                     "is_closed": s.is_closed,
                     "target_wan": _wan(s.target_yuan),
                     "sales_wan": _wan(s.sales_yuan),
-                    "completion_rate_pct": _pct(s.sales_yuan, s.target_yuan),
+                    "completion_rate_pct": s_comp,
+                    "pace_gap_pp": _pace_gap_pp(s_comp, time_pace_pct),
                     "prior_wan": _wan(spri),
                     "yoy_pct": _yoy_pct(s.sales_yuan, spri),
                     "atv_yuan": _q2_float(s_atv) if s_atv is not None else None,
@@ -704,6 +765,8 @@ class MetricsEngine:
         dim_attr: str,
         total_sales_yuan: Decimal,
         rule: RuleProfileConfig,
+        *,
+        time_pace_pct: float | None = None,
     ) -> list[dict[str, Any]]:
         buckets: dict[str, dict[str, Any]] = {}
         for s in stores:
@@ -730,6 +793,7 @@ class MetricsEngine:
                     "target_wan": _wan(b["target"]),
                     "prior_wan": _wan(b["prior"]),
                     "completion_rate_pct": rate,
+                    "pace_gap_pp": _pace_gap_pp(rate, time_pace_pct),
                     "sales_share_pct": _pct(b["sales"], total_sales_yuan),
                     "yoy_pct": _yoy_pct(b["sales"], b["prior"]),
                     "store_count": b["cnt"],
@@ -1572,6 +1636,11 @@ class MetricsEngine:
                 }
             )
 
+        wecom_mode = rule.caliber.wecom_mode
+        wecom_active_cnt = target.wecom_added_period_cnt if wecom_mode == "period_new" else target.wecom_added_cum_cnt
+        pts_mode = rule.caliber.points_digestion_mode
+        pts_num = target.points_total_deduct if pts_mode == "total_deduct_over_gain" else target.points_used
+
         return {
             "meta": ctx["meta"],
             "profile": {
@@ -1602,9 +1671,13 @@ class MetricsEngine:
                 "eeka_mall_wan": _wan(target.eeka_mall_sales_yuan),
                 "brand_mall_wan": _wan(target.brand_mall_sales_yuan),
                 "new_member_paid_cnt": target.new_member_paid_cnt,
+                "wecom_mode": wecom_mode,
                 "wecom_added_cum_cnt": target.wecom_added_cum_cnt,
                 "wecom_added_period_cnt": target.wecom_added_period_cnt,
+                "wecom_added_active_cnt": wecom_active_cnt,
                 "wecom_cum_rate_pct": _pct(target.wecom_added_cum_cnt, target.new_member_paid_cnt),
+                "wecom_period_rate_pct": _pct(target.wecom_added_period_cnt, target.new_member_paid_cnt),
+                "wecom_active_rate_pct": _pct(wecom_active_cnt, target.new_member_paid_cnt),
                 "exec_rate_pct": _pct(exec_d, exec_t),
                 "invite_rate_pct": _pct(inv_d, inv_t),
             },
@@ -1619,7 +1692,9 @@ class MetricsEngine:
                 "stored_balance_wan": _wan(target.stored_balance_yuan),
                 "points_gain_wan": _pts_wan(target.points_gain),
                 "points_used_wan": _pts_wan(target.points_used),
-                "points_digestion_rate_pct": _pct(target.points_used, target.points_gain),
+                "points_total_deduct_wan": _pts_wan(target.points_total_deduct),
+                "points_digestion_mode": pts_mode,
+                "points_digestion_rate_pct": _pct(pts_num, target.points_gain),
                 "gift_redeemed_cnt": target.gift_redeemed_cnt,
                 "gift_usage_rate_pct": _pct(target.gift_order_cnt, net_ord),
                 "gift_driven_sales_wan": _wan(target.gift_driven_sales_yuan),
@@ -1893,15 +1968,33 @@ class MetricsEngine:
             fallback_m = (v0.target_month or "current").strip() or "current"
             by_month[fallback_m] = [v0]
 
+        # 当全库存在至少 1 个完整 24/24 月份时，非激活月份默认过滤残缺草稿（parsed_ok_count < 24）；全库无完整月时降级展示
+        has_any_complete_month = any(
+            ok_count_map.get(v.version_id, 0) >= EXPECTED_REPORT_COUNT
+            for vlist in by_month.values()
+            for v in vlist
+        )
+
         rep_by_month: dict[str, DatasetVersionORM] = {}
         available_months: list[dict[str, Any]] = []
         for mkey in sorted(by_month.keys()):
             cands = by_month[mkey]
+            if has_any_complete_month:
+                eligible = [
+                    v
+                    for v in cands
+                    if v.is_active or ok_count_map.get(v.version_id, 0) >= EXPECTED_REPORT_COUNT
+                ]
+                if not eligible:
+                    continue
+                cands = eligible
             cands_sorted = sorted(
                 cands,
                 key=lambda v: (
                     1 if v.is_active else 0,
+                    1 if ok_count_map.get(v.version_id, 0) >= EXPECTED_REPORT_COUNT else 0,
                     ok_count_map.get(v.version_id, 0),
+                    (v.period_end or "").strip(),
                     v.created_at.isoformat() if v.created_at else "",
                 ),
                 reverse=True,
@@ -1928,6 +2021,7 @@ class MetricsEngine:
 
         series: list[dict[str, Any]] = []
         raw_sales_yuan_list: list[Decimal] = []
+        prev_mkey: str | None = None
         prev_sales_yuan: Decimal | None = None
         prev_mall_yuan: Decimal | None = None
         prev_recharge_yuan: Decimal | None = None
@@ -1968,6 +2062,9 @@ class MetricsEngine:
             eeka_wan = ch_map.get("eeka_mall", {}).get("sales_wan", 0.0)
             brand_mall_wan = ch_map.get("brand_mall", {}).get("sales_wan", 0.0)
 
+            # 仅当上一对比月确为相邻上一自然月（含跨年 12 月 -> 次年 1 月）时计算月环比 MoM，跳月统一返回 None
+            is_adj = _is_adjacent_prev_month(prev_mkey, mkey)
+
             raw_sales_yuan_list.append(cur_sales_yuan)
             series.append(
                 {
@@ -1982,31 +2079,32 @@ class MetricsEngine:
                     "completion_rate_pct": cur_comp_pct,
                     "prior_sales_wan": p1["kpis"]["prior_sales"]["prior_wan"],
                     "sales_yoy_pct": p1["kpis"]["sales"]["yoy_pct"],
-                    "sales_mom_pct": _yoy_pct(cur_sales_yuan, prev_sales_yuan) if prev_sales_yuan is not None else None,
-                    "completion_mom_pp": _pp_delta(cur_comp_pct, prev_completion_pct),
+                    "sales_mom_pct": _yoy_pct(cur_sales_yuan, prev_sales_yuan) if (is_adj and prev_sales_yuan is not None) else None,
+                    "completion_mom_pp": _pp_delta(cur_comp_pct, prev_completion_pct) if is_adj else None,
                     "mall_sales_wan": p2["kpis"]["mall_sales"]["total_wan"],
                     "eeka_mall_wan": eeka_wan,
                     "brand_mall_wan": brand_mall_wan,
                     "mall_share_pct": p2["kpis"]["mall_sales"]["share_of_total_sales_pct"],
                     "mall_yoy_pct": p2["kpis"]["mall_sales"]["yoy_pct"],
-                    "mall_mom_pct": _yoy_pct(cur_mall_yuan, prev_mall_yuan) if prev_mall_yuan is not None else None,
+                    "mall_mom_pct": _yoy_pct(cur_mall_yuan, prev_mall_yuan) if (is_adj and prev_mall_yuan is not None) else None,
                     "wecom_rate_pct": cur_wecom_pct,
-                    "wecom_mom_pp": _pp_delta(cur_wecom_pct, prev_wecom_pct),
+                    "wecom_mom_pp": _pp_delta(cur_wecom_pct, prev_wecom_pct) if is_adj else None,
                     "task_exec_rate_pct": p2["kpis"]["task_exec"]["rate_pct"],
                     "invite_rate_pct": p2["kpis"]["invite_maintenance"]["rate_pct"],
                     "total_members": p3["kpis"]["total_members"]["count"],
                     "purchasing_members": p3["kpis"]["purchasing_members"]["count"],
                     "member_sales_wan": p3["kpis"]["member_sales"]["sales_wan"],
                     "recharge_wan": p4["kpis"]["recharge"]["amount_wan"],
-                    "recharge_mom_pct": _yoy_pct(cur_recharge_yuan, prev_recharge_yuan) if prev_recharge_yuan is not None else None,
+                    "recharge_mom_pct": _yoy_pct(cur_recharge_yuan, prev_recharge_yuan) if (is_adj and prev_recharge_yuan is not None) else None,
                     "pickup_wan": p4["kpis"]["pickup"]["amount_wan"],
                     "stored_balance_wan": p4["kpis"]["stored_balance"]["amount_wan"],
                     "points_digestion_rate_pct": cur_pts_pct,
-                    "points_digestion_mom_pp": _pp_delta(cur_pts_pct, prev_pts_pct),
+                    "points_digestion_mom_pp": _pp_delta(cur_pts_pct, prev_pts_pct) if is_adj else None,
                     "gift_driven_sales_wan": p4["gift_redemption"]["driven_sales_wan"],
                     "coupon_driven_sales_wan": p4["coupon_redemption"]["total_driven_sales_wan"],
                 }
             )
+            prev_mkey = mkey
             prev_sales_yuan = cur_sales_yuan
             prev_mall_yuan = cur_mall_yuan
             prev_recharge_yuan = cur_recharge_yuan
@@ -2058,8 +2156,8 @@ class MetricsEngine:
             },
             "series": series,
             "caliber_notes": [
-                "跨月对比按目标月份自动选取当月已激活或最新最完整的就绪快照，支持自由勾选对比月份。",
-                "月度环比（MoM）基于各月精确 Decimal 销售额（元）汇总后现算，分母为 0 或首月显示 —。",
+                "跨月对比按目标月份自动选取当月已激活或最新完整的 24/24 就绪快照（非激活月份自动过滤残缺草稿），支持自由勾选对比月份。",
+                "月度环比（MoM）仅在相邻自然月间基于精确 Decimal 销售额（元）汇总后现算（支持跨年 12 月对比次年 1 月），非相邻跳月或首月显示 —。",
                 "所有多月聚合指标严格服从顶栏筛选维度及当前账号的运营负责人行级权限范围。",
             ],
         }

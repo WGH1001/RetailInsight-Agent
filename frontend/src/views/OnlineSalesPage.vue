@@ -141,7 +141,18 @@ function sortArrow(col: string): string {
         <div class="k-val">{{ fmtPct(props.data.kpis.wecom.active_rate_pct) }}</div>
         <div class="k-sub">
           <span>新增有消费 <b>{{ fmtNum(props.data.kpis.wecom.new_member_paid_cnt) }}</b></span>
-          <span>未添加 <b>{{ fmtNum(props.data.kpis.wecom.unadded_cum_cnt) }}</b></span>
+          <span>
+            {{ props.data.kpis.wecom.active_mode === "period_new" ? "期间未添加" : "未添加" }}
+            <b>
+              {{
+                fmtNum(
+                  props.data.kpis.wecom.active_mode === "period_new"
+                    ? props.data.kpis.wecom.unadded_period_cnt
+                    : props.data.kpis.wecom.unadded_cum_cnt
+                )
+              }}
+            </b>
+          </span>
         </div>
       </div>
 

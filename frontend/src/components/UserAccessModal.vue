@@ -125,11 +125,21 @@ watch(
   { immediate: true }
 );
 
+watch(
+  () => form.role,
+  (nextRole) => {
+    if (nextRole !== "VIEWER") {
+      form.scope_mode = "all";
+      form.scope_supervisors = [];
+    }
+  }
+);
+
 async function handleSubmit(): Promise<void> {
   errMsg.value = "";
   okMsg.value = "";
-  const scopes = form.scope_mode === "all" ? [] : [...form.scope_supervisors];
-  if (form.scope_mode === "selected" && scopes.length === 0) {
+  const scopes = form.role !== "VIEWER" || form.scope_mode === "all" ? [] : [...form.scope_supervisors];
+  if (form.role === "VIEWER" && form.scope_mode === "selected" && scopes.length === 0) {
     errMsg.value = "指定运营负责人权限时，请至少勾选一位负责人（或切换为「全部区域」）。";
     return;
   }
@@ -250,10 +260,17 @@ async function handleSubmit(): Promise<void> {
                 <input v-model="form.scope_mode" type="radio" value="all" />
                 全部区域（不限运营负责人）
               </label>
-              <label style="display: inline-flex; align-items: center; gap: 4px">
-                <input v-model="form.scope_mode" type="radio" value="selected" />
+              <label
+                style="display: inline-flex; align-items: center; gap: 4px"
+                :style="{ opacity: form.role !== 'VIEWER' ? 0.5 : 1 }"
+                :title="form.role !== 'VIEWER' ? '仅只读角色支持限定运营负责人范围，管理员与分析师默认为全区权限' : ''"
+              >
+                <input v-model="form.scope_mode" type="radio" value="selected" :disabled="form.role !== 'VIEWER'" />
                 仅限所辖运营负责人
               </label>
+              <span v-if="form.role !== 'VIEWER'" style="font-size: 11.5px; color: var(--muted)">
+                （管理员/分析师固定为全区权限）
+              </span>
               <label style="display: inline-flex; align-items: center; gap: 5px; margin-left: auto">
                 <input v-model="form.is_active" type="checkbox" />
                 账号启用

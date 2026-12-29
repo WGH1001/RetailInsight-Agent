@@ -16,6 +16,7 @@ from typing import Any, Literal, Sequence
 from fastapi import HTTPException, Request, status
 from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from core.db_models import AuditLogORM, UserORM
@@ -144,10 +145,19 @@ class AuthService:
                 scope_supervisors_json=json.dumps(list(scope_supervisors), ensure_ascii=False),
                 is_active=True,
             )
-            session.add(row)
-            session.commit()
-            session.refresh(row)
-            return self._orm_to_user(row)
+            try:
+                session.add(row)
+                session.commit()
+                session.refresh(row)
+                return self._orm_to_user(row)
+            except IntegrityError:
+                session.rollback()
+                existing_retry = session.execute(
+                    select(UserORM).where(UserORM.username == clean_user)
+                ).scalar_one_or_none()
+                if existing_retry is not None:
+                    return self._orm_to_user(existing_retry)
+                raise
 
     def authenticate(self, username: str, password: str) -> AuthenticatedUser:
         clean_user = username.strip()
@@ -261,6 +271,8 @@ class AuthService:
             raise UserManagementError("用户名须为 3-64 位字母、数字、下划线、点或连字符。")
         clean_name = (display_name or "").strip() or clean_user
         clean_scopes = self._clean_scopes(scope_supervisors)
+        if role != "VIEWER" and clean_scopes:
+            raise UserManagementError("仅「只读（VIEWER）」角色支持限定运营负责人数据范围，管理员与分析师默认为全区权限。")
         try:
             pw_hash, salt = hash_password(password)
         except ValueError as exc:
@@ -303,6 +315,40 @@ class AuthService:
             session.refresh(row)
             return self._orm_to_admin_dict(row)
 
+    def change_password(
+        self,
+        user_id: int,
+        *,
+        old_password: str,
+        new_password: str,
+        actor_role: str = "VIEWER",
+    ) -> None:
+        """全角色自助修改密码：校验原密码、新密码 >= 8 位、新旧不可相同并落 PASSWORD_CHANGED 审计日志。"""
+        if not new_password or len(new_password) < 8:
+            raise UserManagementError("新密码长度至少为 8 位。")
+        if new_password == old_password:
+            raise UserManagementError("新密码不能与原密码相同，请更换其他密码。")
+        with Session(self.engine) as session:
+            row = session.execute(select(UserORM).where(UserORM.id == user_id)).scalar_one_or_none()
+            if row is None or not row.is_active:
+                raise AuthError("当前账号不存在或已被停用。")
+            if not verify_password(old_password, row.password_hash, row.password_salt):
+                raise AuthError("原密码输入错误，请重新核对。")
+            pw_hash, salt = hash_password(new_password)
+            row.password_hash = pw_hash
+            row.password_salt = salt
+            session.add(
+                AuditLogORM(
+                    actor_username=row.username,
+                    actor_role=actor_role,
+                    action="PASSWORD_CHANGED",
+                    target_type="user",
+                    target_id=row.username,
+                    detail_json=json.dumps({"user_id": row.id, "self_service": True}, ensure_ascii=False),
+                )
+            )
+            session.commit()
+
     def update_user(
         self,
         user_id: int,
@@ -322,6 +368,13 @@ class AuthService:
 
             next_role = role if role is not None else row.role
             next_active = bool(is_active) if is_active is not None else bool(row.is_active)
+            next_scopes = (
+                self._clean_scopes(scope_supervisors)
+                if scope_supervisors is not None
+                else self._clean_scopes(json.loads(row.scope_supervisors_json or "[]"))
+            )
+            if next_role != "VIEWER" and next_scopes:
+                raise UserManagementError("仅「只读（VIEWER）」角色支持限定运营负责人数据范围，请先将范围改为全部区域。")
 
             # 防误操作红线：禁止停用或降权系统中最后一名活跃管理员
             if row.role == "ADMIN" and row.is_active and (next_role != "ADMIN" or not next_active):
@@ -344,7 +397,7 @@ class AuthService:
             row.role = next_role
             row.is_active = next_active
             if scope_supervisors is not None:
-                row.scope_supervisors_json = json.dumps(self._clean_scopes(scope_supervisors), ensure_ascii=False)
+                row.scope_supervisors_json = json.dumps(next_scopes, ensure_ascii=False)
 
             pwd_reset = False
             if new_password is not None and new_password != "":
@@ -378,6 +431,40 @@ class AuthService:
             session.commit()
             session.refresh(row)
             return self._orm_to_admin_dict(row)
+
+    def change_password(
+        self,
+        user_id: int,
+        *,
+        old_password: str,
+        new_password: str,
+        actor_role: str = "VIEWER",
+    ) -> None:
+        """全角色自助修改密码：校验原密码、新密码 >= 8 位、新旧不可相同并落 PASSWORD_CHANGED 审计日志。"""
+        if not new_password or len(new_password) < 8:
+            raise UserManagementError("新密码长度至少为 8 位。")
+        if new_password == old_password:
+            raise UserManagementError("新密码不能与原密码相同，请更换其他密码。")
+        with Session(self.engine) as session:
+            row = session.execute(select(UserORM).where(UserORM.id == user_id)).scalar_one_or_none()
+            if row is None or not row.is_active:
+                raise AuthError("当前账号不存在或已被停用。")
+            if not verify_password(old_password, row.password_hash, row.password_salt):
+                raise AuthError("原密码输入错误，请重新核对。")
+            pw_hash, salt = hash_password(new_password)
+            row.password_hash = pw_hash
+            row.password_salt = salt
+            session.add(
+                AuditLogORM(
+                    actor_username=row.username,
+                    actor_role=actor_role,
+                    action="PASSWORD_CHANGED",
+                    target_type="user",
+                    target_id=row.username,
+                    detail_json=json.dumps({"user_id": row.id, "self_service": True}, ensure_ascii=False),
+                )
+            )
+            session.commit()
 
 
 def assert_permission(user: AuthenticatedUser, permission: str) -> None:

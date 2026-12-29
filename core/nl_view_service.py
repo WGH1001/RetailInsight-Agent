@@ -892,8 +892,10 @@ class NLViewService:
         spec: SavedViewSpec,
         *,
         scope_supervisors: Sequence[str] = (),
+        allowed_extra_sort_cols: Sequence[str] = (),
     ) -> None:
-        if spec.sort_by and spec.sort_by not in PAGE_SORT_COLUMNS[page_key]:
+        allowed_sort = set(PAGE_SORT_COLUMNS[page_key]) | {str(c).strip() for c in allowed_extra_sort_cols if c}
+        if spec.sort_by and spec.sort_by not in allowed_sort:
             raise ViewPatchError(f"排序列「{spec.sort_by}」不适用于「{PAGE_LABELS[page_key]}」页面。")
         if spec.highlight and spec.highlight.field not in PAGE_NUMERIC_COLUMNS[page_key]:
             raise ViewPatchError(f"高亮指标「{spec.highlight.field}」不适用于「{PAGE_LABELS[page_key]}」页面。")
@@ -933,13 +935,19 @@ class NLViewService:
         actor_username: str,
         actor_role: str,
         scope_supervisors: Sequence[str] = (),
+        allowed_extra_sort_cols: Sequence[str] = (),
     ) -> dict[str, Any]:
         clean_name = (name or "").strip()
         if not clean_name:
             raise ViewPatchError("视角名称不能为空。")
         if is_shared and actor_role not in ("ADMIN", "ANALYST"):
             raise SavedViewPermissionError("仅管理员或分析师可发布全员共享视角。")
-        self._validate_saved_spec_for_page(page_key, view_spec, scope_supervisors=scope_supervisors)
+        self._validate_saved_spec_for_page(
+            page_key,
+            view_spec,
+            scope_supervisors=scope_supervisors,
+            allowed_extra_sort_cols=allowed_extra_sort_cols,
+        )
 
         with Session(self.engine) as session:
             row = SavedViewORM(
@@ -978,6 +986,7 @@ class NLViewService:
         actor_username: str,
         actor_role: str,
         scope_supervisors: Sequence[str] = (),
+        allowed_extra_sort_cols: Sequence[str] = (),
     ) -> dict[str, Any]:
         with Session(self.engine) as session:
             row = session.execute(select(SavedViewORM).where(SavedViewORM.id == view_id)).scalar_one_or_none()
@@ -1000,6 +1009,7 @@ class NLViewService:
                     row.page_key,  # type: ignore[arg-type]
                     view_spec,
                     scope_supervisors=scope_supervisors,
+                    allowed_extra_sort_cols=allowed_extra_sort_cols,
                 )
                 row.view_spec_json = json.dumps(view_spec.model_dump(mode="json"), ensure_ascii=False)
             session.add(

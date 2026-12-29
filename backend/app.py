@@ -2,12 +2,13 @@
 """R02 · RetailInsight-Agent FastAPI 应用装配与认证/上游拉数/快照路由。"""
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 import json
 import mimetypes
 import os
 from pathlib import Path
-from typing import Any, Callable
+import threading
+from typing import Any, Callable, Iterator
 from urllib.parse import quote
 
 from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Query, UploadFile, status
@@ -38,6 +39,7 @@ from backend.schemas import (
     AdminUserUpdateRequest,
     AiBriefGenerateRequest,
     AutoSyncConfigUpdateRequest,
+    ChangePasswordRequest,
     FormulaValidateRequest,
     LoginRequest,
     ModelConfigProbeRequest,
@@ -73,10 +75,14 @@ from core.ast_formula import (
 )
 from core.auto_sync_scheduler import AutoSyncScheduler
 from core.db_engine import create_db_engine
-from core.db_models import UserORM, init_database
+from core.db_models import SavedViewORM, UserORM, init_database
 from core.etl_pipeline import EtlError, RetailEtlPipeline
 from core.excel_reader import ExcelSecurityError
-from core.export_excel import ExportPageKind, build_dashboard_export_xlsx
+from core.export_excel import (
+    ExportPageKind,
+    build_dashboard_export_xlsx,
+    build_multi_month_trend_export_xlsx,
+)
 from core.llm_gateway import (
     InnerModelHostForbiddenError,
     LLMGateway,
@@ -109,6 +115,86 @@ from core.weboperon_client import (
 )
 
 
+# PostgreSQL 多 Worker 冷启动 DDL/初始化串行咨询锁固定整数键
+STARTUP_DDL_PG_LOCK_KEY = 2026122902
+_STARTUP_LOCK_TLS = threading.local()
+
+
+@contextmanager
+def pg_startup_advisory_lock(engine: Engine) -> Iterator[None]:
+    """PostgreSQL 多 Worker 启动 DDL/种子初始化串行保护（同线程可重入，SQLite 下无开销透传）。"""
+    if engine.dialect.name != "postgresql":
+        yield
+        return
+    scope = str(engine.url)
+    depths: dict[str, int] = getattr(_STARTUP_LOCK_TLS, "depths", None)  # type: ignore[assignment]
+    if depths is None:
+        depths = {}
+        _STARTUP_LOCK_TLS.depths = depths
+    depth = depths.get(scope, 0) + 1
+    depths[scope] = depth
+    pg_conn = None
+    try:
+        if depth == 1:
+            pg_conn = engine.connect()
+            pg_conn.execute(text("SELECT pg_advisory_lock(:k)"), {"k": STARTUP_DDL_PG_LOCK_KEY})
+            pg_conn.commit()
+        yield
+    finally:
+        if pg_conn is not None:
+            try:
+                pg_conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": STARTUP_DDL_PG_LOCK_KEY})
+                pg_conn.commit()
+            except Exception:
+                pass
+            finally:
+                pg_conn.close()
+        next_depth = depths.get(scope, 1) - 1
+        if next_depth <= 0:
+            depths.pop(scope, None)
+        else:
+            depths[scope] = next_depth
+
+
+def _sanitize_snapshot_for_restricted_scope(ver: dict[str, Any]) -> dict[str, Any]:
+    """对受限运营负责人账号脱敏全区汇总销售额（仅保留核对布尔结论与表数计数，不暴露全区具体金额与 area_baselines）。"""
+    out = dict(ver)
+    recon = ver.get("reconciliation")
+    if isinstance(recon, dict):
+        clean_recon: dict[str, Any] = {}
+        for keep_k in (
+            "all_passed",
+            "core_sales_exact_match",
+            "bi_4406_sales_reference_match",
+            "bi_4406_summary_match",
+            "bi_4407_summary_match",
+            "bi_4104_summary_match",
+            "auto_activate_blocked_reason",
+            "parsed_ok_count",
+            "parsed_failed_count",
+            "expected_report_count",
+            "missing_report_keys",
+            "coupon_4411_checked",
+        ):
+            if keep_k in recon:
+                clean_recon[keep_k] = recon[keep_k]
+        fw = recon.get("four_way_sales_wan")
+        if isinstance(fw, dict):
+            clean_fw: dict[str, Any] = {}
+            for fw_k in ("exact_match", "core_exact_match", "all_five_exact_match"):
+                if fw_k in fw:
+                    clean_fw[fw_k] = fw[fw_k]
+            clean_recon["four_way_sales_wan"] = clean_fw
+        clean_recon["scope_masked"] = True
+        out["reconciliation"] = clean_recon
+    return out
+
+
+def _assert_full_region_scope(user: AuthenticatedUser, detail: str) -> None:
+    if user.scope_supervisors:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+
+
 def _attachment_disposition(filename: str) -> str:
     clean = filename.replace("\r", "_").replace("\n", "_").replace('"', "_")
     ascii_fb = "".join(ch if 32 <= ord(ch) < 127 and ch not in '\\/"' else "_" for ch in clean) or "download"
@@ -128,7 +214,10 @@ def create_backend_app(
 ) -> FastAPI:
     cfg = settings or AppSettings.from_env()
     db_engine = engine or create_db_engine(settings=cfg)
-    init_database(db_engine)
+    rule_store = RuleStore(engine=db_engine)
+    with pg_startup_advisory_lock(db_engine):
+        init_database(db_engine)
+        rule_store.ensure_default_profile()
 
     auth_service = AuthService(engine=db_engine, settings=cfg, jwt_secret=jwt_secret)
     etl_pipeline = RetailEtlPipeline(engine=db_engine, settings=cfg)
@@ -141,8 +230,6 @@ def create_backend_app(
     )
     if snap_service._etl_pipeline is None:
         snap_service._etl_pipeline = etl_pipeline
-    rule_store = RuleStore(engine=db_engine)
-    rule_store.ensure_default_profile()
     metrics_engine = MetricsEngine(
         engine=db_engine,
         settings=cfg,
@@ -271,6 +358,24 @@ def create_backend_app(
             role=user.role,
             scope_supervisors=list(user.scope_supervisors),
         )
+
+    @app.post("/api/v1/auth/change-password")
+    def change_own_password(
+        payload: ChangePasswordRequest,
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        try:
+            auth_service.change_password(
+                user.user_id,
+                old_password=payload.old_password,
+                new_password=payload.new_password,
+                actor_role=user.role,
+            )
+            return {"ok": True, "message": "密码修改成功，下次登录请使用新密码。"}
+        except AuthError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
+        except UserManagementError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
 
     @app.get("/api/v1/auth/preferences")
     def get_preferences(user: AuthenticatedUser = Depends(authenticate_bearer)) -> dict[str, Any]:
@@ -580,7 +685,10 @@ def create_backend_app(
         user: AuthenticatedUser = Depends(authenticate_bearer),
     ) -> dict[str, Any]:
         assert_permission(user, PERM_SNAPSHOT_READ)
-        return {"versions": snap_service.list_versions(limit=limit)}
+        versions = snap_service.list_versions(limit=limit)
+        if user.scope_supervisors:
+            versions = [_sanitize_snapshot_for_restricted_scope(v) for v in versions]
+        return {"versions": versions}
 
     @app.get("/api/v1/snapshots/{version_id}")
     def get_snapshot(
@@ -589,7 +697,10 @@ def create_backend_app(
     ) -> dict[str, Any]:
         assert_permission(user, PERM_SNAPSHOT_READ)
         try:
-            return {"version": snap_service.get_version(version_id)}
+            ver = snap_service.get_version(version_id)
+            if user.scope_supervisors:
+                ver = _sanitize_snapshot_for_restricted_scope(ver)
+            return {"version": ver}
         except SnapshotNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
 
@@ -627,6 +738,11 @@ def create_backend_app(
         user: AuthenticatedUser = Depends(authenticate_bearer),
     ) -> Any:
         assert_permission(user, PERM_SNAPSHOT_READ)
+        if user.scope_supervisors:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="当前账号仅限指定运营负责人数据范围，无权下载全区原始报表文件。",
+            )
         try:
             filename, abs_path = snap_service.resolve_snapshot_file(version_id, report_key)
         except SnapshotNotFoundError as exc:
@@ -682,6 +798,7 @@ def create_backend_app(
         user: AuthenticatedUser = Depends(authenticate_bearer),
     ) -> dict[str, Any]:
         assert_permission(user, PERM_AUDIT_READ)
+        _assert_full_region_scope(user, "受限运营负责人账号无权查看全局系统审计日志。")
         return {"logs": snap_service.list_audit_logs(limit=limit)}
 
     # ------------------------------------------------------------------
@@ -743,6 +860,7 @@ def create_backend_app(
         user: AuthenticatedUser = Depends(authenticate_bearer),
     ) -> dict[str, Any]:
         assert_permission(user, PERM_SNAPSHOT_WRITE)
+        _assert_full_region_scope(user, "受限运营负责人账号无权修改全局经营规则配置。")
         updated = rule_store.update_active_profile(
             payload.config,
             name=payload.name,
@@ -754,6 +872,7 @@ def create_backend_app(
     @app.post("/api/v1/rules/reset")
     def reset_active_rules(user: AuthenticatedUser = Depends(authenticate_bearer)) -> dict[str, Any]:
         assert_permission(user, PERM_UPSTREAM_MANAGE)
+        _assert_full_region_scope(user, "受限运营负责人账号无权重置全局经营规则配置。")
         updated = rule_store.reset_to_default(actor_username=user.username, actor_role=user.role)
         return {"rule": updated}
 
@@ -771,6 +890,7 @@ def create_backend_app(
         user: AuthenticatedUser = Depends(authenticate_bearer),
     ) -> dict[str, Any]:
         assert_permission(user, PERM_SNAPSHOT_WRITE)
+        _assert_full_region_scope(user, "受限运营负责人账号无权回滚激活全局经营规则。")
         try:
             updated = rule_store.activate_profile_by_id(
                 rule_id, actor_username=user.username, actor_role=user.role
@@ -799,6 +919,11 @@ def create_backend_app(
         user: AuthenticatedUser = Depends(authenticate_bearer),
     ) -> dict[str, Any]:
         assert_permission(user, PERM_SNAPSHOT_READ)
+        if user.scope_supervisors or user.role not in ("ADMIN", "ANALYST"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="仅全区权限的管理员或分析师可执行规则试算预览。",
+            )
         try:
             return metrics_engine.preview_rule_diff(
                 payload.config,
@@ -1009,6 +1134,37 @@ def create_backend_app(
         except MetricsNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
 
+    @app.get("/api/v1/dashboard/multi-month-trend/export-xlsx")
+    def export_dashboard_multi_month_trend_xlsx(
+        months: str = Query(default=""),
+        line: str | None = Query(default=None),
+        supervisor: str | None = Query(default=None),
+        brand: str | None = Query(default=None),
+        biz_type: str | None = Query(default=None),
+        hide_closed_zero: bool = Query(default=True),
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> Response:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        month_list = [x.strip() for x in months.split(",") if x.strip()]
+        flt = _build_dashboard_filter(
+            user,
+            line=line,
+            supervisor=supervisor,
+            brand=brand,
+            biz_type=biz_type,
+            hide_closed_zero=hide_closed_zero,
+        )
+        try:
+            trend_data = metrics_engine.get_multi_month_trend(flt, months=month_list)
+        except MetricsNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+        filename, xlsx_bytes = build_multi_month_trend_export_xlsx(trend_data)
+        return Response(
+            content=xlsx_bytes,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": _attachment_disposition(filename)},
+        )
+
     @app.get("/api/v1/dashboard/export-xlsx")
     def export_dashboard_xlsx(
         page: ExportPageKind = Query(default="overview"),
@@ -1114,6 +1270,13 @@ def create_backend_app(
         user: AuthenticatedUser = Depends(authenticate_bearer),
     ) -> dict[str, Any]:
         assert_permission(user, PERM_SNAPSHOT_WRITE)
+        active_route, _ = gateway._resolve_route()
+        if payload.base_url and payload.base_url.rstrip("/") != active_route.base_url.rstrip("/"):
+            if user.role != "ADMIN":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="探测自定义模型接口地址仅限管理员权限操作。",
+                )
         try:
             return gateway.probe_connection(payload)
         except InnerModelHostForbiddenError as exc:
@@ -1273,6 +1436,10 @@ def create_backend_app(
         user: AuthenticatedUser = Depends(authenticate_bearer),
     ) -> dict[str, Any]:
         assert_permission(user, PERM_SNAPSHOT_READ)
+        _pers, derived_specs = report_layout_service.get_effective_page_bundle(
+            user_id=user.user_id, page=payload.page_key
+        )
+        extra_sort_cols = [d.key for d in derived_specs]
         try:
             view = nl_view_service.create_saved_view(
                 name=payload.name,
@@ -1282,6 +1449,7 @@ def create_backend_app(
                 actor_username=user.username,
                 actor_role=user.role,
                 scope_supervisors=user.scope_supervisors,
+                allowed_extra_sort_cols=extra_sort_cols,
             )
             return {"view": view}
         except SavedViewPermissionError as exc:
@@ -1296,6 +1464,18 @@ def create_backend_app(
         user: AuthenticatedUser = Depends(authenticate_bearer),
     ) -> dict[str, Any]:
         assert_permission(user, PERM_SNAPSHOT_READ)
+        extra_sort_cols: list[str] = []
+        if payload.view_spec is not None:
+            with Session(db_engine) as session:
+                existing_pk = session.execute(
+                    select(SavedViewORM.page_key).where(SavedViewORM.id == view_id)
+                ).scalar_one_or_none()
+            if existing_pk in ("overview", "online_sales", "member_structure", "member_assets"):
+                _pers, derived_specs = report_layout_service.get_effective_page_bundle(
+                    user_id=user.user_id,
+                    page=existing_pk,  # type: ignore[arg-type]
+                )
+                extra_sort_cols = [d.key for d in derived_specs]
         try:
             view = nl_view_service.update_saved_view(
                 view_id,
@@ -1305,6 +1485,7 @@ def create_backend_app(
                 actor_username=user.username,
                 actor_role=user.role,
                 scope_supervisors=user.scope_supervisors,
+                allowed_extra_sort_cols=extra_sort_cols,
             )
             return {"view": view}
         except SavedViewNotFoundError as exc:
@@ -1376,6 +1557,7 @@ def create_backend_app(
         user: AuthenticatedUser = Depends(authenticate_bearer),
     ) -> dict[str, Any]:
         assert_permission(user, PERM_SNAPSHOT_READ)
+        _assert_full_region_scope(user, "受限运营负责人账号无权修改全员共享派生指标。")
         try:
             return report_layout_service.update_shared_derived_columns(
                 page=payload.page,

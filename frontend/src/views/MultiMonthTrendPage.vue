@@ -11,6 +11,7 @@ const props = defineProps<{
   filterState: FilterState;
   theme: ThemePreset;
   active?: boolean;
+  dataSyncVersion?: number;
 }>();
 
 const emit = defineEmits<{
@@ -20,26 +21,58 @@ const emit = defineEmits<{
 }>();
 
 const loading = ref(false);
+const exporting = ref(false);
 const errorMsg = ref("");
 const data = ref<MultiMonthTrendResponse | null>(null);
 const selectedMonths = ref<string[]>([]);
+const knownAvailableMonths = ref<string[]>([]);
 const pendingReload = ref(false);
 
-async function loadTrend(): Promise<void> {
+async function loadTrend(syncSelection = false): Promise<void> {
   loading.value = true;
   errorMsg.value = "";
   try {
-    const res = await api.getMultiMonthTrend({ ...props.filterState }, selectedMonths.value);
+    const hadAllSelected =
+      selectedMonths.value.length === 0 ||
+      (knownAvailableMonths.value.length > 0 &&
+        knownAvailableMonths.value.every((m) => selectedMonths.value.includes(m)));
+    const reqMonths = syncSelection && hadAllSelected ? [] : selectedMonths.value;
+    const res = await api.getMultiMonthTrend({ ...props.filterState }, reqMonths);
+    const availList = (res.available_months || []).map((m) => m.month);
+    const availSet = new Set(availList);
+    knownAvailableMonths.value = availList;
+
+    if (syncSelection && hadAllSelected) {
+      selectedMonths.value = [...(res.meta.selected_months || availList)];
+    } else if (selectedMonths.value.length === 0 && res.meta.selected_months.length > 0) {
+      selectedMonths.value = [...res.meta.selected_months];
+    } else if (selectedMonths.value.length > 0) {
+      const pruned = selectedMonths.value.filter((m) => availSet.has(m));
+      if (pruned.length !== selectedMonths.value.length) {
+        selectedMonths.value = pruned.length > 0 ? pruned : [...(res.meta.selected_months || availList)];
+      }
+    }
+
     data.value = res;
     emit("matched-count", res.meta.matched_store_count);
     emit("months-changed", res.meta.selected_months || []);
-    if (selectedMonths.value.length === 0 && res.meta.selected_months.length > 0) {
-      selectedMonths.value = [...res.meta.selected_months];
-    }
   } catch (err) {
     errorMsg.value = err instanceof ApiError ? err.message : "加载多月历史趋势失败";
   } finally {
     loading.value = false;
+  }
+}
+
+async function handleExportXlsx(): Promise<void> {
+  if (!data.value) return;
+  exporting.value = true;
+  errorMsg.value = "";
+  try {
+    await api.exportMultiMonthTrendXlsx({ ...props.filterState }, selectedMonths.value);
+  } catch (err) {
+    errorMsg.value = err instanceof ApiError ? err.message : "导出多月历史趋势 Excel 失败";
+  } finally {
+    exporting.value = false;
   }
 }
 
@@ -57,9 +90,22 @@ watch(
       return;
     }
     pendingReload.value = false;
-    void loadTrend();
+    void loadTrend(false);
   },
   { immediate: true }
+);
+
+watch(
+  () => props.dataSyncVersion,
+  (nextV, prevV) => {
+    if (nextV === undefined || nextV === prevV) return;
+    if (props.active === false) {
+      pendingReload.value = true;
+      return;
+    }
+    pendingReload.value = false;
+    void loadTrend(true);
+  }
 );
 
 watch(
@@ -67,7 +113,7 @@ watch(
   (isNowActive) => {
     if (isNowActive && (pendingReload.value || !data.value)) {
       pendingReload.value = false;
-      void loadTrend();
+      void loadTrend(true);
     }
   }
 );
@@ -307,9 +353,26 @@ const onlineAssetsOption = computed<EChartsCoreOption>(() => {
             全选月份
           </button>
         </div>
-        <button type="button" class="btn" style="height: 28px; padding: 0 10px; font-size: 12px" :disabled="loading" @click="loadTrend">
-          {{ loading ? "刷新中..." : "刷新对比" }}
-        </button>
+        <div style="display: flex; align-items: center; gap: 8px">
+          <button
+            type="button"
+            class="btn"
+            style="height: 28px; padding: 0 10px; font-size: 12px"
+            :disabled="loading"
+            @click="loadTrend(true)"
+          >
+            {{ loading ? "刷新中..." : "刷新对比" }}
+          </button>
+          <button
+            type="button"
+            class="btn primary"
+            style="height: 28px; padding: 0 10px; font-size: 12px"
+            :disabled="exporting || loading || data.series.length === 0"
+            @click="handleExportXlsx"
+          >
+            {{ exporting ? "导出中..." : "导出 Excel" }}
+          </button>
+        </div>
       </div>
 
       <!-- 顶部 4 张汇总卡 -->

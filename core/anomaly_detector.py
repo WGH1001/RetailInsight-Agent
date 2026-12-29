@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
 from core.rules_store import AlertThresholds
@@ -153,13 +153,14 @@ def build_fact_bundle_and_anomalies(
         unit="%",
         scope=scope_name,
     )
+    atv_dec = _d(okpi.get("basket", {}).get("atv_yuan"))
     f_atv = fb.add(
         category="kpi",
         page="overview",
         label="客单价",
         value=okpi.get("basket", {}).get("atv_yuan"),
-        formatted=f"{_fmt_int(round(float(okpi['basket']['atv_yuan'])))}元"
-        if okpi.get("basket", {}).get("atv_yuan") is not None
+        formatted=f"{_fmt_int(int(atv_dec.quantize(Decimal('1'), rounding=ROUND_HALF_UP)))}元"
+        if atv_dec is not None
         else "—",
         unit="元",
         scope=scope_name,
@@ -232,12 +233,15 @@ def build_fact_bundle_and_anomalies(
         scope=scope_name,
     )
     wecom_obj = onkpi.get("wecom") or {}
+    wecom_is_period = wecom_obj.get("active_mode") == "period_new"
+    wecom_unadded_cnt = wecom_obj.get("unadded_period_cnt") if wecom_is_period else wecom_obj.get("unadded_cum_cnt")
+    wecom_unadded_lbl = "期间未添加" if wecom_is_period else "未添加"
     f_wecom = fb.add(
         category="kpi",
         page="online_sales",
         label="企微添加率",
         value=wecom_obj.get("active_rate_pct"),
-        formatted=f"{_fmt_pct(wecom_obj.get('active_rate_pct'))}（未添加{_fmt_int(wecom_obj.get('unadded_cum_cnt'), '人')}）",
+        formatted=f"{_fmt_pct(wecom_obj.get('active_rate_pct'))}（{wecom_unadded_lbl}{_fmt_int(wecom_unadded_cnt, '人')}）",
         unit="%",
         scope=scope_name,
     )
@@ -416,10 +420,82 @@ def build_fact_bundle_and_anomalies(
             }
         )
 
-    # 3.1 整体范围核心预警与亮点
-    comp_val = _d(okpi.get("completion", {}).get("rate_pct"))
+    # 3.1 整体范围核心预警与亮点（支持 monthly_target 月度全额目标 与 time_pace 序时时间进度双基准）
+    comp_obj = okpi.get("completion") or {}
+    comp_val = _d(comp_obj.get("rate_pct"))
+    time_pace_val = _d(comp_obj.get("time_pace_pct"))
+    pace_gap_val = _d(comp_obj.get("pace_gap_pp"))
+    benchmark_mode = str(comp_obj.get("benchmark_mode") or "monthly_target")
+    use_time_pace = benchmark_mode == "time_pace" and time_pace_val is not None
+    pace_warn_buffer = max(Decimal("5.0"), good_comp - warn_comp)
+    if time_pace_val is not None:
+        fb.add(
+            category="kpi",
+            page="overview",
+            label="当月序时时间进度",
+            value=float(time_pace_val),
+            formatted=(
+                f"{_fmt_pct(time_pace_val)}（已过 {comp_obj.get('elapsed_days') or '—'}/"
+                f"{comp_obj.get('total_month_days') or '—'} 天）"
+            ),
+            unit="%",
+            scope=scope_name,
+        )
+
     if comp_val is not None:
-        if comp_val < warn_comp:
+        if use_time_pace and pace_gap_val is not None and time_pace_val is not None:
+            if pace_gap_val < -pace_warn_buffer:
+                _push_anomaly(
+                    severity="red",
+                    page="overview",
+                    dimension="region",
+                    target_name=scope_name,
+                    metric_label="整体序时达成进度",
+                    actual_text=f"{_fmt_pct(comp_val)}（欠{abs(pace_gap_val):.2f}个百分点）",
+                    threshold_text=f"序时进度 {_fmt_pct(time_pace_val)}（滞后容差 {pace_warn_buffer:.1f}个百分点）",
+                    fact_id=f_comp,
+                    summary=(
+                        f"{scope_name}整体完成率 {_fmt_pct(comp_val)}，落后当月序时进度 {_fmt_pct(time_pace_val)} "
+                        f"达 {abs(pace_gap_val):.2f} 个百分点，触发序时滞后红灯预警。"
+                    ),
+                    suggested_action="聚焦落后序时进度最多的重点门店与负责人，加快冲刺节奏追赶时间进度。",
+                    impact_score=1000.0 + float(abs(pace_gap_val)),
+                )
+            elif pace_gap_val < Decimal("0"):
+                _push_anomaly(
+                    severity="amber",
+                    page="overview",
+                    dimension="region",
+                    target_name=scope_name,
+                    metric_label="整体序时达成进度",
+                    actual_text=f"{_fmt_pct(comp_val)}（欠{abs(pace_gap_val):.2f}个百分点）",
+                    threshold_text=f"序时进度 {_fmt_pct(time_pace_val)}",
+                    fact_id=f_comp,
+                    summary=(
+                        f"{scope_name}整体完成率 {_fmt_pct(comp_val)}，略低于当月序时进度 {_fmt_pct(time_pace_val)}"
+                        f"（欠 {abs(pace_gap_val):.2f} 个百分点），需关注进度补差。"
+                    ),
+                    suggested_action="提前锁定近期大单与老客复购窗口，尽快追平当月时间进度。",
+                    impact_score=760.0 + float(abs(pace_gap_val)),
+                )
+            else:
+                _push_anomaly(
+                    severity="green",
+                    page="overview",
+                    dimension="region",
+                    target_name=scope_name,
+                    metric_label="整体序时达成进度",
+                    actual_text=f"{_fmt_pct(comp_val)}（超+{pace_gap_val:.2f}个百分点）",
+                    threshold_text=f"序时进度 >= {_fmt_pct(time_pace_val)}",
+                    fact_id=f_comp,
+                    summary=(
+                        f"{scope_name}整体完成率 {_fmt_pct(comp_val)}，领先当月序时进度 {_fmt_pct(time_pace_val)} "
+                        f"{pace_gap_val:.2f} 个百分点，整体节奏健康。"
+                    ),
+                    suggested_action="保持领先节奏并沉淀标杆门店经验在区内复制推广。",
+                    impact_score=500.0,
+                )
+        elif comp_val < warn_comp:
             gap_wan = (_d(okpi.get("completion", {}).get("target_wan")) or Decimal("0")) - (
                 _d(okpi.get("sales", {}).get("achieved_wan")) or Decimal("0")
             )
@@ -509,7 +585,7 @@ def build_fact_bundle_and_anomalies(
             actual_text=_fmt_pct(wecom_rate),
             threshold_text=f"预警线 < {warn_wecom:.1f}%",
             fact_id=f_wecom,
-            summary=f"企微添加率 {_fmt_pct(wecom_rate)}，低于预警线 {warn_wecom:.1f}%，累计未添加 {_fmt_int(wecom_obj.get('unadded_cum_cnt'), '人')}。",
+            summary=f"企微添加率 {_fmt_pct(wecom_rate)}，低于预警线 {warn_wecom:.1f}%，{wecom_unadded_lbl} {_fmt_int(wecom_unadded_cnt, '人')}。",
             suggested_action="针对新客收银环节强化企微引导话术，日清日结未添加消费新客。",
             impact_score=820.0,
         )
@@ -662,6 +738,7 @@ def build_fact_bundle_and_anomalies(
         items = rankings.get(dim_key) or []
         for item in items:
             c_rate = _d(item.get("completion_rate_pct"))
+            item_gap = _d(item.get("pace_gap_pp"))
             y_rate = _d(item.get("yoy_pct"))
             sales_w = _d(item.get("sales_wan")) or Decimal("0")
             tar_w = _d(item.get("target_wan")) or Decimal("0")
@@ -669,7 +746,51 @@ def build_fact_bundle_and_anomalies(
             lbl = str(item.get("label") or item.get("key"))
             if tar_w <= 0:
                 continue
-            if c_rate is not None and c_rate < warn_comp:
+            if use_time_pace and c_rate is not None and item_gap is not None and time_pace_val is not None:
+                if item_gap < -pace_warn_buffer:
+                    sev = "red" if item_gap < -(pace_warn_buffer + Decimal("10")) else "amber"
+                    _push_anomaly(
+                        severity=sev,
+                        page="overview",
+                        dimension=dim_key,
+                        target_name=lbl,
+                        metric_label=f"{dim_title}序时进度",
+                        actual_text=f"{_fmt_pct(c_rate)}（欠{abs(item_gap):.2f}个百分点）",
+                        threshold_text=f"序时进度 {_fmt_pct(time_pace_val)}",
+                        fact_id=fid,
+                        summary=f"{dim_title}「{lbl}」完成率 {_fmt_pct(c_rate)}，落后序时进度 {abs(item_gap):.2f} 个百分点（达成 {_fmt_wan(sales_w)} / 目标 {_fmt_wan(tar_w)}）。",
+                        suggested_action=f"重点复盘「{lbl}」旗下落后序时进度的门店，加快大单与会员跟进。",
+                        impact_score=700.0 + float(abs(item_gap)),
+                    )
+                elif item_gap >= Decimal("0"):
+                    _push_anomaly(
+                        severity="green",
+                        page="overview",
+                        dimension=dim_key,
+                        target_name=lbl,
+                        metric_label=f"{dim_title}序时进度",
+                        actual_text=f"{_fmt_pct(c_rate)}（超+{item_gap:.2f}个百分点）",
+                        threshold_text=f"序时进度 >= {_fmt_pct(time_pace_val)}",
+                        fact_id=fid,
+                        summary=f"{dim_title}「{lbl}」完成率 {_fmt_pct(c_rate)}，领先序时进度 {item_gap:.2f} 个百分点（达成 {_fmt_wan(sales_w)}）。",
+                        suggested_action=f"提炼「{lbl}」领先序时进度的打法供其他团队借鉴。",
+                        impact_score=380.0 + float(sales_w),
+                    )
+                elif y_rate is not None and y_rate <= warn_yoy:
+                    _push_anomaly(
+                        severity="amber",
+                        page="overview",
+                        dimension=dim_key,
+                        target_name=lbl,
+                        metric_label=f"{dim_title}销售同比",
+                        actual_text=_fmt_pct(y_rate, signed=True),
+                        threshold_text=f"预警线 <= {warn_yoy:.1f}%",
+                        fact_id=fid,
+                        summary=f"{dim_title}「{lbl}」销售同比 {_fmt_pct(y_rate, signed=True)}，下滑明显。",
+                        suggested_action=f"核查「{lbl}」同比下滑主力门店的客流、大单与新老客结构。",
+                        impact_score=660.0 + float(abs(y_rate)),
+                    )
+            elif c_rate is not None and c_rate < warn_comp:
                 sev = "red" if c_rate < warn_comp - Decimal("15") else "amber"
                 gap = max(Decimal("0"), tar_w - sales_w)
                 _push_anomaly(
@@ -722,71 +843,137 @@ def build_fact_bundle_and_anomalies(
         tar = _d(st.get("target_wan")) or Decimal("0")
         sal = _d(st.get("sales_wan")) or Decimal("0")
         cr = _d(st.get("completion_rate_pct"))
+        st_gap = _d(st.get("pace_gap_pp"))
         if tar <= 0 or cr is None:
             continue
-        if cr < warn_comp:
-            lagging_stores.append((max(Decimal("0"), tar - sal), st))
-        elif cr >= good_comp:
-            star_stores.append((cr, st))
+        if use_time_pace and st_gap is not None:
+            if st_gap < -pace_warn_buffer:
+                lagging_stores.append((abs(st_gap), st))
+            elif st_gap >= Decimal("0"):
+                star_stores.append((st_gap, st))
+        else:
+            if cr < warn_comp:
+                lagging_stores.append((max(Decimal("0"), tar - sal), st))
+            elif cr >= good_comp:
+                star_stores.append((cr, st))
 
     lagging_stores.sort(key=lambda x: x[0], reverse=True)
-    for gap_wan, st in lagging_stores[:6]:
+    for lag_metric, st in lagging_stores[:6]:
         sname = str(st["store_name"])
         cr = _d(st.get("completion_rate_pct")) or Decimal("0")
-        fid = fb.add(
-            category="store_lagging",
-            page="overview",
-            label=f"滞后门店·{sname}",
-            value=float(cr),
-            formatted=(
-                f"完成率{_fmt_pct(cr)}，达成{_fmt_wan(st.get('sales_wan'))}/目标{_fmt_wan(st.get('target_wan'))}"
-                f"（缺口{_fmt_wan(gap_wan)}，同比{_fmt_pct(st.get('yoy_pct'), signed=True)}，负责人：{st.get('supervisor') or '未分配'}）"
-            ),
-            unit="%",
-            scope=sname,
-        )
-        _push_anomaly(
-            severity="red" if cr < warn_comp - Decimal("20") else "amber",
-            page="overview",
-            dimension="store",
-            target_name=sname,
-            metric_label="单店目标完成率",
-            actual_text=_fmt_pct(cr),
-            threshold_text=f"预警线 < {warn_comp:.1f}%",
-            fact_id=fid,
-            summary=f"门店「{sname}」（负责人：{st.get('supervisor') or '—'}）完成率 {_fmt_pct(cr)}，目标缺口 {_fmt_wan(gap_wan)}。",
-            suggested_action="点击门店下钻检查客单价、大单、企微与金卡回购短板，制定日度追赶计划。",
-            impact_score=580.0 + float(gap_wan),
-        )
+        st_gap = _d(st.get("pace_gap_pp"))
+        if use_time_pace and st_gap is not None and time_pace_val is not None:
+            fid = fb.add(
+                category="store_lagging",
+                page="overview",
+                label=f"滞后门店·{sname}",
+                value=float(cr),
+                formatted=(
+                    f"完成率{_fmt_pct(cr)}（欠序时进度{abs(st_gap):.2f}个百分点），"
+                    f"达成{_fmt_wan(st.get('sales_wan'))}/目标{_fmt_wan(st.get('target_wan'))}"
+                    f"（同比{_fmt_pct(st.get('yoy_pct'), signed=True)}，负责人：{st.get('supervisor') or '未分配'}）"
+                ),
+                unit="%",
+                scope=sname,
+            )
+            _push_anomaly(
+                severity="red" if st_gap < -(pace_warn_buffer + Decimal("15")) else "amber",
+                page="overview",
+                dimension="store",
+                target_name=sname,
+                metric_label="单店序时达成进度",
+                actual_text=f"{_fmt_pct(cr)}（欠{abs(st_gap):.2f}个百分点）",
+                threshold_text=f"序时进度 {_fmt_pct(time_pace_val)}",
+                fact_id=fid,
+                summary=f"门店「{sname}」（负责人：{st.get('supervisor') or '—'}）完成率 {_fmt_pct(cr)}，落后序时进度 {abs(st_gap):.2f} 个百分点。",
+                suggested_action="点击门店下钻检查客单价、大单、企微与金卡回购短板，制定日度追赶计划。",
+                impact_score=580.0 + float(abs(st_gap)),
+            )
+        else:
+            gap_wan = lag_metric
+            fid = fb.add(
+                category="store_lagging",
+                page="overview",
+                label=f"滞后门店·{sname}",
+                value=float(cr),
+                formatted=(
+                    f"完成率{_fmt_pct(cr)}，达成{_fmt_wan(st.get('sales_wan'))}/目标{_fmt_wan(st.get('target_wan'))}"
+                    f"（缺口{_fmt_wan(gap_wan)}，同比{_fmt_pct(st.get('yoy_pct'), signed=True)}，负责人：{st.get('supervisor') or '未分配'}）"
+                ),
+                unit="%",
+                scope=sname,
+            )
+            _push_anomaly(
+                severity="red" if cr < warn_comp - Decimal("20") else "amber",
+                page="overview",
+                dimension="store",
+                target_name=sname,
+                metric_label="单店目标完成率",
+                actual_text=_fmt_pct(cr),
+                threshold_text=f"预警线 < {warn_comp:.1f}%",
+                fact_id=fid,
+                summary=f"门店「{sname}」（负责人：{st.get('supervisor') or '—'}）完成率 {_fmt_pct(cr)}，目标缺口 {_fmt_wan(gap_wan)}。",
+                suggested_action="点击门店下钻检查客单价、大单、企微与金卡回购短板，制定日度追赶计划。",
+                impact_score=580.0 + float(gap_wan),
+            )
 
     star_stores.sort(key=lambda x: x[0], reverse=True)
-    for cr, st in star_stores[:3]:
+    for star_metric, st in star_stores[:3]:
         sname = str(st["store_name"])
-        fid = fb.add(
-            category="store_star",
-            page="overview",
-            label=f"标杆门店·{sname}",
-            value=float(cr),
-            formatted=(
-                f"完成率{_fmt_pct(cr)}，达成{_fmt_wan(st.get('sales_wan'))}"
-                f"（同比{_fmt_pct(st.get('yoy_pct'), signed=True)}，负责人：{st.get('supervisor') or '未分配'}）"
-            ),
-            unit="%",
-            scope=sname,
-        )
-        _push_anomaly(
-            severity="green",
-            page="overview",
-            dimension="store",
-            target_name=sname,
-            metric_label="单店目标完成率",
-            actual_text=_fmt_pct(cr),
-            threshold_text=f"达标 >= {good_comp:.1f}%",
-            fact_id=fid,
-            summary=f"标杆门店「{sname}」（负责人：{st.get('supervisor') or '—'}）完成率达 {_fmt_pct(cr)}，达成 {_fmt_wan(st.get('sales_wan'))}。",
-            suggested_action="沉淀该店高转化经验用于晨会分享与案例复制。",
-            impact_score=260.0 + float(cr),
-        )
+        cr = _d(st.get("completion_rate_pct")) or Decimal("0")
+        st_gap = _d(st.get("pace_gap_pp"))
+        if use_time_pace and st_gap is not None and time_pace_val is not None:
+            fid = fb.add(
+                category="store_star",
+                page="overview",
+                label=f"标杆门店·{sname}",
+                value=float(cr),
+                formatted=(
+                    f"完成率{_fmt_pct(cr)}（领先序时进度+{st_gap:.2f}个百分点），达成{_fmt_wan(st.get('sales_wan'))}"
+                    f"（同比{_fmt_pct(st.get('yoy_pct'), signed=True)}，负责人：{st.get('supervisor') or '未分配'}）"
+                ),
+                unit="%",
+                scope=sname,
+            )
+            _push_anomaly(
+                severity="green",
+                page="overview",
+                dimension="store",
+                target_name=sname,
+                metric_label="单店序时达成进度",
+                actual_text=f"{_fmt_pct(cr)}（超+{st_gap:.2f}个百分点）",
+                threshold_text=f"序时进度 >= {_fmt_pct(time_pace_val)}",
+                fact_id=fid,
+                summary=f"标杆门店「{sname}」（负责人：{st.get('supervisor') or '—'}）完成率 {_fmt_pct(cr)}，领先序时进度 {st_gap:.2f} 个百分点。",
+                suggested_action="沉淀该店高转化经验用于晨会分享与案例复制。",
+                impact_score=260.0 + float(star_metric),
+            )
+        else:
+            fid = fb.add(
+                category="store_star",
+                page="overview",
+                label=f"标杆门店·{sname}",
+                value=float(cr),
+                formatted=(
+                    f"完成率{_fmt_pct(cr)}，达成{_fmt_wan(st.get('sales_wan'))}"
+                    f"（同比{_fmt_pct(st.get('yoy_pct'), signed=True)}，负责人：{st.get('supervisor') or '未分配'}）"
+                ),
+                unit="%",
+                scope=sname,
+            )
+            _push_anomaly(
+                severity="green",
+                page="overview",
+                dimension="store",
+                target_name=sname,
+                metric_label="单店目标完成率",
+                actual_text=_fmt_pct(cr),
+                threshold_text=f"达标 >= {good_comp:.1f}%",
+                fact_id=fid,
+                summary=f"标杆门店「{sname}」（负责人：{st.get('supervisor') or '—'}）完成率达 {_fmt_pct(cr)}，达成 {_fmt_wan(st.get('sales_wan'))}。",
+                suggested_action="沉淀该店高转化经验用于晨会分享与案例复制。",
+                impact_score=260.0 + float(cr),
+            )
 
     # 线上短板门店（企微或执行率明显低于预警线且有业务基数）
     online_stores = online.get("store_rows") or []
@@ -922,6 +1109,7 @@ def build_fact_bundle_and_anomalies(
             "matched_store_count": meta.get("matched_store_count") or 0,
         },
         "thresholds": {
+            "completion_benchmark_mode": benchmark_mode,
             "completion_good_pct": str(good_comp),
             "completion_warn_pct": str(warn_comp),
             "yoy_warn_pct": str(warn_yoy),

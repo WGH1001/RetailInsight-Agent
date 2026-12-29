@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import hashlib
+import math
 from pathlib import Path
 import re
 from typing import Any, Sequence
@@ -80,11 +81,11 @@ def parse_decimal(val: Any, *, default: Decimal | None = None) -> Decimal | None
     if isinstance(val, bool):
         raise ExcelParseError(f"Unexpected boolean value in numeric cell: {val!r}")
     if isinstance(val, Decimal):
-        return val
+        return val if val.is_finite() else default
     if isinstance(val, int):
         return Decimal(val)
     if isinstance(val, float):
-        if val != val:  # NaN
+        if not math.isfinite(val):
             return default
         return Decimal(str(val))
     raw = str(val).strip()
@@ -93,11 +94,13 @@ def parse_decimal(val: Any, *, default: Decimal | None = None) -> Decimal | None
     cleaned = raw.replace(",", "").replace("，", "").replace("¥", "").replace("￥", "").replace(" ", "")
     if cleaned.endswith("%"):
         try:
-            return Decimal(cleaned[:-1]) / Decimal("100")
+            dec = Decimal(cleaned[:-1]) / Decimal("100")
+            return dec if dec.is_finite() else default
         except InvalidOperation as exc:
             raise ExcelParseError(f"Invalid percentage decimal: {val!r}") from exc
     try:
-        return Decimal(cleaned)
+        dec = Decimal(cleaned)
+        return dec if dec.is_finite() else default
     except InvalidOperation as exc:
         raise ExcelParseError(f"Invalid decimal value: {val!r}") from exc
 

@@ -204,8 +204,16 @@ class RetailEtlPipeline:
             return int(cnt or 0) > 0
 
     def ensure_coupon_4411_materialized(self, version_id: str) -> int:
-        """为旧已物化快照按需快速补刷 bi_4411_current 券核销切片（仅解析单表，并发互斥且幂等）。"""
+        """为旧已物化快照按需快速补刷 bi_4411_current 券核销切片（复用主物化锁键、写前清理防唯一键冲突、标记已核查避免空表反复读盘）。"""
         with Session(self.engine) as session:
+            ver_fast = session.execute(
+                select(DatasetVersionORM).where(DatasetVersionORM.version_id == version_id)
+            ).scalar_one_or_none()
+            if ver_fast is None:
+                return 0
+            recon_fast = json.loads(ver_fast.reconciliation_json or "{}")
+            if recon_fast.get("coupon_4411_checked") is True:
+                return 0
             existing_cnt = int(
                 session.execute(
                     select(func.count())
@@ -220,8 +228,17 @@ class RetailEtlPipeline:
             if existing_cnt > 0:
                 return 0
 
-        with self._acquire_version_lock(f"coupon4411:{version_id}"):
+        # 复用主物化锁键 version_id，确保与 materialize_version / 版本删除严格互斥
+        with self._acquire_version_lock(version_id):
             with Session(self.engine) as session:
+                ver = session.execute(
+                    select(DatasetVersionORM).where(DatasetVersionORM.version_id == version_id)
+                ).scalar_one_or_none()
+                if ver is None:
+                    return 0
+                recon = json.loads(ver.reconciliation_json or "{}")
+                if recon.get("coupon_4411_checked") is True:
+                    return 0
                 existing_cnt = int(
                     session.execute(
                         select(func.count())
@@ -234,11 +251,9 @@ class RetailEtlPipeline:
                     or 0
                 )
                 if existing_cnt > 0:
-                    return 0
-                ver = session.execute(
-                    select(DatasetVersionORM).where(DatasetVersionORM.version_id == version_id)
-                ).scalar_one_or_none()
-                if ver is None:
+                    recon["coupon_4411_checked"] = True
+                    ver.reconciliation_json = json.dumps(recon, ensure_ascii=False)
+                    session.commit()
                     return 0
                 f_row = session.execute(
                     select(DatasetFileORM).where(
@@ -248,9 +263,15 @@ class RetailEtlPipeline:
                     )
                 ).scalar_one_or_none()
                 if f_row is None:
+                    recon["coupon_4411_checked"] = True
+                    ver.reconciliation_json = json.dumps(recon, ensure_ascii=False)
+                    session.commit()
                     return 0
                 fpath = Path(ver.snapshot_dir) / f_row.filename
                 if not fpath.is_file():
+                    recon["coupon_4411_checked"] = True
+                    ver.reconciliation_json = json.dumps(recon, ensure_ascii=False)
+                    session.commit()
                     return 0
                 dim_stores = set(
                     session.execute(
@@ -315,10 +336,22 @@ class RetailEtlPipeline:
                         prior_contrib_yuan=_q2_str(v["prior_contrib_yuan"]),
                     )
                 )
-            if not orms:
-                return 0
             with Session(self.engine) as session:
-                session.add_all(orms)
+                session.execute(
+                    delete(FactMemberSegmentORM).where(
+                        FactMemberSegmentORM.version_id == version_id,
+                        FactMemberSegmentORM.segment_type == "coupon_4411",
+                    )
+                )
+                if orms:
+                    session.add_all(orms)
+                ver_upd = session.execute(
+                    select(DatasetVersionORM).where(DatasetVersionORM.version_id == version_id)
+                ).scalar_one_or_none()
+                if ver_upd is not None:
+                    recon_upd = json.loads(ver_upd.reconciliation_json or "{}")
+                    recon_upd["coupon_4411_checked"] = True
+                    ver_upd.reconciliation_json = json.dumps(recon_upd, ensure_ascii=False)
                 session.commit()
             return len(orms)
 
@@ -956,6 +989,8 @@ class RetailEtlPipeline:
             ).scalar_one()
             recon = json.loads(ver.reconciliation_json or "{}")
             recon["area_baselines"] = area_baselines
+            if "bi_4411_current" in parsed:
+                recon["coupon_4411_checked"] = True
             if (
                 force
                 or not recon.get("four_way_sales_wan")

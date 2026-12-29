@@ -510,3 +510,170 @@ def build_dashboard_export_xlsx(
     region = meta.get("region") or "区域"
     filename = f"{region}_{PAGE_LABELS[page]}_{month_part}.xlsx"
     return filename, buf.getvalue()
+
+
+def _fmt_signed_pct_cell(val: float | None) -> str:
+    if val is None:
+        return "—"
+    sign = "+" if val >= 0 else ""
+    return f"{sign}{val:.2f}%"
+
+
+def _fmt_signed_pp_cell(val: float | None) -> str:
+    if val is None:
+        return "—"
+    sign = "+" if val >= 0 else ""
+    return f"{sign}{val:.2f} 个百分点"
+
+
+def build_multi_month_trend_export_xlsx(trend_data: dict[str, Any]) -> tuple[str, bytes]:
+    """构建多月历史趋势对比标准 .xlsx 工作簿（月度趋势明细 / 趋势概览与筛选范围 / 口径说明，零明文 PII）。"""
+    wb = openpyxl.Workbook()
+    ws_detail = wb.active
+    ws_detail.title = "月度趋势明细"
+    ws_summary = wb.create_sheet(title="趋势概览与筛选范围")
+    ws_notes = wb.create_sheet(title="口径说明")
+
+    meta = trend_data.get("meta") or {}
+    summary = trend_data.get("summary") or {}
+    series = trend_data.get("series") or []
+    flts = meta.get("filters") or {}
+
+    headers = [
+        "月份",
+        "统计周期",
+        "匹配门店数",
+        "全渠道达成(万)",
+        "销售目标(万)",
+        "目标完成率",
+        "月环比(MoM)",
+        "去年同比(YoY)",
+        "完成率月环比",
+        "双商城合计(万)",
+        "EEKA商城(万)",
+        "品牌商城(万)",
+        "双商城占比",
+        "双商城环比",
+        "企微添加率",
+        "任务执行率",
+        "邀约维护率",
+        "全量会员(人)",
+        "有消费会员(人)",
+        "会员贡献(万)",
+        "储值充值(万)",
+        "储值环比",
+        "提货金额(万)",
+        "储值余额(万)",
+        "积分消化率",
+        "礼品带动(万)",
+        "券带动(万)",
+    ]
+    ws_detail.append(headers)
+    for row in series:
+        p_start = str(row.get("period_start") or "")
+        p_end = str(row.get("period_end") or "")
+        period_txt = f"{p_start} ~ {p_end}" if p_start and p_end else "—"
+        ws_detail.append(
+            [
+                row.get("month") or "",
+                period_txt,
+                row.get("matched_store_count", 0),
+                row.get("sales_wan", 0.0),
+                row.get("target_wan", 0.0),
+                _fmt_pct_cell(row.get("completion_rate_pct")),
+                _fmt_signed_pct_cell(row.get("sales_mom_pct")),
+                _fmt_signed_pct_cell(row.get("sales_yoy_pct")),
+                _fmt_signed_pp_cell(row.get("completion_mom_pp")),
+                row.get("mall_sales_wan", 0.0),
+                row.get("eeka_mall_wan", 0.0),
+                row.get("brand_mall_wan", 0.0),
+                _fmt_pct_cell(row.get("mall_share_pct")),
+                _fmt_signed_pct_cell(row.get("mall_mom_pct")),
+                _fmt_pct_cell(row.get("wecom_rate_pct")),
+                _fmt_pct_cell(row.get("task_exec_rate_pct")),
+                _fmt_pct_cell(row.get("invite_rate_pct")),
+                row.get("total_members", 0),
+                row.get("purchasing_members", 0),
+                row.get("member_sales_wan", 0.0),
+                row.get("recharge_wan", 0.0),
+                _fmt_signed_pct_cell(row.get("recharge_mom_pct")),
+                row.get("pickup_wan", 0.0),
+                row.get("stored_balance_wan", 0.0),
+                _fmt_pct_cell(row.get("points_digestion_rate_pct")),
+                row.get("gift_driven_sales_wan", 0.0),
+                row.get("coupon_driven_sales_wan", 0.0),
+            ]
+        )
+    _style_table(ws_detail, 1, len(headers), header_rows=1)
+    ws_detail.freeze_panes = "B2"
+
+    # Sheet 2: 趋势概览与筛选范围
+    _append_section_table(
+        ws_summary,
+        "多月趋势核心汇总",
+        ["指标项", "当期数值", "变动 / 补充说明"],
+        [
+            ["对比月份数", summary.get("month_count", len(series)), ", ".join(meta.get("selected_months") or []) or "—"],
+            [
+                "最新月销售达成(万)",
+                summary.get("latest_sales_wan", 0.0),
+                f"月份 {summary.get('latest_month') or '—'} · 月环比 {_fmt_signed_pct_cell(summary.get('latest_sales_mom_pct'))} · 同比 {_fmt_signed_pct_cell(summary.get('latest_sales_yoy_pct'))}",
+            ],
+            [
+                "最新月目标完成率",
+                _fmt_pct_cell(summary.get("latest_completion_rate_pct")),
+                f"较上月 {_fmt_signed_pp_cell(summary.get('latest_completion_mom_pp'))}",
+            ],
+            [
+                "最新月双商城业绩(万)",
+                summary.get("latest_mall_wan", 0.0),
+                f"占总业绩 {_fmt_pct_cell(summary.get('latest_mall_share_pct'))} · 月环比 {_fmt_signed_pct_cell(summary.get('latest_mall_mom_pct'))}",
+            ],
+            ["已选月份累计销售(万)", summary.get("cumulative_sales_wan", 0.0), f"月均达成 {summary.get('avg_monthly_sales_wan', 0.0)} 万元"],
+        ],
+    )
+    scopes = meta.get("scope_supervisors") or []
+    _append_section_table(
+        ws_summary,
+        "筛选条件与权限范围",
+        ["维度", "当前取值"],
+        [
+            ["管理条线", flts.get("line") or "全部"],
+            ["运营负责人", flts.get("supervisor") or "全部"],
+            ["品牌", flts.get("brand") or "全部"],
+            ["业态", flts.get("biz_type") or "全部"],
+            ["隐藏零业绩撤店", "是" if flts.get("hide_closed_zero", True) else "否"],
+            ["账号行级权限范围", "、".join(scopes) if scopes else "全部区域"],
+            ["最新月匹配门店数", meta.get("matched_store_count", 0)],
+        ],
+    )
+
+    # Sheet 3: 口径说明
+    ws_notes.append(["项目", "说明"])
+    note_rows: list[list[Any]] = [
+        ["导出类型", "多月历史趋势对比"],
+        ["导出时间(北京时间)", format_cn_display(now_cn())],
+        ["包含月份", "、".join(meta.get("selected_months") or []) or "—"],
+        ["隐私安全红线", "本导出仅含脱敏汇总数据与确定性 Decimal 核算结果，零明文顾客姓名/手机号/unionId。"],
+    ]
+    for idx, note in enumerate(trend_data.get("caliber_notes") or [], start=1):
+        note_rows.append([f"口径说明 {idx}", note])
+    for nr in note_rows:
+        ws_notes.append(nr)
+    _style_table(ws_notes, 1, 2, header_rows=1)
+
+    for ws in (ws_detail, ws_summary, ws_notes):
+        _autosize_columns(ws)
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    wb.close()
+    sel = meta.get("selected_months") or []
+    if len(sel) >= 2:
+        range_tag = f"{sel[0]}_{sel[-1]}"
+    elif len(sel) == 1:
+        range_tag = sel[0]
+    else:
+        range_tag = "全部"
+    filename = f"多月历史趋势对比_{range_tag}.xlsx"
+    return filename, buf.getvalue()

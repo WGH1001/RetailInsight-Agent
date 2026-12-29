@@ -17,6 +17,7 @@ const props = defineProps<{
   filterState: FilterState;
   active?: boolean;
   modelConfigVersion?: number;
+  dataSyncVersion?: number;
 }>();
 
 const emit = defineEmits<{
@@ -245,6 +246,19 @@ watch(
   () => props.modelConfigVersion,
   () => {
     void refreshLlmStatusOnly();
+  }
+);
+
+watch(
+  () => props.dataSyncVersion,
+  (nextV, prevV) => {
+    if (nextV === undefined || nextV === prevV) return;
+    if (generating.value || props.active === false) {
+      pendingFilterReload.value = true;
+      return;
+    }
+    pendingFilterReload.value = false;
+    void loadCurrentAndHistory();
   }
 );
 

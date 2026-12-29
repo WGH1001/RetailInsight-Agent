@@ -137,18 +137,19 @@
 - `@dataclass(frozen=True) class SyncOutcome`: `version: dict[str, Any]`, `idempotent_reused: bool`, `fallback_keys: tuple[str, ...]`
 - 工具函数：`infer_report_key_from_filename(filename: str) -> str | None`
 - `class SnapshotService`:
+  - R10.4 多 Worker 跨进程写锁与防孤儿清理：统一通过 `_acquire_snapshot_write_lock()`（PG16 会话级咨询锁 `SNAPSHOT_WRITE_PG_LOCK_KEY=2026122901` / SQLite 进程内可重入 `RLock`）串行保护 `sync_from_weboperon`、`ingest_uploaded_zip`、`ingest_uploaded_files`、`activate_version`、`delete_version`、`execute_retention_cleanup`；抽取 `_purge_version_db_rows(session, version_id)` 统一清理 `DimStoreORM`、`FactStoreMonthlyORM`、`FactStoreDailySalesORM`、`FactMemberSegmentORM`、`AiReportORM`、`DatasetFileORM`、`DatasetVersionORM` 共 7 张关联表；`_decrypt_row_credentials()` 捕获主密钥轮换解密异常安全返回 `("", "")` 不锁死配置页
   - `upsert_upstream_connection(..., username="", password=None, api_key=None, clear_api_key=False, clear_password=False, ...) -> dict[str, Any]`（自动规范化 `base_url` 并剔除误粘贴的末尾 `/collect`；采用版本化凭证信封经 AES-256-GCM 静态加密，不改动 `UpstreamConnectionORM` 表结构且 100% 向后兼容旧版纯密码密文；支持纯 `api_key`、纯账号密码及切换清除；响应仅返回 `auth_mode`/`has_api_key`/`api_key_masked`/`has_password`/`password_masked`，零明文回显）
   - `list_upstream_connections() -> list[dict[str, Any]]`
   - `probe_upstream_connection(*, connection_name: str | None = None) -> dict[str, Any]`（`api_key` 模式跳过 `login()` 直连 `/jobs` 并返回 `auth_mode`）
-  - `sync_from_weboperon(*, connection_name=None, job_id=None, target_month=None, area_code=None, title=None, activate=True, force_resync=False, allow_incomplete=False, actor_username="system", actor_role="ANALYST") -> SyncOutcome`（默认传 `complete_only=True`；同 `upstream_job_id` + SHA-256 清单一致幂等复用；内置双重激活护栏：上游半成品或已存在健康 24/24 激活版时禁止残缺快照自动激活并记录 `auto_activate_blocked_reason`；同一 `upstream_job_id` 补齐 24/24 并激活后自动清理旧残缺草稿；入库同步完成解析、分级勾稽与内存复用的即时物化）
+  - `sync_from_weboperon(*, connection_name=None, job_id=None, target_month=None, area_code=None, title=None, activate=True, force_resync=False, allow_incomplete=False, actor_username="system", actor_role="ANALYST") -> SyncOutcome`（默认传 `complete_only=True`；同 `upstream_job_id` + SHA-256 清单一致幂等复用；先以 `is_active=False` 落元数据并复用内存解析结果完成物化，物化成功后再原子激活并清理同批次残缺草稿；内置双重激活护栏避免缺表覆盖健康 `24/24` 激活版）
   - `ingest_uploaded_zip(*, zip_bytes, filename, target_month="", area_code="", title=None, activate=True, actor_username="system", actor_role="ANALYST") -> dict[str, Any]`
   - `ingest_uploaded_files(*, files, target_month="", area_code="", title=None, activate=True, actor_username="system", actor_role="ANALYST") -> dict[str, Any]`
   - `list_versions(*, limit: int = 50) -> list[dict[str, Any]]`
   - `get_version(version_id: str) -> dict[str, Any]`
   - `activate_version(version_id: str, *, actor_username="system", actor_role="ANALYST") -> dict[str, Any]`
-  - `delete_version(version_id: str, *, actor_username="system", actor_role="ANALYST") -> dict[str, Any]`（禁止删除当前激活版本，抛 `SnapshotConflictError`）
-  - `plan_retention_cleanup(*, now_dt=None) -> dict[str, Any]`（按「当月滚动窗口 + 历史月锚点 + 残缺超期」规划待清理冗余快照，4 条防误删红线：激活版不删、手工上传不删、每自然月最后 1 份完整 24/24 不删、保留当月最新 N 份与历史月最新 M 份）
-  - `execute_retention_cleanup(*, dry_run=True, actor_username="system", actor_role="ADMIN", now_dt=None, trigger="manual") -> dict[str, Any]`（`dry_run=True` 仅预览，`dry_run=False` 同步清理 4 张事实表、文件清单、版本记录与磁盘目录并写 `SNAPSHOT_RETENTION_CLEANUP` 审计日志；完整 24/24 自动采集激活且 `snapshot_auto_cleanup_enabled=True` 时于物化后静默自动触发）
+  - `delete_version(version_id: str, *, actor_username="system", actor_role="ANALYST") -> dict[str, Any]`（禁止删除当前激活版本，抛 `SnapshotConflictError`；删除前加写锁与 ETL 锁并彻底清理 7 张关联表与磁盘目录）
+  - `plan_retention_cleanup(*, now_dt=None) -> dict[str, Any]`（按「当月/当前激活月滚动窗口 + 历史月锚点 + 残缺超期」规划待清理冗余快照：跨月 1 号保护将当月与激活月均纳入 `keep_current_month` 滚动窗口，同月完整锚点按 `(period_end, created_cn, version_id)` 降序选留防旧中旬顶掉全月封账版，4 条防误删红线）
+  - `execute_retention_cleanup(*, dry_run=True, actor_username="system", actor_role="ADMIN", now_dt=None, trigger="manual") -> dict[str, Any]`（`dry_run=True` 仅预览，`dry_run=False` 在跨进程写锁与单版本 ETL 锁下执行 `plan + 二次红线核验 + 7 表与磁盘清理` 并写 `SNAPSHOT_RETENTION_CLEANUP` 审计日志；完整 24/24 自动采集激活且 `snapshot_auto_cleanup_enabled=True` 时于物化后静默自动触发）
   - `resolve_snapshot_file(version_id: str, report_key: str) -> tuple[str, Path]`
   - `build_snapshot_zip(version_id: str, *, report_keys=None, actor_username="system", actor_role="VIEWER") -> tuple[str, bytes]`（将快照全量或选中标准表原件按标准中文名打包为 `.zip`，忽略不存在的 key，全空抛 `SnapshotError`，写 `SNAPSHOT_ZIP_DOWNLOADED` 审计日志，原件永不改写）
   - `list_audit_logs(*, limit: int = 50) -> list[dict[str, Any]]`
@@ -159,17 +160,17 @@
   - 角色：`ADMIN`、`ANALYST`、`VIEWER`
   - 权限常量：`PERM_UPSTREAM_MANAGE`、`PERM_SNAPSHOT_WRITE`、`PERM_SNAPSHOT_READ`、`PERM_AUDIT_READ`、`PERM_USER_MANAGE`
   - 异常：`AuthError`、`UserManagementError`、`UserConflictError`、`UserNotFoundError`
-  - `hash_password` / `verify_password`（`scrypt`）、`AuthService`（HS256 JWT 签发与校验；R09 新增 `list_users()`、`create_user()`、`update_user()`，零密码哈希/盐值回显，禁止停用或降权最后一名活跃管理员，写审计日志，时间输出东八区 `+08:00`）、`assert_permission`、`authenticate_bearer`
-- 应用工厂：`create_backend_app(*, settings=None, engine=None, snapshot_service=None, master_key=None, jwt_secret=None, transport_factory=None) -> FastAPI`
+  - `hash_password` / `verify_password`（`scrypt`）、`AuthService`（HS256 JWT 签发与校验；`ensure_user()` 捕获并发 `IntegrityError` 回滚重查；R09/R10.4 `list_users()`、`create_user()`、`update_user()` 约束仅 `VIEWER` 允许配置非空 `scope_supervisors`、零密码回显、防停用/降权最后活跃管理员；R10.4 新增全角色自助 `change_password()` 校验原密码/长度≥8/新旧不同并写 `PASSWORD_CHANGED` 审计）、`assert_permission`、`authenticate_bearer`
+- 应用工厂：`create_backend_app(*, settings=None, engine=None, snapshot_service=None, master_key=None, jwt_secret=None, transport_factory=None) -> FastAPI`（R10.4 提供 `pg_startup_advisory_lock(engine)` 在 PG16 多 Worker 启动时串行保护 `init_database` + `ensure_default_profile` + `_bootstrap_initial_admin_if_empty`）
 - R02 REST 契约：
   - `GET /health`（数据库 `SELECT 1` 探针 + `version = APP_VERSION`）
-  - `POST /api/v1/auth/login`、`GET /api/v1/auth/me`
+  - `POST /api/v1/auth/login`、`GET /api/v1/auth/me`、`POST /api/v1/auth/change-password`（R10.4 全角色自助修改密码，`ChangePasswordRequest(extra="forbid")`）
   - `GET /api/v1/catalog/reports`（返回 24 份标准报表目录）
   - `GET /api/v1/upstream/connections`（`ADMIN`/`ANALYST`）、`PUT /api/v1/upstream/connections`（仅 `ADMIN`）、`POST /api/v1/upstream/connections/probe`（`ADMIN`/`ANALYST`）
   - `POST /api/v1/snapshots/sync`、`POST /api/v1/snapshots/upload-zip`、`POST /api/v1/snapshots/upload-files`、`POST /api/v1/snapshots/cleanup`（`ADMIN`/`ANALYST`，`SnapshotCleanupRequest(extra="forbid")`，支持 `dry_run: true|false` 预览与一键清理冗余快照）
-  - `GET /api/v1/snapshots`、`GET /api/v1/snapshots/{version_id}`、`GET /api/v1/snapshots/{version_id}/files/{report_key}`（全角色）、`POST /api/v1/snapshots/{version_id}/download-zip`（`SnapshotDownloadZipRequest(extra="forbid")`，支持全量或勾选多表原件打包 `.zip`；受限运营负责人账号 `scope_supervisors` 非空严格返回 `403` 防全区原件越权）
+  - `GET /api/v1/snapshots`、`GET /api/v1/snapshots/{version_id}`（全角色可读，R10.4 对受限运营负责人账号 `scope_supervisors` 非空自动裁剪 `reconciliation` 全区具体销售额与 `area_baselines` 并标注 `scope_masked=True`）、`GET /api/v1/snapshots/{version_id}/files/{report_key}` & `POST /api/v1/snapshots/{version_id}/download-zip`（受限运营负责人账号 `scope_supervisors` 非空一律返回 `403` 防全区原件越权）
   - `POST /api/v1/snapshots/{version_id}/activate`、`DELETE /api/v1/snapshots/{version_id}`（`ADMIN`/`ANALYST`）
-  - `GET /api/v1/audit/logs`（`ADMIN`/`ANALYST`）
+  - `GET /api/v1/audit/logs`（仅全区权限 `ADMIN`/`ANALYST`，受限范围账号返回 403）
   - R03 新增路由：
     - `POST /api/v1/snapshots/{version_id}/recompute`（`ADMIN`/`ANALYST`，强制重跑 24 表物化流水线）
     - `GET /api/v1/rules/active`（全角色）、`PUT /api/v1/rules/active`（`ADMIN`/`ANALYST`）、`POST /api/v1/rules/reset`（仅 `ADMIN`）
@@ -178,10 +179,10 @@
     - `GET /api/v1/dashboard/export-xlsx`（参数 `page=overview|online_sales|member_structure|member_assets` 及全量筛选条件，全角色可读并执行行级隔离，返回 3 工作表含口径说明的 `.xlsx`）
     - `GET /api/v1/auth/preferences`、`PUT /api/v1/auth/preferences`（持久化用户主题换肤偏好）
     - SPA 静态托管（当 `frontend/dist/index.html` 存在时自动挂载根路径回退，`/api/*` 严格保留 404）
-  - R05 新增路由：
+  - R05 / R10.4 规则路由：
     - `GET /api/v1/rules/stores`（返回当前快照全部门店原始与生效维度及 13 类 EC 邀约任务列表，执行 `scope_supervisors` 行级过滤）
-    - `POST /api/v1/rules/preview`（纯内存实时试算草稿规则四页 KPI 与三维度排名 Diff，绝不写库）
-    - `GET /api/v1/rules/history`（历史规则版本列表）、`POST /api/v1/rules/{rule_id}/activate`（`ADMIN`/`ANALYST` 一键回滚激活历史规则）
+    - `POST /api/v1/rules/preview`（仅全区权限 `ADMIN`/`ANALYST`，受限账号或 `VIEWER` 返回 403；`MetricsEngine._load_context` 纵深防御基于已落库规则判定行级准入，纯内存实时试算四页 KPI 与三维度排名 Diff，绝不写库）
+    - `GET /api/v1/rules/history`（历史规则版本列表）、`PUT /api/v1/rules/active` / `POST /api/v1/rules/reset` / `POST /api/v1/rules/{rule_id}/activate`（受限范围账号一律 403）
   - R06 新增路由：
     - `GET /api/v1/ai/status`（全角色，返回当前 LLM 通道与就绪状态，零明文密钥）
     - `GET /api/v1/ai/brief/current`（全角色，执行 `scope_supervisors` 行级隔离，返回当前版本+规则+筛选缓存简报或即时确定性异常扫描）
@@ -201,11 +202,11 @@
     - `GET /api/v1/ai/model-config`（全登录角色可读当前脱敏模型配置、生效来源与 `models.yaml` 预设模板列表，零明文密钥回显）
     - `PUT /api/v1/ai/model-config`（仅 `ADMIN`，`ModelConfigUpdateRequest(extra="forbid")`，密钥经 AES-256-GCM 静态加密存 `RuleProfileORM(rule_type="llm_runtime_config")` 并立即热生效、写审计日志）
     - `POST /api/v1/ai/model-config/reset`（仅 `ADMIN`，一键恢复回 `config/models.yaml` + `.env` 默认并写审计日志）
-    - `POST /api/v1/ai/model-config/probe`（`ADMIN`/`ANALYST`，`ModelConfigProbeRequest(extra="forbid")`，发送轻量探测校验当前或草稿配置连通性与延迟，严格受 `STRICT_INNER_MODEL_ONLY` 403 拦截）
-  - R09 新增路由与生命周期挂载：
-    - `GET /api/v1/admin/users`、`POST /api/v1/admin/users`、`PUT /api/v1/admin/users/{user_id}`（仅 `ADMIN` / `PERM_USER_MANAGE`，输入一律 `extra="forbid"`，支持运营负责人 `scope_supervisors` 行级白名单分配、密码重置与启用停用，零密码回显，防停用/降权最后活跃管理员返回 409）
-    - `GET /api/v1/upstream/auto-sync`（全角色可读）、`PUT /api/v1/upstream/auto-sync`（仅 `ADMIN`，`AutoSyncConfigUpdateRequest(extra="forbid")`）、`POST /api/v1/upstream/auto-sync/run-now`（`ADMIN`/`ANALYST` 立即执行一次轮询检查）
-    - `GET /api/v1/dashboard/multi-month-trend`（全角色可读，支持 `months` 逗号勾选及全量顶栏筛选，严格受 `scope_supervisors` 隔离，返回跨月 `Decimal` 环比 MoM、同比 YoY 与单月友好降级提示）
+    - `POST /api/v1/ai/model-config/probe`（`ADMIN`/`ANALYST`，`ModelConfigProbeRequest(extra="forbid")`，探测自定义 `base_url` 时仅限 `ADMIN` 且严禁复用任何 DB/环境变量既有密钥；`max_tokens=128` 透出 `finish_reason` 与 `reasoning_tokens` 并拦截空内容假成功；严格受 `STRICT_INNER_MODEL_ONLY` 403 拦截）
+  - R09 / R10.4 新增路由与生命周期挂载：
+    - `GET /api/v1/admin/users`、`POST /api/v1/admin/users`、`PUT /api/v1/admin/users/{user_id}`（仅 `ADMIN` / `PERM_USER_MANAGE`，输入一律 `extra="forbid"`，仅 `VIEWER` 允许配置非空 `scope_supervisors`，零密码回显，防停用/降权最后活跃管理员返回 409）
+    - `GET /api/v1/upstream/auto-sync`（全角色可读，PG 下查 `pg_locks` 返回真实跨 Worker `is_running_now`）、`PUT /api/v1/upstream/auto-sync`（仅 `ADMIN`，`AutoSyncConfigUpdateRequest(extra="forbid")`）、`POST /api/v1/upstream/auto-sync/run-now`（`ADMIN`/`ANALYST` 立即执行一次轮询检查，状态写回不覆写管理员并发修改的配置）
+    - `GET /api/v1/dashboard/multi-month-trend` & `GET /api/v1/dashboard/multi-month-trend/export-xlsx`（全角色可读，支持 `months` 逗号勾选及全量顶栏筛选，非激活月过滤残缺草稿，MoM 严格要求相邻自然月并支持跨年，严格受 `scope_supervisors` 隔离，支持一键导出 3 工作表标准 `.xlsx`）
     - 应用 `lifespan` 挂载 `AutoSyncScheduler`：仅当 `cfg.auto_sync_background_enabled=True` 启动后台守护线程，退出时优雅停止
 - 启动入口：`backend/main.py`（暴露 `load_dotenv_file()` 与 `app`；启动时自动加载项目根目录 `.env` 且不覆盖显式进程环境变量，默认设置 `AUTO_SYNC_BACKGROUND_ENABLED=true`，支持引导初始管理员账号，生产模式缺失密码 fail-closed 不设弱默认密码）；CORS 跨域读取同时兼容 `CORS_ALLOWED_ORIGINS`（标准键）与 `CORS_ALLOW_ORIGINS`（向后兼容）。
 
@@ -256,6 +257,7 @@
 - 类型：`ExportPageKind = Literal["overview", "online_sales", "member_structure", "member_assets"]`
 - 常量：`PAGE_LABELS`
 - `build_dashboard_export_xlsx(page: ExportPageKind, data: dict[str, Any], *, hidden_columns=(), column_order=(), derived_columns=()) -> tuple[str, bytes]`（生成含「单店明细」「汇总与结构」「指标口径与勾稽说明」三张工作表的标准化 `.xlsx`；R08 支持按用户自定义列显隐/列序与安全 AST 派生列同步导出，锁定店铺首列不可隐藏，并在汇总页附 `周环比进度`/`4411 券核销分布`、口径页附派生公式定义，零明文 PII）
+- `build_multi_month_trend_export_xlsx(trend_data: dict[str, Any]) -> tuple[str, bytes]`（R10.4：生成含「月度趋势明细」「趋势概览与筛选范围」「口径说明」三张工作表的多月对比标准 `.xlsx`，零明文 PII）
 
 ## 17. `core/time_utils.py`、`core/llm_gateway.py`、`core/anomaly_detector.py`、`core/ai_brief_service.py`（R06）
 

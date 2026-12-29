@@ -666,7 +666,7 @@ def test_snapshot_download_zip_all_selected_invalid_and_scope_guard(tmp_path: Pa
     )
     assert client.post("/api/v1/snapshots/ver_missing_999/download-zip", json={}, headers=h_analyst).status_code == 404
 
-    # 5. 受限运营负责人账号（scope_supervisors 非空）严禁下载全区原始报表 ZIP -> 403 中文提示
+    # 5. 受限运营负责人账号（scope_supervisors 非空，按 R10.4 规范限定为 VIEWER 角色）严禁下载全区原始报表 ZIP -> 403 中文提示
     r_create_sup = client.post(
         "/api/v1/admin/users",
         headers=h_admin,
@@ -674,7 +674,7 @@ def test_snapshot_download_zip_all_selected_invalid_and_scope_guard(tmp_path: Pa
             "username": "sup_wang_zip",
             "display_name": "王宇",
             "password": "SupUser#2026",
-            "role": "ANALYST",
+            "role": "VIEWER",
             "scope_supervisors": ["王宇"],
             "is_active": True,
         },

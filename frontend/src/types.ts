@@ -96,6 +96,7 @@ export interface SnapshotVersion {
   reconciliation: Record<string, unknown> & {
     all_passed?: boolean;
     core_sales_exact_match?: boolean;
+    scope_masked?: boolean;
     auto_activate_blocked_reason?: string | null;
     bi_4406_sales_reference_match?: boolean | null;
     bi_4406_sales_diff_wan?: string | null;
@@ -223,6 +224,7 @@ export interface RankingItem {
   target_wan: number;
   prior_wan: number;
   completion_rate_pct: number | null;
+  pace_gap_pp?: number | null;
   sales_share_pct: number | null;
   yoy_pct: number | null;
   store_count: number;
@@ -288,6 +290,7 @@ export interface OverviewStoreRow {
   target_wan: number;
   sales_wan: number;
   completion_rate_pct: number | null;
+  pace_gap_pp?: number | null;
   prior_wan: number;
   yoy_pct: number | null;
   atv_yuan: number | null;
@@ -310,7 +313,16 @@ export interface OverviewResponse {
       yoy_pct: number | null;
       four_way_reconciled: boolean;
     };
-    completion: { rate_pct: number | null; target_wan: number; target_yuan: string };
+    completion: {
+      rate_pct: number | null;
+      target_wan: number;
+      target_yuan: string;
+      time_pace_pct?: number | null;
+      pace_gap_pp?: number | null;
+      elapsed_days?: number | null;
+      total_month_days?: number | null;
+      benchmark_mode?: "monthly_target" | "time_pace" | string;
+    };
     prior_sales: { prior_wan: number; prior_yuan: string; delta_wan: number; delta_yuan: string; source: string };
     basket: {
       atv_yuan: number | null;
@@ -600,9 +612,13 @@ export interface StoreDetailResponse {
     eeka_mall_wan: number;
     brand_mall_wan: number;
     new_member_paid_cnt: number;
+    wecom_mode?: string;
     wecom_added_cum_cnt: number;
     wecom_added_period_cnt: number;
+    wecom_added_active_cnt?: number;
     wecom_cum_rate_pct: number | null;
+    wecom_period_rate_pct?: number | null;
+    wecom_active_rate_pct?: number | null;
     exec_rate_pct: number | null;
     invite_rate_pct: number | null;
   };
@@ -617,6 +633,8 @@ export interface StoreDetailResponse {
     stored_balance_wan: number;
     points_gain_wan: number;
     points_used_wan: number;
+    points_total_deduct_wan?: number;
+    points_digestion_mode?: string;
     points_digestion_rate_pct: number | null;
     gift_redeemed_cnt: number;
     gift_usage_rate_pct: number | null;
@@ -639,6 +657,7 @@ export interface RuleCaliberSwitches {
   birthday_source: "4104_all" | "4302_active_dormant";
   recharge_pickup_source: "pos_principal" | "cs_card";
   points_digestion_mode: "used_over_gain" | "total_deduct_over_gain";
+  completion_benchmark_mode?: "monthly_target" | "time_pace";
   ec_invite_task_names: string[];
 }
 
@@ -830,6 +849,8 @@ export interface ModelConfigProbeResult {
   base_url_host: string;
   latency_ms: number;
   reply_preview: string;
+  finish_reason?: string;
+  reasoning_tokens?: number;
   prompt_tokens: number;
   completion_tokens: number;
   cost_rmb: string;

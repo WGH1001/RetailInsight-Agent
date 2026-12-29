@@ -16,6 +16,7 @@ const emit = defineEmits<{
   (e: "open-caliber"): void;
   (e: "open-model-config"): void;
   (e: "open-user-access"): void;
+  (e: "open-change-password"): void;
   (e: "logout"): void;
 }>();
 
@@ -88,6 +89,11 @@ function openCaliber(): void {
 
 function chooseTheme(id: ThemeId): void {
   emit("select-theme", id);
+}
+
+function handleOpenChangePassword(): void {
+  closeMenus();
+  emit("open-change-password");
 }
 
 function handleLogout(): void {
@@ -231,6 +237,10 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="menu-divider" />
+
+          <button type="button" class="menu-item" role="menuitem" @click="handleOpenChangePassword">
+            <span>修改密码</span>
+          </button>
 
           <button type="button" class="menu-item danger" role="menuitem" @click="handleLogout">
             <span>退出登录</span>

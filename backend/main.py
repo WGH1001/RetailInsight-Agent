@@ -9,7 +9,8 @@ from typing import MutableMapping
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from backend.app import create_backend_app
+from backend.app import create_backend_app, pg_startup_advisory_lock
+from core.db_engine import create_db_engine
 from core.db_models import UserORM
 from core.settings import AppSettings
 
@@ -74,8 +75,11 @@ def _bootstrap_initial_admin_if_empty(app) -> None:
 def build_runtime_app():
     load_dotenv_file()
     os.environ.setdefault("AUTO_SYNC_BACKGROUND_ENABLED", "true")
-    app = create_backend_app()
-    _bootstrap_initial_admin_if_empty(app)
+    cfg = AppSettings.from_env()
+    db_engine = create_db_engine(settings=cfg)
+    with pg_startup_advisory_lock(db_engine):
+        app = create_backend_app(settings=cfg, engine=db_engine)
+        _bootstrap_initial_admin_if_empty(app)
     return app
 
 

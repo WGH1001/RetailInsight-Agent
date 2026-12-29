@@ -22,6 +22,7 @@ import type {
 import { applyTopN, countHighlightedRows } from "./utils/highlight";
 import AppHeader from "./components/AppHeader.vue";
 import CaliberModal from "./components/CaliberModal.vue";
+import ChangePasswordModal from "./components/ChangePasswordModal.vue";
 import ColumnConfigModal from "./components/ColumnConfigModal.vue";
 import GlobalFilterBar from "./components/GlobalFilterBar.vue";
 import LoginView from "./components/LoginView.vue";
@@ -60,7 +61,9 @@ const caliberOpen = ref(false);
 const modelConfigOpen = ref(false);
 const modelConfigVersion = ref(0);
 const userAccessOpen = ref(false);
+const changePasswordOpen = ref(false);
 const activeStoreDrawer = ref<string | null>(null);
+const dataSyncVersion = ref(0);
 
 // R08.1: 视图实例保活（懒挂载 + v-show），通过 userSessionKey 在登录/退出时彻底隔离重置
 const userSessionKey = ref(0);
@@ -240,6 +243,18 @@ function selectTheme(id: ThemeId): void {
   }
 }
 
+function resetFilterState(): void {
+  filterState.version_id = "";
+  filterState.line = "";
+  filterState.supervisor = "";
+  filterState.brand = "";
+  filterState.biz_type = "";
+  filterState.hide_closed_zero = true;
+  filterState.keyword = "";
+  filterState.sort_by = "";
+  filterState.sort_asc = false;
+}
+
 function handleLogout(): void {
   setStoredToken("");
   user.value = null;
@@ -255,14 +270,17 @@ function handleLogout(): void {
   columnConfigOpen.value = false;
   modelConfigOpen.value = false;
   userAccessOpen.value = false;
+  changePasswordOpen.value = false;
   activePage.value = "overview";
   multiMonthSelectedMonths.value = [];
+  resetFilterState();
   resetVisitedPages();
   userSessionKey.value += 1;
   undoStack.value = [];
   activeHighlight.value = null;
   activeTopN.value = null;
   nlExplanation.value = "";
+  nlParseMode.value = "";
   nlWarnings.value = [];
   nlError.value = "";
 }
@@ -312,10 +330,11 @@ setUnauthorizedHandler(() => {
   handleLogout();
 });
 
-async function loadSnapshotsAndFilters(): Promise<void> {
+async function loadSnapshotsAndFilters(preferActive = false): Promise<void> {
   const snapRes = await api.listSnapshots(50);
   snapshots.value = snapRes.versions;
   if (snapshots.value.length === 0) {
+    filterState.version_id = "";
     filterOptions.value = null;
     overviewData.value = null;
     onlineData.value = null;
@@ -323,9 +342,9 @@ async function loadSnapshotsAndFilters(): Promise<void> {
     memberAssetsData.value = null;
     return;
   }
-  if (!filterState.version_id || !snapshots.value.some((v) => v.version_id === filterState.version_id)) {
-    const act = snapshots.value.find((v) => v.is_active) || snapshots.value[0];
-    filterState.version_id = act.version_id;
+  const activeSnap = snapshots.value.find((v) => v.is_active) || snapshots.value[0];
+  if (preferActive || !filterState.version_id || !snapshots.value.some((v) => v.version_id === filterState.version_id)) {
+    filterState.version_id = activeSnap.version_id;
   }
   filterOptions.value = await api.getDashboardFilters(filterState.version_id || undefined);
 }
@@ -352,11 +371,12 @@ async function loadCurrentDashboardPage(): Promise<void> {
   }
 }
 
-async function refreshAll(): Promise<void> {
+async function refreshAll(preferActive = false): Promise<void> {
   if (!user.value) return;
   pageError.value = "";
   try {
-    await loadSnapshotsAndFilters();
+    await loadSnapshotsAndFilters(preferActive);
+    dataSyncVersion.value += 1;
     void loadSavedViews();
     void loadReportLayout();
     if (snapshots.value.length === 0 && activePage.value !== "data_center") {
@@ -374,8 +394,16 @@ async function onLoggedIn(res: TokenResponse): Promise<void> {
   user.value = res.user;
   activePage.value = "overview";
   multiMonthSelectedMonths.value = [];
+  resetFilterState();
   resetVisitedPages();
   userSessionKey.value += 1;
+  undoStack.value = [];
+  activeHighlight.value = null;
+  activeTopN.value = null;
+  nlExplanation.value = "";
+  nlParseMode.value = "";
+  nlWarnings.value = [];
+  nlError.value = "";
   try {
     const pref = await api.getPreferences();
     if (isValidThemeId(pref.preferences?.theme)) {
@@ -385,7 +413,7 @@ async function onLoggedIn(res: TokenResponse): Promise<void> {
   } catch {
     // keep local theme
   }
-  await refreshAll();
+  await refreshAll(true);
 }
 
 function selectPage(page: PageKey): void {
@@ -674,6 +702,7 @@ onMounted(async () => {
       @open-caliber="caliberOpen = true"
       @open-model-config="modelConfigOpen = true"
       @open-user-access="userAccessOpen = true"
+      @open-change-password="changePasswordOpen = true"
       @logout="handleLogout"
     />
 
@@ -683,7 +712,9 @@ onMounted(async () => {
         v-show="activePage === 'data_center'"
         :user="user"
         :snapshots="snapshots"
-        @refresh-all="refreshAll"
+        :active="activePage === 'data_center'"
+        :data-sync-version="dataSyncVersion"
+        @refresh-all="refreshAll(true)"
         @back-dashboard="selectPage('overview')"
         @open-caliber="caliberOpen = true"
       />
@@ -693,7 +724,7 @@ onMounted(async () => {
         v-show="activePage === 'rules'"
         :user="user"
         :version-id="filterState.version_id"
-        @rules-applied="refreshAll"
+        @rules-applied="refreshAll(false)"
         @back-dashboard="selectPage('overview')"
       />
 
@@ -751,6 +782,7 @@ onMounted(async () => {
             :filter-state="filterState"
             :theme="themePreset"
             :active="activePage === 'multi_month'"
+            :data-sync-version="dataSyncVersion"
             @matched-count="(n) => (multiMonthMatchedCount = n)"
             @months-changed="(ms) => (multiMonthSelectedMonths = ms)"
             @open-caliber="caliberOpen = true"
@@ -763,6 +795,7 @@ onMounted(async () => {
             :filter-state="filterState"
             :active="activePage === 'ai_brief'"
             :model-config-version="modelConfigVersion"
+            :data-sync-version="dataSyncVersion"
             @open-store="(s) => (activeStoreDrawer = s)"
             @open-rules="selectPage('rules')"
             @open-model-config="modelConfigOpen = true"
@@ -878,6 +911,12 @@ onMounted(async () => {
       v-if="user.role === 'ADMIN'"
       :visible="userAccessOpen"
       @close="userAccessOpen = false"
+    />
+
+    <ChangePasswordModal
+      :visible="changePasswordOpen"
+      :username="user.username"
+      @close="changePasswordOpen = false"
     />
 
     <ColumnConfigModal

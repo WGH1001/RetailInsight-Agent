@@ -49,8 +49,11 @@ const newLineTarget = ref("XCEM");
 const newLabelCode = ref("");
 const newLabelText = ref("");
 
-const canWrite = computed(() => props.user.role === "ADMIN" || props.user.role === "ANALYST");
-const isAdmin = computed(() => props.user.role === "ADMIN");
+const isRestrictedScope = computed(() => (props.user.scope_supervisors?.length || 0) > 0);
+const canWrite = computed(
+  () => (props.user.role === "ADMIN" || props.user.role === "ANALYST") && !isRestrictedScope.value
+);
+const isAdmin = computed(() => props.user.role === "ADMIN" && !isRestrictedScope.value);
 
 const overriddenCount = computed(() => (draft.value ? Object.keys(draft.value.store_overrides).length : 0));
 
@@ -87,7 +90,11 @@ async function loadAll(): Promise<void> {
     const [ruleRes, histRes] = await Promise.all([api.getActiveRules(), api.listRuleHistory(25)]);
     activeRecord.value = ruleRes.rule;
     draftName.value = ruleRes.rule.name;
-    draft.value = cloneConfig(ruleRes.rule.config);
+    const loadedCfg = cloneConfig(ruleRes.rule.config);
+    if (!loadedCfg.caliber.completion_benchmark_mode) {
+      loadedCfg.caliber.completion_benchmark_mode = "monthly_target";
+    }
+    draft.value = loadedCfg;
     historyList.value = histRes.history;
     try {
       storesData.value = await api.listRuleStores(props.versionId || undefined);
@@ -264,16 +271,6 @@ function addBrandLabel(): void {
   previewData.value = null;
 }
 
-function updateChannelKeywords(channelKey: string, rawCsv: string): void {
-  if (!draft.value || !canWrite.value) return;
-  const parts = rawCsv
-    .split(/[,，\s]+/)
-    .map((x) => x.trim())
-    .filter(Boolean);
-  draft.value.channel_rules = { ...draft.value.channel_rules, [channelKey]: parts };
-  previewData.value = null;
-}
-
 // --------------------------------------------------------------------
 // 试算预览 / 保存 / 重置 / 历史回滚
 // --------------------------------------------------------------------
@@ -379,6 +376,7 @@ function roleLabel(role: string): string {
 function channelLabel(key: string): string {
   if (key === "eeka_mall") return "EEKA 商城";
   if (key === "brand_mall") return "品牌商城小程序";
+  if (key === "pos") return "线下门店（POS）";
   if (key === "offline") return "线下门店";
   return key;
 }
@@ -406,7 +404,7 @@ function pickupSourceLabel(src: string): string {
         </span>
       </div>
       <div class="filters">
-        <button type="button" class="btn" :disabled="!draft || !!busy" @click="handlePreview">
+        <button v-if="canWrite" type="button" class="btn" :disabled="!draft || !!busy" @click="handlePreview">
           {{ busy === "preview" ? "试算中..." : "实时试算对比预览" }}
         </button>
         <button v-if="canWrite" type="button" class="btn primary" :disabled="!draft || !!busy" @click="handleSave">
@@ -420,7 +418,7 @@ function pickupSourceLabel(src: string): string {
     </div>
 
     <div v-if="notice" class="banner" :class="notice.kind">{{ notice.text }}</div>
-    <div v-if="!canWrite" class="banner">当前角色「<b>{{ roleLabel(props.user.role) }}</b>」为只读权限：可查看规则并运行「实时试算预览」，保存与回滚需管理员或分析师权限。</div>
+    <div v-if="!canWrite" class="banner">当前角色「<b>{{ roleLabel(props.user.role) }}</b>」为只读权限：可查看生效规则与变更历史；规则试算、保存与回滚需全区权限的管理员或分析师操作。</div>
 
     <div v-if="loading || !draft" class="box empty-state">正在加载规则档案...</div>
 
@@ -819,25 +817,33 @@ function pickupSourceLabel(src: string): string {
                 <button type="button" class="btn primary" style="height: 32px" @click="addBrandMerge">添加合并</button>
               </div>
 
-              <div class="sec-hd" style="margin-top: 16px">线上 / 线下渠道关键词归类</div>
+              <div class="sec-hd" style="margin-top: 16px">
+                线上 / 线下渠道关键词归类
+                <span class="tag strip" style="margin-left: 6px">预置参考口径（只读展示）</span>
+              </div>
+              <div style="font-size: 11.5px; color: var(--muted); margin-bottom: 6px">
+                该渠道归类在 2106 报表入库物化阶段按系统预置规则执行，此处仅作透明口径展示。
+              </div>
               <table>
                 <thead>
                   <tr>
                     <th>渠道分组</th>
-                    <th style="text-align: left">匹配关键词（逗号分隔）</th>
+                    <th style="text-align: left">匹配关键词（预置参考）</th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr v-for="(kwList, chKey) in draft.channel_rules" :key="chKey">
                     <td><b>{{ channelLabel(String(chKey)) }}</b></td>
                     <td style="text-align: left">
-                      <input
-                        class="cell-inp"
-                        style="width: 100%"
-                        :disabled="!canWrite"
-                        :value="kwList.join(', ')"
-                        @change="updateChannelKeywords(String(chKey), ($event.target as HTMLInputElement).value)"
-                      />
+                      <span
+                        v-for="kw in kwList"
+                        :key="kw"
+                        class="tag strip"
+                        style="margin: 0 4px 2px 0"
+                      >
+                        {{ kw }}
+                      </span>
+                      <span v-if="!kwList.length" style="color: var(--muted)">—</span>
                     </td>
                   </tr>
                 </tbody>
@@ -892,6 +898,35 @@ function pickupSourceLabel(src: string): string {
 
         <!-- TAB 4: 红黄绿预警阈值 -->
         <div v-else-if="activeTab === 'thresholds'" class="chart-body">
+          <div class="cal-card" style="margin-bottom: 12px">
+            <div class="cal-title">达成预警基准（解决月初 / 月中全员飘红）</div>
+            <small>
+              序时时间进度 = 截至快照日已过天数 ÷ 当月自然总天数 × 100%；切换为「按序时时间进度」后，完成率红黄绿着色及异常扫描将按「完成率 − 序时进度」超欠百分点判定（滞后容差取绿灯线与预警线之差，默认 10 个百分点）。
+            </small>
+            <div class="radio-group" style="flex-direction: row; gap: 20px; flex-wrap: wrap">
+              <label>
+                <input
+                  v-model="draft.caliber.completion_benchmark_mode"
+                  type="radio"
+                  value="monthly_target"
+                  :disabled="!canWrite"
+                  @change="previewData = null"
+                />
+                按月度全额目标（默认）
+              </label>
+              <label>
+                <input
+                  v-model="draft.caliber.completion_benchmark_mode"
+                  type="radio"
+                  value="time_pace"
+                  :disabled="!canWrite"
+                  @change="previewData = null"
+                />
+                按月度序时时间进度（推荐月初 / 月中启用）
+              </label>
+            </div>
+          </div>
+
           <div class="caliber-grid">
             <div class="cal-card">
               <div class="cal-title">目标完成率 · 绿灯达标线 (%)</div>

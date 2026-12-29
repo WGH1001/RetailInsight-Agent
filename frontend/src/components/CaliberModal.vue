@@ -40,7 +40,7 @@ useEscapeClose(
         <ul>
           <li>
             <b>数据概览</b>：门店同期默认取 <code>2101</code> 店铺明细（确认为撤店差异，规则配置支持切
-            <code>4204</code>）；品牌 <code>L</code> 自动并入 <code>N</code>，条线统一
+            <code>4204</code>）；目标完成率附当月「序时时间进度（已过天数 ÷ 当月自然总天数）」参考，可在规则工作台切换按月度全额目标或按序时进度触发红黄绿预警；品牌 <code>L</code> 自动并入 <code>N</code>，条线统一
             <code>KR / N / XCEM</code>，全站统一称谓「运营负责人」；每日趋势取
             <code>2106</code> 全渠道整体业绩并对照去年同期（<code>2106同期</code>）。
           </li>

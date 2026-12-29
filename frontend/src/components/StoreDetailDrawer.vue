@@ -150,10 +150,10 @@ const trendOption = computed<EChartsCoreOption>(() => {
               <b>{{ fmtWan(detail.online.mall_total_wan) }} 万 ({{ fmtPct(detail.online.mall_share_pct) }})</b>
             </div>
             <div class="dlg-card">
-              <small>企微添加率（累计）</small>
+              <small>企微添加率（{{ detail.online.wecom_mode === "period_new" ? "期间新加" : "累计已加" }}）</small>
               <b>
-                {{ fmtPct(detail.online.wecom_cum_rate_pct) }}
-                ({{ detail.online.wecom_added_cum_cnt }}/{{ detail.online.new_member_paid_cnt }})
+                {{ fmtPct(detail.online.wecom_active_rate_pct ?? detail.online.wecom_cum_rate_pct) }}
+                ({{ detail.online.wecom_added_active_cnt ?? detail.online.wecom_added_cum_cnt }}/{{ detail.online.new_member_paid_cnt }})
               </b>
             </div>
             <div class="dlg-card">
@@ -165,7 +165,9 @@ const trendOption = computed<EChartsCoreOption>(() => {
               <b>{{ fmtWan(detail.assets.recharge_wan) }} / {{ fmtWan(detail.assets.pickup_wan) }} 万</b>
             </div>
             <div class="dlg-card">
-              <small>积分新增 / 消化率</small>
+              <small>
+                积分新增 / 消化率（{{ detail.assets.points_digestion_mode === "total_deduct_over_gain" ? "全扣减" : "消费消化" }}）
+              </small>
               <b>
                 {{ fmtNum(detail.assets.points_gain_wan, 2) }} 万分 ·
                 {{ fmtPct(detail.assets.points_digestion_rate_pct) }}

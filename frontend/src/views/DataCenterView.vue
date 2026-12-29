@@ -15,6 +15,8 @@ import UpstreamConnModal from "../components/UpstreamConnModal.vue";
 const props = defineProps<{
   user: UserProfile;
   snapshots: SnapshotVersion[];
+  active?: boolean;
+  dataSyncVersion?: number;
 }>();
 
 const emit = defineEmits<{
@@ -377,6 +379,41 @@ const inspectedStats = computed(() => {
   const refDiff = rec?.bi_4406_sales_diff_wan ?? null;
   return { totalRows, totalBytes, piiCount, fourWayVal, status, refMatch, refDiff };
 });
+
+const isScopeMasked = computed(
+  () => isRestrictedScope.value || Boolean(inspectedVersion.value?.reconciliation?.scope_masked)
+);
+
+async function refreshAutoSyncQuietly(): Promise<void> {
+  try {
+    const syncSt = await api.getAutoSyncStatus();
+    applyAutoSyncToForm(syncSt);
+    const lastVerId = (syncSt.state?.last_version_id || "").trim();
+    if (lastVerId && !props.snapshots.some((s) => s.version_id === lastVerId)) {
+      emit("refresh-all");
+    }
+  } catch {
+    // ignore background refresh error
+  }
+}
+
+watch(
+  () => props.active,
+  (isNowActive) => {
+    if (isNowActive) {
+      void refreshAutoSyncQuietly();
+    }
+  }
+);
+
+watch(
+  () => props.dataSyncVersion,
+  (nextV, prevV) => {
+    if (nextV !== undefined && nextV !== prevV && props.active !== false) {
+      void refreshAutoSyncQuietly();
+    }
+  }
+);
 
 async function loadMeta(): Promise<void> {
   try {
@@ -791,10 +828,18 @@ function onConnSaved(msg: string): void {
           </span>
         </div>
         <div class="k-val" style="font-size: 24px">
-          {{ inspectedStats.fourWayVal || "—" }}<span class="k-unit">万元</span>
+          <template v-if="isScopeMasked">
+            <span style="font-size: 18px">限本辖区范围</span>
+          </template>
+          <template v-else>
+            {{ inspectedStats.fourWayVal || "—" }}<span class="k-unit">万元</span>
+          </template>
         </div>
         <div class="k-sub">
-          <span v-if="inspectedStats.refMatch === false">
+          <span v-if="isScopeMasked">
+            多源核对结论已验证 · 全区金额对受限账号脱敏 ↗
+          </span>
+          <span v-else-if="inspectedStats.refMatch === false">
             核心 4 表零误差 · 4406 参考差 {{ formatSignedWanStr(inspectedStats.refDiff) }} ↗
           </span>
           <span v-else>
@@ -944,9 +989,35 @@ function onConnSaved(msg: string): void {
                 <span>时段</span>
                 <select v-model="autoSyncForm.schedule_window" class="as-input" :disabled="!isAdmin">
                   <option value="all_day">全天运行</option>
-                  <option value="work_hours">工作时段（{{ autoSyncForm.work_start_hour }}:00–{{ autoSyncForm.work_end_hour }}:00）</option>
+                  <option value="work_hours">工作时段</option>
                 </select>
               </label>
+              <template v-if="autoSyncForm.schedule_window === 'work_hours'">
+                <label class="as-field" title="工作时段开始小时（0–23，北京时间）">
+                  <span>起(时)</span>
+                  <input
+                    v-model.number="autoSyncForm.work_start_hour"
+                    type="number"
+                    min="0"
+                    max="23"
+                    class="as-input"
+                    style="width: 56px"
+                    :disabled="!isAdmin"
+                  />
+                </label>
+                <label class="as-field" title="工作时段结束小时（1–24，须大于开始小时）">
+                  <span>止(时)</span>
+                  <input
+                    v-model.number="autoSyncForm.work_end_hour"
+                    type="number"
+                    min="1"
+                    max="24"
+                    class="as-input"
+                    style="width: 56px"
+                    :disabled="!isAdmin"
+                  />
+                </label>
+              </template>
               <button
                 v-if="isAdmin"
                 type="button"
@@ -1207,6 +1278,7 @@ function onConnSaved(msg: string): void {
                     {{ row.file.parse_status === "ok" ? "已核验" : "失败" }}
                   </span>
                   <button
+                    v-if="!isRestrictedScope"
                     type="button"
                     class="btn"
                     style="height: 24px; padding: 0 8px; font-size: 11.5px"
@@ -1214,6 +1286,14 @@ function onConnSaved(msg: string): void {
                   >
                     下载原件
                   </button>
+                  <span
+                    v-else
+                    class="tag strip"
+                    style="margin-left: 4px"
+                    title="当前账号仅限指定运营负责人数据范围，无权下载全区原始报表文件"
+                  >
+                    仅限全区下载
+                  </span>
                 </template>
                 <span v-else style="color: var(--muted)">未上传</span>
               </td>
@@ -1239,6 +1319,9 @@ function onConnSaved(msg: string): void {
           <button type="button" class="btn" @click="reconcileModalVersionId = null">关闭</button>
         </div>
         <div class="dlg-b">
+          <div v-if="reconcileDetail.version.reconciliation?.scope_masked || isRestrictedScope" class="banner" style="margin-bottom: 12px">
+            当前账号为指定运营负责人权限范围，全区总销售明细金额已按隔离策略隐藏（仅展示核心核对校验结论）。
+          </div>
           <div v-if="reconcileDetail.isLegacyCaliber" class="banner ok" style="margin-bottom: 12px">
             该快照为旧版口径入库（四张核心销售表已零误差一致且汇总核验通过），点击历史版本列表右侧「重算」即可升级为最新分级核对口径。
           </div>
@@ -1264,10 +1347,15 @@ function onConnSaved(msg: string): void {
             <tbody>
               <tr v-for="item in reconcileDetail.coreRows" :key="item.key">
                 <td style="text-align: left; font-weight: 600">{{ item.label }}</td>
-                <td><code>{{ item.val ?? "—" }}</code></td>
-                <td>{{ item.diffText }}</td>
                 <td>
-                  <span v-if="item.matched === true" class="tag ok">零误差一致</span>
+                  <code>{{ reconcileDetail.version.reconciliation?.scope_masked || isRestrictedScope ? "限本辖区范围" : (item.val ?? "—") }}</code>
+                </td>
+                <td>{{ reconcileDetail.version.reconciliation?.scope_masked || isRestrictedScope ? "—" : item.diffText }}</td>
+                <td>
+                  <span v-if="reconcileDetail.version.reconciliation?.scope_masked || isRestrictedScope" class="tag ok">
+                    {{ reconcileDetail.version.reconciliation?.core_sales_exact_match === false ? "待核对" : "已核对" }}
+                  </span>
+                  <span v-else-if="item.matched === true" class="tag ok">零误差一致</span>
                   <span v-else-if="item.matched === false" class="tag err">存在差额</span>
                   <span v-else class="tag strip">未包含</span>
                 </td>

@@ -52,6 +52,28 @@ const customBadge = computed(() => layoutCustomBadge(props.pageLayout, effective
 
 const goodPct = computed(() => Number(props.thresholds?.completion_good_pct ?? 100));
 const warnPct = computed(() => Number(props.thresholds?.completion_warn_pct ?? 90));
+const isTimePaceMode = computed(
+  () =>
+    props.data.kpis.completion.benchmark_mode === "time_pace" &&
+    props.data.kpis.completion.time_pace_pct !== null &&
+    props.data.kpis.completion.time_pace_pct !== undefined
+);
+const paceWarnBuffer = computed(() => Math.max(5, goodPct.value - warnPct.value));
+
+function completionBarColor(ratePct: number | null, paceGapPp?: number | null): string {
+  if (isTimePaceMode.value && paceGapPp !== null && paceGapPp !== undefined) {
+    if (paceGapPp >= 0) return "var(--good)";
+    if (paceGapPp >= -paceWarnBuffer.value) return "var(--blue)";
+    return "var(--warn)";
+  }
+  return rateBarColor(ratePct, goodPct.value, warnPct.value);
+}
+
+function fmtPaceGapText(gap: number | null | undefined): string {
+  if (gap === null || gap === undefined) return "—";
+  if (gap >= 0) return `超 +${gap.toFixed(2)} 个百分点`;
+  return `欠 ${Math.abs(gap).toFixed(2)} 个百分点`;
+}
 
 const emit = defineEmits<{
   (e: "toggle-dim", dim: "line" | "supervisor" | "brand" | "biz_type", key: string): void;
@@ -208,12 +230,36 @@ function sortArrow(col: string): string {
       </div>
 
       <div class="box kpi">
-        <div class="k-lbl"><span>目标完成率</span></div>
+        <div class="k-lbl">
+          <span>目标完成率</span>
+          <span v-if="isTimePaceMode" class="pill" title="当前在规则配置中启用了按序时时间进度判定红黄绿灯">
+            序时基准
+          </span>
+        </div>
         <div class="k-val">{{ fmtPct(props.data.kpis.completion.rate_pct) }}</div>
-        <div class="track"><i :style="{ width: `${clampPct(props.data.kpis.completion.rate_pct)}%` }" /></div>
+        <div class="track">
+          <i
+            :style="{
+              width: `${clampPct(props.data.kpis.completion.rate_pct)}%`,
+              background: completionBarColor(props.data.kpis.completion.rate_pct, props.data.kpis.completion.pace_gap_pp)
+            }"
+          />
+        </div>
         <div class="k-sub">
-          <span>销售目标</span>
-          <b>{{ fmtWan(props.data.kpis.completion.target_wan, 0) }} 万元</b>
+          <span>目标 <b>{{ fmtWan(props.data.kpis.completion.target_wan, 0) }}万</b></span>
+          <span
+            v-if="props.data.kpis.completion.time_pace_pct !== null && props.data.kpis.completion.time_pace_pct !== undefined"
+            :title="`截至 ${props.data.meta.period_end}（已过 ${props.data.kpis.completion.elapsed_days}/${props.data.kpis.completion.total_month_days} 天），序时时间进度 ${fmtPct(props.data.kpis.completion.time_pace_pct)}，当前${fmtPaceGapText(props.data.kpis.completion.pace_gap_pp)}`"
+          >
+            序时 {{ fmtPct(props.data.kpis.completion.time_pace_pct, 1) }}
+            <b
+              v-if="props.data.kpis.completion.pace_gap_pp !== null && props.data.kpis.completion.pace_gap_pp !== undefined"
+              :class="yoyClass(props.data.kpis.completion.pace_gap_pp)"
+              style="margin-left: 3px"
+            >
+              {{ props.data.kpis.completion.pace_gap_pp >= 0 ? "+" : "−" }}{{ Math.abs(props.data.kpis.completion.pace_gap_pp).toFixed(1) }}
+            </b>
+          </span>
         </div>
       </div>
 
@@ -332,7 +378,7 @@ function sortArrow(col: string): string {
                 <span class="ri-idx">{{ item.rank }}</span>
                 {{ item.label }}
               </span>
-              <span :style="{ fontWeight: 700, color: rateBarColor(item.completion_rate_pct, goodPct, warnPct) }">
+              <span :style="{ fontWeight: 700, color: completionBarColor(item.completion_rate_pct, item.pace_gap_pp) }">
                 {{ fmtPct(item.completion_rate_pct) }}
               </span>
             </div>
@@ -340,7 +386,7 @@ function sortArrow(col: string): string {
               <i
                 :style="{
                   width: `${clampPct(item.completion_rate_pct)}%`,
-                  background: rateBarColor(item.completion_rate_pct, goodPct, warnPct)
+                  background: completionBarColor(item.completion_rate_pct, item.pace_gap_pp)
                 }"
               />
             </div>
@@ -547,9 +593,18 @@ function sortArrow(col: string): string {
                 <template v-else-if="col.key === 'target_wan'">{{ fmtWan(r.target_wan) }}</template>
                 <template v-else-if="col.key === 'sales_wan'"><b>{{ fmtWan(r.sales_wan) }}</b></template>
                 <template v-else-if="col.key === 'completion_rate_pct'">
-                  <span v-if="r.completion_rate_pct !== null" class="mini-bar">
+                  <span
+                    v-if="r.completion_rate_pct !== null"
+                    class="mini-bar"
+                    :title="r.pace_gap_pp !== null && r.pace_gap_pp !== undefined ? `较当月序时进度：${fmtPaceGapText(r.pace_gap_pp)}` : undefined"
+                  >
                     <span class="track">
-                      <i :style="{ width: `${clampPct(r.completion_rate_pct)}%`, background: rateBarColor(r.completion_rate_pct, goodPct, warnPct) }" />
+                      <i
+                        :style="{
+                          width: `${clampPct(r.completion_rate_pct)}%`,
+                          background: completionBarColor(r.completion_rate_pct, r.pace_gap_pp)
+                        }"
+                      />
                     </span>
                     <b>{{ fmtPct(r.completion_rate_pct) }}</b>
                   </span>

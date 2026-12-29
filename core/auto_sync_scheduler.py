@@ -128,16 +128,26 @@ class AutoSyncScheduler:
         audit_action: str | None = None,
         audit_detail: dict[str, Any] | None = None,
     ) -> None:
-        payload = {
-            "config": cfg.model_dump(mode="json"),
-            "state": state,
-        }
+        is_config_update = audit_action == "AUTO_SYNC_CONFIG_UPDATED"
         with Session(self.engine) as session:
             existing = session.execute(
                 select(RuleProfileORM)
                 .where(RuleProfileORM.rule_type == AUTO_SYNC_RULE_TYPE, RuleProfileORM.is_active.is_(True))
                 .order_by(RuleProfileORM.id.desc())
             ).scalars().first()
+            # 仅更新运行 state 时，事务内重读数据库最新 config，防止覆盖管理员并发保存的配置修改
+            effective_cfg_dict = cfg.model_dump(mode="json")
+            if not is_config_update and existing is not None:
+                try:
+                    latest_raw = json.loads(existing.config_json or "{}")
+                    if isinstance(latest_raw, dict) and isinstance(latest_raw.get("config"), dict):
+                        effective_cfg_dict = AutoSyncConfig.model_validate(latest_raw["config"]).model_dump(mode="json")
+                except Exception:
+                    pass
+            payload = {
+                "config": effective_cfg_dict,
+                "state": state,
+            }
             if existing is None:
                 session.add(
                     RuleProfileORM(
@@ -149,7 +159,7 @@ class AutoSyncScheduler:
                     )
                 )
             else:
-                if audit_action == "AUTO_SYNC_CONFIG_UPDATED":
+                if is_config_update:
                     session.execute(
                         update(RuleProfileORM)
                         .where(RuleProfileORM.rule_type == AUTO_SYNC_RULE_TYPE, RuleProfileORM.is_active.is_(True))
@@ -173,11 +183,33 @@ class AutoSyncScheduler:
                         actor_role=actor_role,
                         action=audit_action,
                         target_type="auto_sync",
-                        target_id=cfg.area_code,
+                        target_id=str(effective_cfg_dict.get("area_code") or cfg.area_code),
                         detail_json=json.dumps(audit_detail or {}, ensure_ascii=False),
                     )
                 )
             session.commit()
+
+    def _is_pg_run_lock_held(self) -> bool:
+        """在 PostgreSQL 下查询 pg_locks 确认多 Worker 间 AUTO_SYNC_RUN_PG_LOCK_KEY 咨询锁持有态。"""
+        if self.engine.dialect.name != "postgresql":
+            return False
+        cls_id = (AUTO_SYNC_RUN_PG_LOCK_KEY >> 32) & 0xFFFFFFFF
+        obj_id = AUTO_SYNC_RUN_PG_LOCK_KEY & 0xFFFFFFFF
+        try:
+            with self.engine.connect() as conn:
+                held = conn.execute(
+                    text(
+                        "SELECT EXISTS("
+                        "SELECT 1 FROM pg_locks "
+                        "WHERE locktype = 'advisory' AND granted AND objsubid = 1 "
+                        "AND classid = :cls_id AND objid = :obj_id"
+                        ")"
+                    ),
+                    {"cls_id": cls_id, "obj_id": obj_id},
+                ).scalar()
+                return bool(held)
+        except Exception:
+            return False
 
     def _compute_next_run_iso(self, cfg: AutoSyncConfig, state: dict[str, Any]) -> str:
         if not cfg.enabled:
@@ -193,10 +225,11 @@ class AutoSyncScheduler:
     def get_status(self, *, role: str = "VIEWER") -> dict[str, Any]:
         cfg, state, updated_by, updated_at = self._load_bundle()
         running = bool(self._thread is not None and self._thread.is_alive())
+        is_running_now = self._run_lock.locked() or self._is_pg_run_lock_held()
         state_view = {
             **state,
             "next_run_at": self._compute_next_run_iso(cfg, state),
-            "is_running_now": self._run_lock.locked(),
+            "is_running_now": is_running_now,
         }
         return {
             "config": cfg.model_dump(mode="json"),

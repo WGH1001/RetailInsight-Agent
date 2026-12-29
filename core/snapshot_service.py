@@ -2,6 +2,7 @@
 """R02 · 不可变数据版本快照服务（WebOperon 同步 + 手动 ZIP/单表上传 + 版本切换 + 审计）。"""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import gc
@@ -14,11 +15,12 @@ import secrets
 import shutil
 import stat
 import sys
-from typing import Any, Callable, Mapping, Sequence
+import threading
+from typing import Any, Callable, Iterator, Mapping, Sequence
 import zipfile
 
 import httpx
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -29,6 +31,7 @@ from core.crypto import (
     resolve_master_key_bytes,
 )
 from core.db_models import (
+    AiReportORM,
     AuditLogORM,
     DatasetFileORM,
     DatasetVersionORM,
@@ -38,12 +41,39 @@ from core.db_models import (
     FactStoreMonthlyORM,
     UpstreamConnectionORM,
 )
+from core.etl_pipeline import _get_version_lock, _pg_advisory_key
 from core.excel_reader import ExcelSecurityError, compute_file_sha256
 from core.parsers import parse_report_file, verify_batch_reconciliation
 from core.report_catalog import EXPECTED_REPORT_COUNT, REPORT_CATALOG, REPORT_CATALOG_MAP
 from core.settings import AppSettings
 from core.time_utils import format_cn_iso, now_cn, to_cn_datetime
 from core.weboperon_client import IntegrityMismatchError, WebOperonClient
+
+# PostgreSQL 多 Worker 快照写操作串行咨询锁固定整数键
+SNAPSHOT_WRITE_PG_LOCK_KEY = 2026122901
+_SNAPSHOT_WRITE_LOCKS_GUARD = threading.Lock()
+_SNAPSHOT_WRITE_RLOCKS: dict[str, threading.RLock] = {}
+_SNAPSHOT_LOCK_TLS = threading.local()
+
+
+def _get_snapshot_write_rlock(lock_scope: str) -> threading.RLock:
+    with _SNAPSHOT_WRITE_LOCKS_GUARD:
+        lk = _SNAPSHOT_WRITE_RLOCKS.get(lock_scope)
+        if lk is None:
+            lk = threading.RLock()
+            _SNAPSHOT_WRITE_RLOCKS[lock_scope] = lk
+        return lk
+
+
+def _purge_version_db_rows(session: Session, version_id: str) -> None:
+    """统一清理指定快照的全部 7 张关联业务表，杜绝数据库孤儿行。"""
+    session.execute(delete(DimStoreORM).where(DimStoreORM.version_id == version_id))
+    session.execute(delete(FactStoreMonthlyORM).where(FactStoreMonthlyORM.version_id == version_id))
+    session.execute(delete(FactStoreDailySalesORM).where(FactStoreDailySalesORM.version_id == version_id))
+    session.execute(delete(FactMemberSegmentORM).where(FactMemberSegmentORM.version_id == version_id))
+    session.execute(delete(AiReportORM).where(AiReportORM.version_id == version_id))
+    session.execute(delete(DatasetFileORM).where(DatasetFileORM.version_id == version_id))
+    session.execute(delete(DatasetVersionORM).where(DatasetVersionORM.version_id == version_id))
 
 
 class SnapshotError(RuntimeError):
@@ -291,6 +321,69 @@ class SnapshotService:
         self._transport_factory = transport_factory
         self._etl_pipeline = etl_pipeline
 
+    @contextmanager
+    def _acquire_snapshot_write_lock(self) -> Iterator[None]:
+        """串行保护快照入库/激活/删除/清理写操作：PostgreSQL 用会话级咨询锁，SQLite 用进程内可重入 RLock。"""
+        scope = str(self.engine.url)
+        rlock = _get_snapshot_write_rlock(scope)
+        rlock.acquire()
+        depths: dict[str, int] = getattr(_SNAPSHOT_LOCK_TLS, "depths", None)  # type: ignore[assignment]
+        if depths is None:
+            depths = {}
+            _SNAPSHOT_LOCK_TLS.depths = depths
+        depth = depths.get(scope, 0) + 1
+        depths[scope] = depth
+        pg_conn = None
+        try:
+            if depth == 1 and self.engine.dialect.name == "postgresql":
+                pg_conn = self.engine.connect()
+                pg_conn.execute(text("SELECT pg_advisory_lock(:k)"), {"k": SNAPSHOT_WRITE_PG_LOCK_KEY})
+                pg_conn.commit()
+            yield
+        finally:
+            if pg_conn is not None:
+                try:
+                    pg_conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": SNAPSHOT_WRITE_PG_LOCK_KEY})
+                    pg_conn.commit()
+                except Exception:
+                    pass
+                finally:
+                    pg_conn.close()
+            next_depth = depths.get(scope, 1) - 1
+            if next_depth <= 0:
+                depths.pop(scope, None)
+            else:
+                depths[scope] = next_depth
+            rlock.release()
+
+    @contextmanager
+    def _acquire_etl_lock_for_version(self, version_id: str) -> Iterator[None]:
+        """删除或清理单版本前获取对应 version_id 的 ETL 互斥锁（始终在快照写锁之内获取，无死锁）。"""
+        if self._etl_pipeline is not None and hasattr(self._etl_pipeline, "_acquire_version_lock"):
+            with self._etl_pipeline._acquire_version_lock(version_id):
+                yield
+            return
+        local_lock = _get_version_lock(version_id)
+        local_lock.acquire()
+        pg_conn = None
+        pg_key = _pg_advisory_key("retailinsight_etl", version_id)
+        try:
+            if self.engine.dialect.name == "postgresql":
+                pg_conn = self.engine.connect()
+                pg_conn.execute(text("SELECT pg_advisory_lock(:k)"), {"k": pg_key})
+                pg_conn.commit()
+            yield
+        finally:
+            if pg_conn is not None:
+                try:
+                    pg_conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": pg_key})
+                    pg_conn.commit()
+                except Exception:
+                    pass
+                finally:
+                    pg_conn.close()
+            local_lock.release()
+
     def _audit(
         self,
         session: Session,
@@ -318,8 +411,12 @@ class SnapshotService:
     # ------------------------------------------------------------------
     def _decrypt_row_credentials(self, row: UpstreamConnectionORM) -> tuple[str, str]:
         aad = f"retailinsight-upstream-v1|{row.name}|{row.tenant_id}"
-        plain = decrypt_secret(row.password_ciphertext, row.password_nonce, key_bytes=self._key_bytes, aad=aad)
-        return _decode_connection_secret(plain)
+        try:
+            plain = decrypt_secret(row.password_ciphertext, row.password_nonce, key_bytes=self._key_bytes, aad=aad)
+            return _decode_connection_secret(plain)
+        except Exception:
+            # 主密钥 VAULT_MASTER_KEY 轮换后安全降级返回空凭证，避免锁死连接配置管理页
+            return "", ""
 
     def upsert_upstream_connection(
         self,
@@ -567,73 +664,74 @@ class SnapshotService:
         actor_username: str = "system",
         actor_role: str = "ANALYST",
     ) -> SyncOutcome:
-        client, default_area = self._build_client_for_connection(connection_name)
-        eff_area = (area_code or default_area or self.settings.default_area_code).strip()
-        complete_only = not allow_incomplete
-        with client:
-            if not job_id:
-                latest = client.get_latest_job(
-                    target_month=target_month,
-                    area_code=eff_area,
-                    complete_only=complete_only,
-                )
-                job_id = str(latest.get("job_id") or "").strip()
-            manifest = client.get_manifest(job_id)
-            incoming_sig = _manifest_sha_signature(manifest)
+        with self._acquire_snapshot_write_lock():
+            client, default_area = self._build_client_for_connection(connection_name)
+            eff_area = (area_code or default_area or self.settings.default_area_code).strip()
+            complete_only = not allow_incomplete
+            with client:
+                if not job_id:
+                    latest = client.get_latest_job(
+                        target_month=target_month,
+                        area_code=eff_area,
+                        complete_only=complete_only,
+                    )
+                    job_id = str(latest.get("job_id") or "").strip()
+                manifest = client.get_manifest(job_id)
+                incoming_sig = _manifest_sha_signature(manifest)
 
-            # 幂等去重：相同 upstream_job_id 且全部文件 SHA-256 一致且状态 ready 时复用
-            if not force_resync:
-                reused = self._find_idempotent_version(job_id, incoming_sig)
-                if reused is not None:
-                    if activate and not reused["is_active"]:
-                        with Session(self.engine) as session:
-                            block_reason = self._compute_auto_activate_block_reason(
-                                session,
-                                source_type="weboperon",
-                                parsed_ok_count=int(reused.get("parsed_ok_count") or 0),
-                                failed_count=int(reused.get("parsed_failed_count") or 0),
-                                manifest=manifest,
-                                skipped_keys=_manifest_skipped_keys(manifest),
-                                exclude_version_id=reused["version_id"],
-                            )
-                        if not block_reason:
-                            reused = self.activate_version(
-                                reused["version_id"], actor_username=actor_username, actor_role=actor_role
-                            )
-                    return SyncOutcome(version=reused, idempotent_reused=True)
+                # 幂等去重：相同 upstream_job_id 且全部文件 SHA-256 一致且状态 ready 时复用
+                if not force_resync:
+                    reused = self._find_idempotent_version(job_id, incoming_sig)
+                    if reused is not None:
+                        if activate and not reused["is_active"]:
+                            with Session(self.engine) as session:
+                                block_reason = self._compute_auto_activate_block_reason(
+                                    session,
+                                    source_type="weboperon",
+                                    parsed_ok_count=int(reused.get("parsed_ok_count") or 0),
+                                    failed_count=int(reused.get("parsed_failed_count") or 0),
+                                    manifest=manifest,
+                                    skipped_keys=_manifest_skipped_keys(manifest),
+                                    exclude_version_id=reused["version_id"],
+                                )
+                            if not block_reason:
+                                reused = self.activate_version(
+                                    reused["version_id"], actor_username=actor_username, actor_role=actor_role
+                                )
+                        return SyncOutcome(version=reused, idempotent_reused=True)
 
-            version_id = _new_version_id("sync")
-            raw_dir = self.snapshots_root / version_id / "raw"
-            try:
-                pulled = client.pull_batch_to_dir(
-                    raw_dir,
-                    job_id=job_id,
-                    target_month=target_month,
-                    area_code=eff_area,
-                    complete_only=complete_only,
-                )
-            except Exception:
-                _rmtree_readonly(self.snapshots_root / version_id)
-                raise
+                version_id = _new_version_id("sync")
+                raw_dir = self.snapshots_root / version_id / "raw"
+                try:
+                    pulled = client.pull_batch_to_dir(
+                        raw_dir,
+                        job_id=job_id,
+                        target_month=target_month,
+                        area_code=eff_area,
+                        complete_only=complete_only,
+                    )
+                except Exception:
+                    _rmtree_readonly(self.snapshots_root / version_id)
+                    raise
 
-        ver_title = (title or "").strip()
-        ver_dict = self._finalize_snapshot_from_files(
-            version_id=version_id,
-            title=ver_title,
-            source_type="weboperon",
-            upstream_job_id=pulled.job_id,
-            target_month=pulled.target_month or (target_month or ""),
-            area_code=pulled.area_code or eff_area,
-            raw_dir=raw_dir,
-            file_map=pulled.downloaded_files,
-            manifest=pulled.manifest,
-            activate=activate,
-            actor_username=actor_username,
-            actor_role=actor_role,
-            extra_audit={"fallback_keys": list(pulled.fallback_keys), "skipped_keys": list(pulled.skipped_keys)},
-            skipped_keys=pulled.skipped_keys,
-        )
-        return SyncOutcome(version=ver_dict, idempotent_reused=False, fallback_keys=pulled.fallback_keys)
+            ver_title = (title or "").strip()
+            ver_dict = self._finalize_snapshot_from_files(
+                version_id=version_id,
+                title=ver_title,
+                source_type="weboperon",
+                upstream_job_id=pulled.job_id,
+                target_month=pulled.target_month or (target_month or ""),
+                area_code=pulled.area_code or eff_area,
+                raw_dir=raw_dir,
+                file_map=pulled.downloaded_files,
+                manifest=pulled.manifest,
+                activate=activate,
+                actor_username=actor_username,
+                actor_role=actor_role,
+                extra_audit={"fallback_keys": list(pulled.fallback_keys), "skipped_keys": list(pulled.skipped_keys)},
+                skipped_keys=pulled.skipped_keys,
+            )
+            return SyncOutcome(version=ver_dict, idempotent_reused=False, fallback_keys=pulled.fallback_keys)
 
     def _find_idempotent_version(self, upstream_job_id: str, incoming_sig: dict[str, str]) -> dict[str, Any] | None:
         if not upstream_job_id or not incoming_sig:
@@ -671,83 +769,84 @@ class SnapshotService:
         actor_username: str = "system",
         actor_role: str = "ANALYST",
     ) -> dict[str, Any]:
-        max_bytes = self.settings.max_zip_uncompressed_mb * 1024 * 1024
-        version_id = _new_version_id("zip")
-        raw_dir = self.snapshots_root / version_id / "raw"
-        raw_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            extracted: dict[str, Path] = {}
-            manifest: dict[str, Any] = {}
-            total_uncompressed = 0
+        with self._acquire_snapshot_write_lock():
+            max_bytes = self.settings.max_zip_uncompressed_mb * 1024 * 1024
+            version_id = _new_version_id("zip")
+            raw_dir = self.snapshots_root / version_id / "raw"
+            raw_dir.mkdir(parents=True, exist_ok=True)
             try:
-                with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
-                    for info in zf.infolist():
-                        if info.is_dir():
-                            continue
-                        if ".." in info.filename or info.filename.startswith(("/", "\\")):
-                            raise ExcelSecurityError(f"Unsafe path in uploaded zip: {info.filename!r}")
-                        total_uncompressed += int(info.file_size or 0)
-                        if total_uncompressed > max_bytes:
-                            raise ExcelSecurityError("Uploaded ZIP exceeds uncompressed size limit")
-                        bname = _safe_basename(info.filename)
-                        data = zf.read(info.filename)
-                        out_path = raw_dir / bname
-                        out_path.write_bytes(data)
-                        if bname.lower() == "manifest.json":
-                            manifest = json.loads(data.decode("utf-8"))
-                        elif out_path.suffix.lower() in (".xlsx", ".xls", ".xlsm"):
-                            extracted[bname] = out_path
-            except zipfile.BadZipFile as exc:
-                raise SnapshotError(f"Corrupted ZIP file: {filename}") from exc
+                extracted: dict[str, Path] = {}
+                manifest: dict[str, Any] = {}
+                total_uncompressed = 0
+                try:
+                    with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+                        for info in zf.infolist():
+                            if info.is_dir():
+                                continue
+                            if ".." in info.filename or info.filename.startswith(("/", "\\")):
+                                raise ExcelSecurityError(f"Unsafe path in uploaded zip: {info.filename!r}")
+                            total_uncompressed += int(info.file_size or 0)
+                            if total_uncompressed > max_bytes:
+                                raise ExcelSecurityError("Uploaded ZIP exceeds uncompressed size limit")
+                            bname = _safe_basename(info.filename)
+                            data = zf.read(info.filename)
+                            out_path = raw_dir / bname
+                            out_path.write_bytes(data)
+                            if bname.lower() == "manifest.json":
+                                manifest = json.loads(data.decode("utf-8"))
+                            elif out_path.suffix.lower() in (".xlsx", ".xls", ".xlsm"):
+                                extracted[bname] = out_path
+                except zipfile.BadZipFile as exc:
+                    raise SnapshotError(f"Corrupted ZIP file: {filename}") from exc
 
-            file_map: dict[str, Path] = {}
-            manifest_reports = manifest.get("reports") or manifest.get("files") or []
-            for item in manifest_reports:
-                key = str(item.get("report_key") or "").strip()
-                fname = _safe_basename(str(item.get("filename") or "")) if item.get("filename") else ""
-                if key in REPORT_CATALOG_MAP and fname in extracted:
-                    expected_sha = str(item.get("sha256") or "").strip().lower()
-                    actual_sha = compute_file_sha256(extracted[fname])
-                    if expected_sha and actual_sha != expected_sha:
-                        raise IntegrityMismatchError(
-                            f"Uploaded ZIP file SHA-256 mismatch for {key} ({fname}): expected={expected_sha}, actual={actual_sha}"
-                        )
-                    file_map[key] = extracted[fname]
+                file_map: dict[str, Path] = {}
+                manifest_reports = manifest.get("reports") or manifest.get("files") or []
+                for item in manifest_reports:
+                    key = str(item.get("report_key") or "").strip()
+                    fname = _safe_basename(str(item.get("filename") or "")) if item.get("filename") else ""
+                    if key in REPORT_CATALOG_MAP and fname in extracted:
+                        expected_sha = str(item.get("sha256") or "").strip().lower()
+                        actual_sha = compute_file_sha256(extracted[fname])
+                        if expected_sha and actual_sha != expected_sha:
+                            raise IntegrityMismatchError(
+                                f"Uploaded ZIP file SHA-256 mismatch for {key} ({fname}): expected={expected_sha}, actual={actual_sha}"
+                            )
+                        file_map[key] = extracted[fname]
 
-            # 对未列入 manifest 的 Excel 文件按文件名规则自动映射
-            used_paths = set(file_map.values())
-            for bname, path in extracted.items():
-                if path in used_paths:
-                    continue
-                inferred = infer_report_key_from_filename(bname)
-                if inferred and inferred not in file_map:
-                    file_map[inferred] = path
+                # 对未列入 manifest 的 Excel 文件按文件名规则自动映射
+                used_paths = set(file_map.values())
+                for bname, path in extracted.items():
+                    if path in used_paths:
+                        continue
+                    inferred = infer_report_key_from_filename(bname)
+                    if inferred and inferred not in file_map:
+                        file_map[inferred] = path
 
-            if not file_map:
-                raise SnapshotError("No recognizable standard retail Excel reports found in uploaded ZIP")
+                if not file_map:
+                    raise SnapshotError("No recognizable standard retail Excel reports found in uploaded ZIP")
 
-            eff_month = target_month.strip() or str(manifest.get("target_month") or "")
-            eff_area = area_code.strip() or str(manifest.get("area_code") or self.settings.default_area_code)
-            ver_title = (title or "").strip()
-            return self._finalize_snapshot_from_files(
-                version_id=version_id,
-                title=ver_title,
-                source_type="upload",
-                upstream_job_id=str(manifest.get("job_id") or "") or None,
-                target_month=eff_month,
-                area_code=eff_area,
-                raw_dir=raw_dir,
-                file_map=file_map,
-                manifest=manifest,
-                activate=activate,
-                actor_username=actor_username,
-                actor_role=actor_role,
-                extra_audit={"upload_filename": _safe_basename(filename), "file_count": len(file_map)},
-                manual_kind="zip",
-            )
-        except Exception:
-            _rmtree_readonly(self.snapshots_root / version_id)
-            raise
+                eff_month = target_month.strip() or str(manifest.get("target_month") or "")
+                eff_area = area_code.strip() or str(manifest.get("area_code") or self.settings.default_area_code)
+                ver_title = (title or "").strip()
+                return self._finalize_snapshot_from_files(
+                    version_id=version_id,
+                    title=ver_title,
+                    source_type="upload",
+                    upstream_job_id=str(manifest.get("job_id") or "") or None,
+                    target_month=eff_month,
+                    area_code=eff_area,
+                    raw_dir=raw_dir,
+                    file_map=file_map,
+                    manifest=manifest,
+                    activate=activate,
+                    actor_username=actor_username,
+                    actor_role=actor_role,
+                    extra_audit={"upload_filename": _safe_basename(filename), "file_count": len(file_map)},
+                    manual_kind="zip",
+                )
+            except Exception:
+                _rmtree_readonly(self.snapshots_root / version_id)
+                raise
 
     def ingest_uploaded_files(
         self,
@@ -762,49 +861,50 @@ class SnapshotService:
     ) -> dict[str, Any]:
         if not files:
             raise SnapshotError("At least one Excel file is required")
-        max_file_bytes = self.settings.max_excel_file_mb * 1024 * 1024
-        version_id = _new_version_id("upl")
-        raw_dir = self.snapshots_root / version_id / "raw"
-        raw_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            file_map: dict[str, Path] = {}
-            for raw_name, content, explicit_key in files:
-                bname = _safe_basename(raw_name)
-                if len(content) > max_file_bytes:
-                    raise ExcelSecurityError(f"File exceeds {self.settings.max_excel_file_mb} MB limit: {bname}")
-                suffix = Path(bname).suffix.lower()
-                if suffix not in (".xlsx", ".xls", ".xlsm"):
-                    raise SnapshotError(f"Unsupported file extension for {bname}: must be .xlsx or .xls")
-                key = (explicit_key or "").strip() or infer_report_key_from_filename(bname)
-                if not key or key not in REPORT_CATALOG_MAP:
-                    raise SnapshotError(f"Cannot identify standard report_key for uploaded file: {bname}")
-                if key in file_map:
-                    raise SnapshotError(f"Duplicate report_key in upload batch: {key}")
-                out_path = raw_dir / bname
-                out_path.write_bytes(content)
-                file_map[key] = out_path
+        with self._acquire_snapshot_write_lock():
+            max_file_bytes = self.settings.max_excel_file_mb * 1024 * 1024
+            version_id = _new_version_id("upl")
+            raw_dir = self.snapshots_root / version_id / "raw"
+            raw_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                file_map: dict[str, Path] = {}
+                for raw_name, content, explicit_key in files:
+                    bname = _safe_basename(raw_name)
+                    if len(content) > max_file_bytes:
+                        raise ExcelSecurityError(f"File exceeds {self.settings.max_excel_file_mb} MB limit: {bname}")
+                    suffix = Path(bname).suffix.lower()
+                    if suffix not in (".xlsx", ".xls", ".xlsm"):
+                        raise SnapshotError(f"Unsupported file extension for {bname}: must be .xlsx or .xls")
+                    key = (explicit_key or "").strip() or infer_report_key_from_filename(bname)
+                    if not key or key not in REPORT_CATALOG_MAP:
+                        raise SnapshotError(f"Cannot identify standard report_key for uploaded file: {bname}")
+                    if key in file_map:
+                        raise SnapshotError(f"Duplicate report_key in upload batch: {key}")
+                    out_path = raw_dir / bname
+                    out_path.write_bytes(content)
+                    file_map[key] = out_path
 
-            eff_area = area_code.strip() or self.settings.default_area_code
-            ver_title = (title or "").strip()
-            return self._finalize_snapshot_from_files(
-                version_id=version_id,
-                title=ver_title,
-                source_type="upload",
-                upstream_job_id=None,
-                target_month=target_month.strip(),
-                area_code=eff_area,
-                raw_dir=raw_dir,
-                file_map=file_map,
-                manifest={"source": "manual_upload", "file_count": len(file_map)},
-                activate=activate,
-                actor_username=actor_username,
-                actor_role=actor_role,
-                extra_audit={"file_keys": sorted(file_map.keys())},
-                manual_kind="files",
-            )
-        except Exception:
-            _rmtree_readonly(self.snapshots_root / version_id)
-            raise
+                eff_area = area_code.strip() or self.settings.default_area_code
+                ver_title = (title or "").strip()
+                return self._finalize_snapshot_from_files(
+                    version_id=version_id,
+                    title=ver_title,
+                    source_type="upload",
+                    upstream_job_id=None,
+                    target_month=target_month.strip(),
+                    area_code=eff_area,
+                    raw_dir=raw_dir,
+                    file_map=file_map,
+                    manifest={"source": "manual_upload", "file_count": len(file_map)},
+                    activate=activate,
+                    actor_username=actor_username,
+                    actor_role=actor_role,
+                    extra_audit={"file_keys": sorted(file_map.keys())},
+                    manual_kind="files",
+                )
+            except Exception:
+                _rmtree_readonly(self.snapshots_root / version_id)
+                raise
 
     # ------------------------------------------------------------------
     # 核心：只读锁死原件 + 确定性解析 + 四方勾稽 + 落库
@@ -896,140 +996,145 @@ class SnapshotService:
         )
 
         dirs_to_cleanup: list[Path] = []
-        try:
-            with Session(self.engine) as session:
-                effective_activate = bool(activate and ver_status == "ready")
-                block_reason: str | None = None
-                if effective_activate:
-                    block_reason = self._compute_auto_activate_block_reason(
-                        session,
+        with self._acquire_snapshot_write_lock():
+            try:
+                # 阶段 A：先以 is_active=False 落库版本与文件元数据，避免其他 Worker 在物化前切到未物化版本导致二次读盘
+                with Session(self.engine) as session:
+                    effective_activate = bool(activate and ver_status == "ready")
+                    block_reason: str | None = None
+                    if effective_activate:
+                        block_reason = self._compute_auto_activate_block_reason(
+                            session,
+                            source_type=source_type,
+                            parsed_ok_count=len(parsed_ok),
+                            failed_count=failed_count,
+                            manifest=manifest,
+                            skipped_keys=skipped_keys,
+                        )
+                        if block_reason:
+                            effective_activate = False
+                            recon["auto_activate_blocked_reason"] = block_reason
+
+                    ver_orm = DatasetVersionORM(
+                        version_id=version_id,
+                        title=resolved_title[:128],
                         source_type=source_type,
-                        parsed_ok_count=len(parsed_ok),
-                        failed_count=failed_count,
-                        manifest=manifest,
-                        skipped_keys=skipped_keys,
+                        upstream_job_id=upstream_job_id,
+                        target_month=resolved_month,
+                        period_start=period_start,
+                        period_end=period_end,
+                        area_code=area_code,
+                        status=ver_status,
+                        is_active=False,
+                        snapshot_dir=str(raw_dir),
+                        manifest_json=json.dumps(manifest, ensure_ascii=False),
+                        reconciliation_json=json.dumps(recon, ensure_ascii=False),
+                        created_by=actor_username,
                     )
-                    if block_reason:
-                        effective_activate = False
-                        recon["auto_activate_blocked_reason"] = block_reason
+                    session.add(ver_orm)
+                    for f_orm in file_orms:
+                        session.add(f_orm)
+                    session.commit()
 
-                if effective_activate:
-                    session.execute(update(DatasetVersionORM).values(is_active=False))
+                # 阶段 B：入库即物化（直接复用内存中已解析好的 24 表结果，消除二次解析 Excel 带来的 CPU/内存峰值）
+                if self._etl_pipeline is not None and ver_status == "ready" and parsed_ok:
+                    self._etl_pipeline.materialize_version(
+                        version_id,
+                        parsed_reports=parsed_ok,
+                        force=False,
+                    )
 
-                ver_orm = DatasetVersionORM(
-                    version_id=version_id,
-                    title=resolved_title[:128],
-                    source_type=source_type,
-                    upstream_job_id=upstream_job_id,
-                    target_month=resolved_month,
-                    period_start=period_start,
-                    period_end=period_end,
-                    area_code=area_code,
-                    status=ver_status,
-                    is_active=effective_activate,
-                    snapshot_dir=str(raw_dir),
-                    manifest_json=json.dumps(manifest, ensure_ascii=False),
-                    reconciliation_json=json.dumps(recon, ensure_ascii=False),
-                    created_by=actor_username,
-                )
-                session.add(ver_orm)
-                for f_orm in file_orms:
-                    session.add(f_orm)
-
-                # 同批次补齐自动清理残缺草稿：当同一 upstream_job_id 成功入库并激活完整 24/24 时清理旧残缺草稿
+                # 阶段 C：物化完成后于写锁内原子切换 is_active=True、统一清理同批次残缺草稿并落审计
                 cleaned_draft_ids: list[str] = []
-                if effective_activate and upstream_job_id and len(parsed_ok) >= EXPECTED_REPORT_COUNT:
-                    stale_drafts = session.execute(
-                        select(DatasetVersionORM).where(
-                            DatasetVersionORM.upstream_job_id == upstream_job_id,
-                            DatasetVersionORM.version_id != version_id,
-                            DatasetVersionORM.is_active.is_(False),
-                        )
-                    ).scalars().all()
-                    for draft in stale_drafts:
-                        draft_ok_cnt = int(
-                            session.execute(
-                                select(func.count())
-                                .select_from(DatasetFileORM)
-                                .where(
-                                    DatasetFileORM.version_id == draft.version_id,
-                                    DatasetFileORM.parse_status == "ok",
-                                )
-                            ).scalar_one()
-                            or 0
-                        )
-                        if draft_ok_cnt < EXPECTED_REPORT_COUNT:
-                            d_vid = draft.version_id
-                            session.execute(delete(DimStoreORM).where(DimStoreORM.version_id == d_vid))
-                            session.execute(delete(FactStoreMonthlyORM).where(FactStoreMonthlyORM.version_id == d_vid))
-                            session.execute(
-                                delete(FactStoreDailySalesORM).where(FactStoreDailySalesORM.version_id == d_vid)
+                with Session(self.engine) as session:
+                    ver_orm = session.execute(
+                        select(DatasetVersionORM).where(DatasetVersionORM.version_id == version_id)
+                    ).scalar_one()
+                    if effective_activate:
+                        session.execute(update(DatasetVersionORM).values(is_active=False))
+                        ver_orm.is_active = True
+
+                    # 同批次补齐自动清理残缺草稿：当同一 upstream_job_id 成功入库并激活完整 24/24 时彻底清理旧残缺草稿
+                    if effective_activate and upstream_job_id and len(parsed_ok) >= EXPECTED_REPORT_COUNT:
+                        stale_drafts = session.execute(
+                            select(DatasetVersionORM).where(
+                                DatasetVersionORM.upstream_job_id == upstream_job_id,
+                                DatasetVersionORM.version_id != version_id,
+                                DatasetVersionORM.is_active.is_(False),
                             )
-                            session.execute(
-                                delete(FactMemberSegmentORM).where(FactMemberSegmentORM.version_id == d_vid)
+                        ).scalars().all()
+                        for draft in stale_drafts:
+                            draft_ok_cnt = int(
+                                session.execute(
+                                    select(func.count())
+                                    .select_from(DatasetFileORM)
+                                    .where(
+                                        DatasetFileORM.version_id == draft.version_id,
+                                        DatasetFileORM.parse_status == "ok",
+                                    )
+                                ).scalar_one()
+                                or 0
                             )
-                            session.execute(delete(DatasetFileORM).where(DatasetFileORM.version_id == d_vid))
-                            session.delete(draft)
-                            cleaned_draft_ids.append(d_vid)
-                            dirs_to_cleanup.append((self.snapshots_root / d_vid).resolve())
+                            if draft_ok_cnt < EXPECTED_REPORT_COUNT:
+                                d_vid = draft.version_id
+                                _purge_version_db_rows(session, d_vid)
+                                cleaned_draft_ids.append(d_vid)
+                                dirs_to_cleanup.append((self.snapshots_root / d_vid).resolve())
 
-                self._audit(
-                    session,
-                    actor_username=actor_username,
-                    actor_role=actor_role,
-                    action="SNAPSHOT_CREATED",
-                    target_type="dataset_version",
-                    target_id=version_id,
-                    detail={
-                        "source_type": source_type,
-                        "upstream_job_id": upstream_job_id,
-                        "parsed_ok_count": len(parsed_ok),
-                        "parsed_failed_count": failed_count,
-                        "reconciliation_passed": bool(recon.get("all_passed")),
-                        "effective_activate": effective_activate,
-                        "auto_activate_blocked_reason": block_reason or "",
-                        "cleaned_incomplete_drafts": cleaned_draft_ids,
-                        **(dict(extra_audit) if extra_audit else {}),
-                    },
-                )
-                session.commit()
-                session.refresh(ver_orm)
-                version_dict = self._version_to_dict(ver_orm, file_orms)
-
-            for stale_dir in dirs_to_cleanup:
-                if self.snapshots_root in stale_dir.parents and stale_dir.exists():
-                    _rmtree_readonly(stale_dir)
-
-            # 入库即物化：直接复用内存中已解析好的 24 表结果，消除二次解析 Excel 带来的 CPU/内存峰值
-            if self._etl_pipeline is not None and ver_status == "ready" and parsed_ok:
-                self._etl_pipeline.materialize_version(
-                    version_id,
-                    parsed_reports=parsed_ok,
-                    force=False,
-                )
-
-            # 全自动保留策略静默清理（仅完整 24/24 自动采集激活后触发，异常捕获绝不影响主入库）
-            if (
-                source_type == "weboperon"
-                and effective_activate
-                and len(parsed_ok) >= EXPECTED_REPORT_COUNT
-                and self.settings.snapshot_auto_cleanup_enabled
-            ):
-                try:
-                    self.execute_retention_cleanup(
-                        dry_run=False,
+                    self._audit(
+                        session,
                         actor_username=actor_username,
                         actor_role=actor_role,
-                        trigger="auto",
+                        action="SNAPSHOT_CREATED",
+                        target_type="dataset_version",
+                        target_id=version_id,
+                        detail={
+                            "source_type": source_type,
+                            "upstream_job_id": upstream_job_id,
+                            "parsed_ok_count": len(parsed_ok),
+                            "parsed_failed_count": failed_count,
+                            "reconciliation_passed": bool(recon.get("all_passed")),
+                            "effective_activate": effective_activate,
+                            "auto_activate_blocked_reason": block_reason or "",
+                            "cleaned_incomplete_drafts": cleaned_draft_ids,
+                            **(dict(extra_audit) if extra_audit else {}),
+                        },
                     )
-                except Exception:
-                    pass
+                    session.commit()
+                    session.refresh(ver_orm)
+                    db_files = session.execute(
+                        select(DatasetFileORM)
+                        .where(DatasetFileORM.version_id == version_id)
+                        .order_by(DatasetFileORM.report_key.asc())
+                    ).scalars().all()
+                    version_dict = self._version_to_dict(ver_orm, db_files)
 
-            return version_dict
-        finally:
-            parsed_ok.clear()
-            del parsed_ok
-            gc.collect()
+                for stale_dir in dirs_to_cleanup:
+                    if self.snapshots_root in stale_dir.parents and stale_dir.exists():
+                        _rmtree_readonly(stale_dir)
+
+                # 全自动保留策略静默清理（仅完整 24/24 自动采集激活后触发，异常捕获绝不影响主入库）
+                if (
+                    source_type == "weboperon"
+                    and effective_activate
+                    and len(parsed_ok) >= EXPECTED_REPORT_COUNT
+                    and self.settings.snapshot_auto_cleanup_enabled
+                ):
+                    try:
+                        self.execute_retention_cleanup(
+                            dry_run=False,
+                            actor_username=actor_username,
+                            actor_role=actor_role,
+                            trigger="auto",
+                        )
+                    except Exception:
+                        pass
+
+                return version_dict
+            finally:
+                parsed_ok.clear()
+                del parsed_ok
+                gc.collect()
 
     # ------------------------------------------------------------------
     # 版本查询、激活切换、安全删除与原件只读路径解析
@@ -1068,29 +1173,30 @@ class SnapshotService:
         actor_username: str = "system",
         actor_role: str = "ANALYST",
     ) -> dict[str, Any]:
-        with Session(self.engine) as session:
-            ver = session.execute(
-                select(DatasetVersionORM).where(DatasetVersionORM.version_id == version_id)
-            ).scalar_one_or_none()
-            if ver is None:
-                raise SnapshotNotFoundError(f"Dataset version not found: {version_id}")
-            if ver.status != "ready":
-                raise SnapshotConflictError(f"Cannot activate version in status {ver.status!r}")
-            session.execute(update(DatasetVersionORM).values(is_active=False))
-            ver.is_active = True
-            self._audit(
-                session,
-                actor_username=actor_username,
-                actor_role=actor_role,
-                action="SNAPSHOT_ACTIVATED",
-                target_type="dataset_version",
-                target_id=version_id,
-            )
-            session.commit()
-            files = session.execute(
-                select(DatasetFileORM).where(DatasetFileORM.version_id == version_id)
-            ).scalars().all()
-            return self._version_to_dict(ver, files)
+        with self._acquire_snapshot_write_lock():
+            with Session(self.engine) as session:
+                ver = session.execute(
+                    select(DatasetVersionORM).where(DatasetVersionORM.version_id == version_id)
+                ).scalar_one_or_none()
+                if ver is None:
+                    raise SnapshotNotFoundError(f"Dataset version not found: {version_id}")
+                if ver.status != "ready":
+                    raise SnapshotConflictError(f"Cannot activate version in status {ver.status!r}")
+                session.execute(update(DatasetVersionORM).values(is_active=False))
+                ver.is_active = True
+                self._audit(
+                    session,
+                    actor_username=actor_username,
+                    actor_role=actor_role,
+                    action="SNAPSHOT_ACTIVATED",
+                    target_type="dataset_version",
+                    target_id=version_id,
+                )
+                session.commit()
+                files = session.execute(
+                    select(DatasetFileORM).where(DatasetFileORM.version_id == version_id)
+                ).scalars().all()
+                return self._version_to_dict(ver, files)
 
     def delete_version(
         self,
@@ -1099,30 +1205,31 @@ class SnapshotService:
         actor_username: str = "system",
         actor_role: str = "ANALYST",
     ) -> dict[str, Any]:
-        with Session(self.engine) as session:
-            ver = session.execute(
-                select(DatasetVersionORM).where(DatasetVersionORM.version_id == version_id)
-            ).scalar_one_or_none()
-            if ver is None:
-                raise SnapshotNotFoundError(f"Dataset version not found: {version_id}")
-            if ver.is_active:
-                raise SnapshotConflictError("Cannot delete the currently active dataset version")
-            ver_dir = (self.snapshots_root / version_id).resolve()
-            session.execute(delete(DatasetFileORM).where(DatasetFileORM.version_id == version_id))
-            session.delete(ver)
-            self._audit(
-                session,
-                actor_username=actor_username,
-                actor_role=actor_role,
-                action="SNAPSHOT_DELETED",
-                target_type="dataset_version",
-                target_id=version_id,
-            )
-            session.commit()
+        with self._acquire_snapshot_write_lock():
+            with self._acquire_etl_lock_for_version(version_id):
+                with Session(self.engine) as session:
+                    ver = session.execute(
+                        select(DatasetVersionORM).where(DatasetVersionORM.version_id == version_id)
+                    ).scalar_one_or_none()
+                    if ver is None:
+                        raise SnapshotNotFoundError(f"Dataset version not found: {version_id}")
+                    if ver.is_active:
+                        raise SnapshotConflictError("Cannot delete the currently active dataset version")
+                    ver_dir = (self.snapshots_root / version_id).resolve()
+                    _purge_version_db_rows(session, version_id)
+                    self._audit(
+                        session,
+                        actor_username=actor_username,
+                        actor_role=actor_role,
+                        action="SNAPSHOT_DELETED",
+                        target_type="dataset_version",
+                        target_id=version_id,
+                    )
+                    session.commit()
 
-        if self.snapshots_root in ver_dir.parents and ver_dir.exists():
-            _rmtree_readonly(ver_dir)
-        return {"deleted": True, "version_id": version_id}
+                if self.snapshots_root in ver_dir.parents and ver_dir.exists():
+                    _rmtree_readonly(ver_dir)
+                return {"deleted": True, "version_id": version_id}
 
     # ------------------------------------------------------------------
     # 按月留锚点 + 当月滚动窗口：快照保留规划与安全清理（支持 dry_run 预览）
@@ -1132,13 +1239,13 @@ class SnapshotService:
         *,
         now_dt: datetime | None = None,
     ) -> dict[str, Any]:
-        """按「当月滚动窗口 + 历史月留锚点 + 残缺超期清理」策略规划待清理快照，绝不修改库或磁盘。
+        """按「当月/激活月滚动窗口 + 历史月留锚点 + 残缺超期清理」策略规划待清理快照，绝不修改库或磁盘。
 
         四条防误删红线：
         1. 当前激活版本（is_active=True）绝不自动删除；
         2. 手工上传快照（source_type != "weboperon"）默认保护不纳入自动清理；
         3. 每个自然月最后仅存的 1 份完整 24/24 快照绝不自动删除；
-        4. 当月至少保留最新 keep_current_month 份完整版，历史月至少保留最新 keep_history_month 份完整版。
+        4. 当前自然月与当前激活快照所属自然月均享 keep_current_month 滚动窗口，其余历史月留最新 keep_history_month 份（按 period_end 优先降序选留锚点）。
         """
         ref_now = to_cn_datetime(now_dt) if now_dt is not None else now_cn()
         assert ref_now is not None
@@ -1174,6 +1281,7 @@ class SnapshotService:
                         "title": v.title or v.version_id,
                         "source_type": v.source_type,
                         "target_month": month_key,
+                        "period_end": (v.period_end or "").strip(),
                         "status": v.status,
                         "is_active": bool(v.is_active),
                         "parsed_ok_count": ok_cnt,
@@ -1185,8 +1293,12 @@ class SnapshotService:
                     }
                 )
 
-        # 按创建时间降序（同时间按 version_id 降序）稳定排序，确保保留“最新”快照
-        records.sort(key=lambda r: (r["created_cn"], r["version_id"]), reverse=True)
+        # 同月完整锚点按 (period_end, created_cn, version_id) 降序选留，防止重拉旧中旬批次顶掉全月封账版
+        records.sort(key=lambda r: (r["period_end"], r["created_cn"], r["version_id"]), reverse=True)
+
+        # 跨月 1 号（元旦 T-1）保护：当前自然月与当前激活快照所属自然月均享受 keep_current_month 滚动窗口
+        active_months = {r["target_month"] for r in records if r["is_active"]}
+        rolling_months = {current_month} | active_months
 
         # 按自然月收集全部完整 24/24 快照（含手工与自动，用于红线③守底）与自动采集完整快照（用于红线④配额）
         complete_all_by_month: dict[str, list[str]] = {}
@@ -1197,10 +1309,10 @@ class SnapshotService:
                 if r["source_type"] == "weboperon":
                     complete_weboperon_by_month.setdefault(r["target_month"], []).append(r["version_id"])
 
-        # 计算每个自然月受配额保护的自动采集完整版本集合（红线④：当月留最新 keep_current，历史月留最新 keep_history）
+        # 计算每个自然月受配额保护的自动采集完整版本集合（红线④）
         retained_anchor_ids: set[str] = set()
         for month_key, vids in complete_weboperon_by_month.items():
-            quota = keep_current if month_key == current_month else keep_history
+            quota = keep_current if month_key in rolling_months else keep_history
             for vid in vids[: max(1, quota)]:
                 retained_anchor_ids.add(vid)
 
@@ -1234,7 +1346,7 @@ class SnapshotService:
                     month_anchor_count += 1
                     continue
                 remaining_complete_count[month_key] = remaining_complete_count.get(month_key, 1) - 1
-                if month_key == current_month:
+                if month_key in rolling_months:
                     reason = f"当月完整快照超出滚动保留窗口（保留最新 {keep_current} 份）"
                 else:
                     reason = f"历史月完整快照超出锚点保留数（每月保留最新 {keep_history} 份）"
@@ -1277,6 +1389,7 @@ class SnapshotService:
         return {
             "dry_run": True,
             "current_month": current_month,
+            "rolling_months": sorted(rolling_months),
             "policy": {
                 "auto_cleanup_enabled": bool(self.settings.snapshot_auto_cleanup_enabled),
                 "keep_current_month": keep_current,
@@ -1308,66 +1421,106 @@ class SnapshotService:
         now_dt: datetime | None = None,
         trigger: str = "manual",
     ) -> dict[str, Any]:
-        """执行（或 dry_run 预览）快照保留策略清理，同步安全清理 4 张事实表、文件清单、版本记录与磁盘目录并落审计。"""
-        plan = self.plan_retention_cleanup(now_dt=now_dt)
+        """执行（或 dry_run 预览）快照保留策略清理，在跨进程写锁与单版本 ETL 锁保护下原子清理 7 张关联表与磁盘目录并落审计。"""
         if dry_run:
-            return plan
+            return self.plan_retention_cleanup(now_dt=now_dt)
 
-        candidates = list(plan["candidates"])
-        deleted_ids: list[str] = []
-        reclaimed_bytes = 0
-        dirs_to_cleanup: list[Path] = []
+        with self._acquire_snapshot_write_lock():
+            plan = self.plan_retention_cleanup(now_dt=now_dt)
+            candidates = list(plan["candidates"])
+            deleted_ids: list[str] = []
+            reclaimed_bytes = 0
+            dirs_to_cleanup: list[Path] = []
 
-        if candidates:
-            with Session(self.engine) as session:
+            if candidates:
                 for cand in candidates:
                     vid = str(cand["version_id"])
-                    ver = session.execute(
-                        select(DatasetVersionORM).where(DatasetVersionORM.version_id == vid)
-                    ).scalar_one_or_none()
-                    # 执行前二次防误删校验：绝不删激活版或手工上传包
-                    if ver is None or ver.is_active or ver.source_type != "weboperon":
-                        continue
-                    session.execute(delete(DimStoreORM).where(DimStoreORM.version_id == vid))
-                    session.execute(delete(FactStoreMonthlyORM).where(FactStoreMonthlyORM.version_id == vid))
-                    session.execute(delete(FactStoreDailySalesORM).where(FactStoreDailySalesORM.version_id == vid))
-                    session.execute(delete(FactMemberSegmentORM).where(FactMemberSegmentORM.version_id == vid))
-                    session.execute(delete(DatasetFileORM).where(DatasetFileORM.version_id == vid))
-                    session.delete(ver)
-                    deleted_ids.append(vid)
-                    reclaimed_bytes += int(cand["size_bytes"])
-                    dirs_to_cleanup.append((self.snapshots_root / vid).resolve())
+                    with self._acquire_etl_lock_for_version(vid):
+                        with Session(self.engine) as session:
+                            ver = session.execute(
+                                select(DatasetVersionORM).where(DatasetVersionORM.version_id == vid)
+                            ).scalar_one_or_none()
+                            # 执行前二次防误删校验：绝不删激活版或手工上传包
+                            if ver is None or ver.is_active or ver.source_type != "weboperon":
+                                continue
+                            ver_ok_cnt = int(
+                                session.execute(
+                                    select(func.count())
+                                    .select_from(DatasetFileORM)
+                                    .where(
+                                        DatasetFileORM.version_id == vid,
+                                        DatasetFileORM.parse_status == "ok",
+                                    )
+                                ).scalar_one()
+                                or 0
+                            )
+                            # 红线③二次核验：若待删版本是完整 24/24，确保同自然月删后至少仍存 1 份完整快照
+                            if ver.status == "ready" and ver_ok_cnt >= EXPECTED_REPORT_COUNT:
+                                target_m = (
+                                    (ver.target_month or "").strip()[:7]
+                                    or (ver.period_start or "").strip()[:7]
+                                )
+                                same_month_vers = session.execute(
+                                    select(DatasetVersionORM).where(DatasetVersionORM.status == "ready")
+                                ).scalars().all()
+                                complete_in_month = 0
+                                for mv in same_month_vers:
+                                    mm = (mv.target_month or "").strip()[:7] or (mv.period_start or "").strip()[:7]
+                                    if mm != target_m:
+                                        continue
+                                    m_ok = int(
+                                        session.execute(
+                                            select(func.count())
+                                            .select_from(DatasetFileORM)
+                                            .where(
+                                                DatasetFileORM.version_id == mv.version_id,
+                                                DatasetFileORM.parse_status == "ok",
+                                            )
+                                        ).scalar_one()
+                                        or 0
+                                    )
+                                    if m_ok >= EXPECTED_REPORT_COUNT:
+                                        complete_in_month += 1
+                                if complete_in_month <= 1:
+                                    continue
+
+                            _purge_version_db_rows(session, vid)
+                            session.commit()
+                            deleted_ids.append(vid)
+                            reclaimed_bytes += int(cand["size_bytes"])
+                            dirs_to_cleanup.append((self.snapshots_root / vid).resolve())
 
                 if deleted_ids:
-                    self._audit(
-                        session,
-                        actor_username=actor_username,
-                        actor_role=actor_role,
-                        action="SNAPSHOT_RETENTION_CLEANUP",
-                        target_type="dataset_version",
-                        target_id=f"batch:{len(deleted_ids)}",
-                        detail={
-                            "trigger": trigger,
-                            "current_month": plan["current_month"],
-                            "policy": plan["policy"],
-                            "deleted_count": len(deleted_ids),
-                            "deleted_version_ids": deleted_ids,
-                            "reclaimed_bytes": reclaimed_bytes,
-                        },
-                    )
-                session.commit()
+                    with Session(self.engine) as session:
+                        self._audit(
+                            session,
+                            actor_username=actor_username,
+                            actor_role=actor_role,
+                            action="SNAPSHOT_RETENTION_CLEANUP",
+                            target_type="dataset_version",
+                            target_id=f"batch:{len(deleted_ids)}",
+                            detail={
+                                "trigger": trigger,
+                                "current_month": plan["current_month"],
+                                "policy": plan["policy"],
+                                "deleted_count": len(deleted_ids),
+                                "deleted_version_ids": deleted_ids,
+                                "reclaimed_bytes": reclaimed_bytes,
+                            },
+                        )
+                        session.commit()
 
-            for ver_dir in dirs_to_cleanup:
-                if self.snapshots_root in ver_dir.parents and ver_dir.exists():
-                    _rmtree_readonly(ver_dir)
+                for ver_dir in dirs_to_cleanup:
+                    if self.snapshots_root in ver_dir.parents and ver_dir.exists():
+                        _rmtree_readonly(ver_dir)
 
-        return {
-            **plan,
-            "dry_run": False,
-            "deleted_count": len(deleted_ids),
-            "reclaimed_bytes": reclaimed_bytes,
-            "deleted_version_ids": deleted_ids,
-        }
+            return {
+                **plan,
+                "dry_run": False,
+                "deleted_count": len(deleted_ids),
+                "reclaimed_bytes": reclaimed_bytes,
+                "deleted_version_ids": deleted_ids,
+            }
 
     def resolve_snapshot_file(self, version_id: str, report_key: str) -> tuple[str, Path]:
         with Session(self.engine) as session:

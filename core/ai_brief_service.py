@@ -6,6 +6,7 @@ from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import json
 import re
+import time
 from typing import Any, Literal, Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -600,6 +601,7 @@ class AiBriefService:
         force_deterministic: bool = False,
         actor_username: str = "system",
         actor_role: str = "ANALYST",
+        total_budget_sec: float = 120.0,
     ) -> dict[str, Any]:
         fact_bundle, anomalies, version_id, rule_hash, filter_hash, filter_summary = self._compute_deterministic_inputs(
             flt
@@ -636,6 +638,7 @@ class AiBriefService:
         cost_rmb = Decimal("0.0000")
         structured_brief: AiBriefStructured | None = None
         messages: list[dict[str, str]] = []
+        t_budget_start = time.monotonic()
 
         if force_deterministic:
             structured_brief = build_deterministic_brief(fact_bundle, anomalies)
@@ -649,6 +652,7 @@ class AiBriefService:
                     temperature=0.15,
                     max_tokens=8192,
                     max_retries=2,
+                    total_budget_sec=total_budget_sec,
                 )
                 generation_mode = "llm"
                 model_name = llm_resp.model_name
@@ -671,47 +675,75 @@ class AiBriefService:
         assert structured_brief is not None
         verification = verify_brief_facts(structured_brief, fact_bundle, anomalies)
 
-        # R06.1 防幻觉闭环加固：LLM 首次核验未通过 -> 定向回灌修正 1 次 -> 复核仍不过则自动降级确定性规则简报
+        # R06.1 防幻觉闭环加固：LLM 首次核验未通过 -> 在总时间预算内定向回灌修正 1 次 -> 超时或复核仍不过则自动降级确定性规则简报
         if generation_mode == "llm" and not verification["passed"]:
-            bad_ids = "、".join(verification["invalid_fact_ids"]) or "无"
-            bad_nums = "、".join(verification["unverified_numbers"]) or "无"
-            repair_messages = [
-                *messages,
-                {"role": "assistant", "content": structured_brief.model_dump_json()},
-                {
-                    "role": "user",
-                    "content": (
-                        "你刚才生成的简报未通过确定性事实核验，具体未通过项如下：\n"
-                        f"- 无效的 fact_id（不在 FactBundle 中）：{bad_ids}\n"
-                        f"- 未在 FactBundle / 异常清单中匹配的带单位数值：{bad_nums}\n"
-                        "请立即定向修正：删除或替换为 FactBundle 中真实存在的 fact_id 与精确数值，"
-                        "严禁自行估算或编造任何数字，仅返回修正后的完整 JSON 对象。"
-                    ),
-                },
-            ]
-            try:
-                repaired_brief, repair_resp = self.llm_gateway.chat_structured_with_repair(
-                    repair_messages,
-                    AiBriefStructured,
-                    temperature=0.1,
-                    max_tokens=8192,
-                    max_retries=1,
+            remaining_budget = total_budget_sec - (time.monotonic() - t_budget_start)
+            if remaining_budget <= 5.0:
+                generation_mode = "deterministic_fallback"
+                model_name = "deterministic-rules-v1"
+                fallback_reason = (
+                    f"大模型输出核验未通过且已接近总时间预算上限（{total_budget_sec:.0f}s），"
+                    "为避免网关超时已自动降级为确定性规则引擎生成，确保零编造数字。"
                 )
-                prompt_tokens += repair_resp.prompt_tokens
-                completion_tokens += repair_resp.completion_tokens
-                cost_rmb = (cost_rmb + repair_resp.cost_rmb).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
-                repaired_verif = verify_brief_facts(repaired_brief, fact_bundle, anomalies)
-                if repaired_verif["passed"]:
-                    structured_brief = repaired_brief
-                    verification = {**repaired_verif, "fact_repair_applied": True}
-                else:
-                    still_ids = "、".join(repaired_verif["invalid_fact_ids"]) or "无"
-                    still_nums = "、".join(repaired_verif["unverified_numbers"]) or "无"
+                structured_brief = build_deterministic_brief(fact_bundle, anomalies)
+                verification = {
+                    **verify_brief_facts(structured_brief, fact_bundle, anomalies),
+                    "fact_repair_applied": False,
+                    "fallback_from_hallucination": True,
+                }
+            else:
+                bad_ids = "、".join(verification["invalid_fact_ids"]) or "无"
+                bad_nums = "、".join(verification["unverified_numbers"]) or "无"
+                repair_messages = [
+                    *messages,
+                    {"role": "assistant", "content": structured_brief.model_dump_json()},
+                    {
+                        "role": "user",
+                        "content": (
+                            "你刚才生成的简报未通过确定性事实核验，具体未通过项如下：\n"
+                            f"- 无效的 fact_id（不在 FactBundle 中）：{bad_ids}\n"
+                            f"- 未在 FactBundle / 异常清单中匹配的带单位数值：{bad_nums}\n"
+                            "请立即定向修正：删除或替换为 FactBundle 中真实存在的 fact_id 与精确数值，"
+                            "严禁自行估算或编造任何数字，仅返回修正后的完整 JSON 对象。"
+                        ),
+                    },
+                ]
+                try:
+                    repaired_brief, repair_resp = self.llm_gateway.chat_structured_with_repair(
+                        repair_messages,
+                        AiBriefStructured,
+                        temperature=0.1,
+                        max_tokens=8192,
+                        max_retries=1,
+                        total_budget_sec=remaining_budget,
+                    )
+                    prompt_tokens += repair_resp.prompt_tokens
+                    completion_tokens += repair_resp.completion_tokens
+                    cost_rmb = (cost_rmb + repair_resp.cost_rmb).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+                    repaired_verif = verify_brief_facts(repaired_brief, fact_bundle, anomalies)
+                    if repaired_verif["passed"]:
+                        structured_brief = repaired_brief
+                        verification = {**repaired_verif, "fact_repair_applied": True}
+                    else:
+                        still_ids = "、".join(repaired_verif["invalid_fact_ids"]) or "无"
+                        still_nums = "、".join(repaired_verif["unverified_numbers"]) or "无"
+                        generation_mode = "deterministic_fallback"
+                        model_name = "deterministic-rules-v1"
+                        fallback_reason = (
+                            f"大模型输出经一次定向事实修正后仍含未核验项（无效锚点：{still_ids}；未匹配数值：{still_nums}），"
+                            "已自动降级为确定性规则引擎生成，确保落盘与展示正文零编造数字。"
+                        )
+                        structured_brief = build_deterministic_brief(fact_bundle, anomalies)
+                        verification = {
+                            **verify_brief_facts(structured_brief, fact_bundle, anomalies),
+                            "fact_repair_applied": True,
+                            "fallback_from_hallucination": True,
+                        }
+                except (StructuredRepairError, LLMGatewayError) as exc:
                     generation_mode = "deterministic_fallback"
                     model_name = "deterministic-rules-v1"
                     fallback_reason = (
-                        f"大模型输出经一次定向事实修正后仍含未核验项（无效锚点：{still_ids}；未匹配数值：{still_nums}），"
-                        "已自动降级为确定性规则引擎生成，确保落盘与展示正文零编造数字。"
+                        f"大模型事实修正调用失败（{str(exc)[:100]}），已自动降级为确定性规则引擎生成，确保零编造数字。"
                     )
                     structured_brief = build_deterministic_brief(fact_bundle, anomalies)
                     verification = {
@@ -719,18 +751,6 @@ class AiBriefService:
                         "fact_repair_applied": True,
                         "fallback_from_hallucination": True,
                     }
-            except (StructuredRepairError, LLMGatewayError) as exc:
-                generation_mode = "deterministic_fallback"
-                model_name = "deterministic-rules-v1"
-                fallback_reason = (
-                    f"大模型事实修正调用失败（{str(exc)[:100]}），已自动降级为确定性规则引擎生成，确保零编造数字。"
-                )
-                structured_brief = build_deterministic_brief(fact_bundle, anomalies)
-                verification = {
-                    **verify_brief_facts(structured_brief, fact_bundle, anomalies),
-                    "fact_repair_applied": True,
-                    "fallback_from_hallucination": True,
-                }
         now_str = format_cn_display(now_cn())
         summary_md = render_brief_markdown(
             brief=structured_brief,
@@ -807,19 +827,38 @@ class AiBriefService:
         limit: int = 20,
     ) -> list[dict[str, Any]]:
         scope_sorted = sorted(scope_supervisors)
+        eff_limit = max(1, min(int(limit), 100))
         with Session(self.engine) as session:
-            stmt = select(AiReportORM).order_by(AiReportORM.id.desc())
-            if version_id:
-                stmt = stmt.where(AiReportORM.version_id == version_id)
-            rows = session.execute(stmt.limit(max(1, min(limit * 3, 200)))).scalars().all()
+            if not scope_sorted:
+                stmt = select(AiReportORM).order_by(AiReportORM.id.desc())
+                if version_id:
+                    stmt = stmt.where(AiReportORM.version_id == version_id)
+                rows = session.execute(stmt.limit(eff_limit)).scalars().all()
+                return [self._orm_to_dict(row, include_full_facts=False) for row in rows]
+
+            # 受限账号按游标分批扫描，避免因其他账号新简报较多导致先 LIMIT 截断丢失较早简报
             out: list[dict[str, Any]] = []
-            for row in rows:
-                parsed = self._orm_to_dict(row, include_full_facts=False)
-                rep_scope = sorted((parsed.get("filter_summary") or {}).get("scope_supervisors") or [])
-                if scope_sorted and rep_scope != scope_sorted:
-                    continue
-                out.append(parsed)
-                if len(out) >= limit:
+            cursor_id: int | None = None
+            batch_size = max(eff_limit * 3, 100)
+            while len(out) < eff_limit:
+                stmt = select(AiReportORM).order_by(AiReportORM.id.desc())
+                if version_id:
+                    stmt = stmt.where(AiReportORM.version_id == version_id)
+                if cursor_id is not None:
+                    stmt = stmt.where(AiReportORM.id < cursor_id)
+                rows = session.execute(stmt.limit(batch_size)).scalars().all()
+                if not rows:
+                    break
+                cursor_id = rows[-1].id
+                for row in rows:
+                    parsed = self._orm_to_dict(row, include_full_facts=False)
+                    rep_scope = sorted((parsed.get("filter_summary") or {}).get("scope_supervisors") or [])
+                    if rep_scope != scope_sorted:
+                        continue
+                    out.append(parsed)
+                    if len(out) >= eff_limit:
+                        break
+                if len(rows) < batch_size:
                     break
             return out
 

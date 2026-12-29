@@ -10,6 +10,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, update
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from core.db_models import AuditLogORM, RuleProfileORM
@@ -76,6 +77,7 @@ class CaliberSwitches(BaseModel):
     birthday_source: Literal["4104_all", "4302_active_dormant"] = "4302_active_dormant"
     recharge_pickup_source: Literal["pos_principal", "cs_card"] = "pos_principal"
     points_digestion_mode: Literal["used_over_gain", "total_deduct_over_gain"] = "used_over_gain"
+    completion_benchmark_mode: Literal["monthly_target", "time_pace"] = "monthly_target"
     ec_invite_task_names: list[str] = Field(default_factory=lambda: list(DEFAULT_CORE_INVITE_TASKS))
 
 
@@ -156,10 +158,21 @@ class RuleStore:
                 is_active=True,
                 updated_by="system",
             )
-            session.add(row)
-            session.commit()
-            session.refresh(row)
-            return self._orm_to_dict(row)
+            try:
+                session.add(row)
+                session.commit()
+                session.refresh(row)
+                return self._orm_to_dict(row)
+            except IntegrityError:
+                session.rollback()
+                existing_retry = session.execute(
+                    select(RuleProfileORM)
+                    .where(RuleProfileORM.rule_type == DEFAULT_RULE_TYPE, RuleProfileORM.is_active.is_(True))
+                    .order_by(RuleProfileORM.id.desc())
+                ).scalars().first()
+                if existing_retry is not None:
+                    return self._orm_to_dict(existing_retry)
+                raise
 
     def get_active_profile(self) -> tuple[int, str, RuleProfileConfig]:
         with Session(self.engine) as session:

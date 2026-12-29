@@ -451,7 +451,8 @@ console.log("API_HTML_ERROR_OK");
     assert "toFixed(2)}pt" not in mm_txt
 
     ms_txt = (_REPO_ROOT / "frontend/src/views/MemberStructurePage.vue").read_text(encoding="utf-8")
-    assert "gold_birthday_count !== null && props.data.kpis.birthday.gold_birthday_count !== undefined" in ms_txt
+    assert "金卡生日：" in ms_txt
+    assert "gold_birthday_note" in ms_txt
 
     ma_txt = (_REPO_ROOT / "frontend/src/views/MemberAssetsPage.vue").read_text(encoding="utf-8")
     assert 'name: "万元"' in ma_txt
