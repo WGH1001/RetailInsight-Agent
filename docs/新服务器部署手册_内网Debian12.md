@@ -1,12 +1,15 @@
-# 新服务器部署手册（Debian 12 · 公司内网 · RetailInsight-Agent V1.0.0）
+# 新服务器部署手册（Debian 12 · 公司内网 · RetailInsight-Agent V1.0.1）
 
-> 当前发版版本：**1.0.0**（`APP_VERSION="1.0.0"`；离线包 `retailinsight-deploy-1.0.0.tar.gz`，镜像 `retailinsight-app:1.0.0`、`retailinsight-nginx:1.0.0` + `postgres:16.8-alpine`）。
+> 当前发版版本：**1.0.1**（`APP_VERSION="1.0.1"`；离线包 `retailinsight-deploy-1.0.1.tar.gz`，镜像 `retailinsight-app:1.0.1`、`retailinsight-nginx:1.0.1` + `postgres:16.8-alpine`）。
 >
 > 适用场景：公司分配一台全新 IP 的最小化 Debian 12（x86_64）虚拟机/物理机，离线部署 **RetailInsight-Agent（零售经营数据分析智能体）** 三容器应用（`postgres` + `app` + `nginx`）；同时涵盖跨机对接上游行者 `WebOperon V1.1.1+`、换目录带数据无损升级、SQLite 迁入 PostgreSQL 16、日常备份恢复与 3 分钟快速回退 SOP。
 >
 > 端口与单编排口径：本项目全环境统一使用**单个 `docker-compose.yml` + `.env`**（不拆分 `docker-compose.prod.yml`）。独立内网服务器运行 `./install.sh` 时自动将入口端口 `NGINX_HTTP_PORT` 写为 **80**（支持 `--port <端口>` 调整）；PostgreSQL 始终仅绑定 **`127.0.0.1:${POSTGRES_PORT:-15435}:5432`**（严禁暴露 `0.0.0.0`）；全局严禁分配禁用端口 **8081**（VMware NAT）。Debian 12 默认在 `root` 会话下直接执行 `./install.sh` / `./ctl.sh`，**无需加 `sudo`**。
 >
-> 本版能力要点：统一单个 `docker-compose.yml` 三容器编排（本机开发默认 Nginx `8085` / PG `15435`，服务器 `./install.sh` 默认入口 `80`）；前端 **「模型配置」** 弹窗加密维护运行时大模型通道与单价；规则工作台 **EC 邀约默认核心 6 类**（金卡/黑金卡常规与 30 天降级 + 即将升级准黑金卡 + 有效休眠生日维护，可自由勾选全部 13 类）；**本月生日顾客默认口径 `4302` 有效休眠**（可切 `4104` 全量）；上游对接 **WebOperon V1.1.1+ 只读 `X-API-Key`** 并支持 **定时自动轮询联动**（SHA-256 幂等去重、新批次自动入库物化激活）。
+> 本版能力要点（V1.0.1）：
+> - **基础与口径**：统一单个 `docker-compose.yml` 三容器编排（本机开发默认 Nginx `8085` / PG `15435`，服务器 `./install.sh` 默认入口 `80`）；前端 **「模型配置」** 弹窗加密维护运行时大模型通道与单价；规则工作台 **EC 邀约默认核心 6 类**（金卡/黑金卡常规与 30 天降级 + 即将升级准黑金卡 + 有效休眠生日维护，可自由勾选全部 13 类）；**本月生日顾客默认口径 `4302` 有效休眠**（可切 `4104` 全量）；上游对接 **WebOperon V1.1.1+ 只读 `X-API-Key`** 并支持 **定时自动轮询联动**（SHA-256 幂等去重、新批次自动入库物化激活）。
+> - **性能与并发稳定性（V1.0.1 新增）**：入库即复用解析结果完成一次物化（消除二次解析）；按版本进程内锁 + PostgreSQL 咨询锁防并发重算；`app` 容器默认 `mem_limit: 4g`；uvicorn 支持 `UVICORN_WORKERS`（默认 `2`，定时自动同步通过 PG 咨询锁防多 Worker 重复轮询）。
+> - **大模型与交互精修（V1.0.1 新增）**：简报 / 智能视角 `max_tokens` 放宽至 `8192` / `2048` 适配带思考链内网模型；彻底清洗简报正文 `[Fxxx]` / `[ANMxxx]` 内部编号；表单编辑弹窗禁点遮罩误关；24 表清单支持显式月份下拉切换；网关 `502/504` 中文友好提示；多月趋势页隐藏冗余单月选择器。
 >
 > 核心思路：**公司内网外网受限，系统软件源与 Docker 安装走国内镜像；应用镜像通过离线部署包带走，不在服务器上联网拉取或构建。**
 
@@ -98,12 +101,12 @@ docker --version && docker compose version
 
 ### 2.1 离线部署包目录结构
 
-在开发机执行 `deploy/scripts/build_offline_bundle.ps1` 生成 `dist/retailinsight-deploy-1.0.0.tar.gz` 后上传服务器并解压，顶层目录结构如下：
+在开发机执行 `deploy/scripts/build_offline_bundle.ps1` 生成 `dist/retailinsight-deploy-1.0.1.tar.gz` 后上传服务器并解压，顶层目录结构如下：
 
 ```text
-retailinsight-deploy-1.0.0/
-├── retailinsight-app.tar          # FastAPI 后端镜像（retailinsight-app:1.0.0）
-├── retailinsight-infra.tar        # 基础设施镜像（retailinsight-nginx:1.0.0 + postgres:16.8-alpine）
+retailinsight-deploy-1.0.1/
+├── retailinsight-app.tar          # FastAPI 后端镜像（retailinsight-app:1.0.1）
+├── retailinsight-infra.tar        # 基础设施镜像（retailinsight-nginx:1.0.1 + postgres:16.8-alpine）
 ├── docker-compose.yml             # 统一单编排（固定 name: retailinsight、固定镜像 tag、全绑定目录挂载）
 ├── install.sh                     # 一键安装：生成/核验 .env → 校验 SHA256SUMS → docker load → 启动 → 探活 → 初始化管理员
 ├── ctl.sh                         # 日常运维：status/health/logs/restart/recreate/up/down/backup
@@ -131,13 +134,13 @@ retailinsight-deploy-1.0.0/
 
 ```bash
 # 本地上传部署包至目标服务器（scp 或 MobaXterm 拖拽）
-scp dist/retailinsight-deploy-1.0.0.tar.gz root@<服务器IP>:/opt/retailinsight/
+scp dist/retailinsight-deploy-1.0.1.tar.gz root@<服务器IP>:/opt/retailinsight/
 
 # 服务器解压并一键安装（Debian 12 root 下直接运行，无需 sudo）
 mkdir -p /opt/retailinsight
 cd /opt/retailinsight
-tar -xzf retailinsight-deploy-1.0.0.tar.gz
-cd retailinsight-deploy-1.0.0
+tar -xzf retailinsight-deploy-1.0.1.tar.gz
+cd retailinsight-deploy-1.0.1
 chmod +x install.sh ctl.sh
 
 ./install.sh                  # 默认入口端口 80
@@ -167,8 +170,9 @@ chmod +x install.sh ctl.sh
 | `PII_HASH_SALT` | 顾客 PII 不可逆 HMAC-SHA256 哈希盐值 | 首次入库后保持固定，确保跨批次匿名去重一致 |
 | `NGINX_HTTP_PORT` | Web 入口端口（服务器默认 `80`） | 修改后需同步更新 `CORS_ALLOWED_ORIGINS` 并 `./ctl.sh recreate nginx app` |
 | `CORS_ALLOWED_ORIGINS` | 浏览器访问 Origin 白名单（如 `http://<服务器IP>`） | 必须与实际访问地址一致，否则接口被 CORS 拒绝 |
+| `UVICORN_WORKERS` | 后端 uvicorn 工作进程数（默认 `2`） | 从 `1.0.0` 无损升级沿用旧 `.env` 时自动取默认值 `2`，无需手改；定时自动同步通过 PostgreSQL 咨询锁避免多 Worker 重复轮询；`app` 容器默认 `mem_limit: 4g` |
 | `MODEL_ENV` / `PRIVATE_API_KEY` | 大模型默认通道（内网生产为 `prod`）与企业内网网关密钥 | 留空不影响启动（自动降级确定性简报）；亦可登录后直接在网页 **「模型配置」** 弹窗加密维护 |
-| `STRICT_INNER_MODEL_ONLY` | 严格内网模型隔离（服务器生产默认 `true`） | 为 `true` 时网关硬拦截一切公网模型端点 |
+| `STRICT_INNER_MODEL_ONLY` / `INNER_LLM_HOST_WHITELIST` | 严格内网模型隔离（服务器生产默认 `true`）与自定义域名白名单 | 为 `true` 时硬拦截非内网模型端点；如需放行经审批的自定义公网模型域名，可将域名填入 `INNER_LLM_HOST_WHITELIST`（逗号分隔）或将 `STRICT_INNER_MODEL_ONLY` 设为 `false`，改后执行 `./ctl.sh recreate app` |
 
 备份 `.env`（含所有密钥，严禁外传）：
 
@@ -193,7 +197,7 @@ chmod 600 /opt/backup/retailinsight-env-$(date +%F).bak
 ### 2.6 上线验收五连
 
 ```bash
-cd /opt/retailinsight/retailinsight-deploy-1.0.0
+cd /opt/retailinsight/retailinsight-deploy-1.0.1
 
 # ① 三容器均 Up / healthy，且镜像 tag 与发版版本一致
 ./ctl.sh status
@@ -241,17 +245,19 @@ chmod 600 /opt/backup/retailinsight-full-$(date +%F).tgz
 
 ### 3.2 换目录带数据无损升级（保留旧目录用于随时回退）
 
+以下以从 **`retailinsight-deploy-1.0.0`** 无损升级到 **`retailinsight-deploy-1.0.1`** 为例（沿用旧 `.env` 时，`UVICORN_WORKERS` 会自动取默认值 `2`，无需手动修改 `.env`）：
+
 ```bash
-OLD_DIR="/opt/retailinsight/retailinsight-deploy-<旧版本>"
-NEW_TAR="/opt/retailinsight/retailinsight-deploy-<新版本>.tar.gz"
-NEW_DIR="/opt/retailinsight/retailinsight-deploy-<新版本>"
+OLD_DIR="/opt/retailinsight/retailinsight-deploy-1.0.0"
+NEW_TAR="/opt/retailinsight/retailinsight-deploy-1.0.1.tar.gz"
+NEW_DIR="/opt/retailinsight/retailinsight-deploy-1.0.1"
 
 # 1. 在旧目录做一次 SQL 逻辑备份并优雅停机（严禁运行中直接拷贝 PG 物理文件）
 cd "${OLD_DIR}"
 ./ctl.sh backup
 ./ctl.sh down
 
-# 2. 解压新版部署包到平级新目录（切勿覆盖旧目录！例如 NEW_TAR=/opt/retailinsight/retailinsight-deploy-1.0.0.tar.gz）
+# 2. 解压新版部署包到平级新目录（切勿覆盖旧目录！）
 cd /opt/retailinsight
 tar -xzf "${NEW_TAR}"
 
@@ -321,7 +327,7 @@ cd "${OLD_DIR}"
 | 浏览器登录空白或接口 CORS 报错 | `CORS_ALLOWED_ORIGINS` 与浏览器访问地址不匹配 | 将 `.env` 中 `CORS_ALLOWED_ORIGINS` 改为 `http://<服务器IP>`（非 80 加 `:端口`），执行 `./ctl.sh recreate app` |
 | 上传 24 表 ZIP 返回 `413` | `NGINX_CLIENT_MAX_BODY_MB` 偏小 | 调大 `.env` 中 `NGINX_CLIENT_MAX_BODY_MB`（默认 `260`）后 `./ctl.sh recreate nginx` |
 | 忘记管理员密码 | 需要重置初始管理员口令 | 修改 `.env` 中 `BOOTSTRAP_ADMIN_PASSWORD`（≥8 位）后执行 `./install.sh --reset-password --skip-checksum --skip-load` |
-| 模型连通探测返回 `403` | `STRICT_INNER_MODEL_ONLY=true` 拦截了公网模型地址 | 生产环境保持使用企业内网网关（`http://10.0.2.81:3000/v1`）或将合规内网域名加入 `INNER_LLM_HOST_WHITELIST` |
+| 模型连通探测返回 `403` | `STRICT_INNER_MODEL_ONLY=true` 拦截了公网模型地址 | 生产环境保持使用企业内网网关（`http://10.0.2.81:3000/v1`）；如需放行合规自定义域名/公网模型，配置 `INNER_LLM_HOST_WHITELIST` 或将 `STRICT_INNER_MODEL_ONLY=false` 后 `./ctl.sh recreate app` |
 | 跨机拉取 WebOperon 报错 `401` | 上游 `BULK_COLLECT_READ_API_KEY` 未配置或填写不一致 | 核对上游 `.env` 与本系统「上游连接配置」中的只读密钥，确认上游已 `./ctl.sh recreate app` |
 | 端口 80 被占用 | 宿主机已有其他 Web 服务 | 执行 `./install.sh --port 8090`（严禁 8081） |
 

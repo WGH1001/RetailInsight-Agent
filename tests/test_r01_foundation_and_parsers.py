@@ -61,7 +61,7 @@ def _make_xlsx(path: Path, sheets: dict[str, list[list[object]]], *, corrupt_dim
 
 
 def test_version_catalog_and_settings() -> None:
-    assert APP_VERSION == "1.0.0"
+    assert APP_VERSION == "1.0.1"
     assert len(REPORT_CATALOG) == EXPECTED_REPORT_COUNT == 24
     assert len(REPORT_PARSERS) == 24
     assert get_report_spec("bi_4406_current").system == "bi_finereport"
