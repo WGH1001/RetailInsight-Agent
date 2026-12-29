@@ -67,6 +67,7 @@ class WebOperonSyncRequest(BaseModel):
     title: str | None = Field(default=None, max_length=128)
     activate: bool = True
     force_resync: bool = False
+    allow_incomplete: bool = False
 
 
 class SyncSnapshotResponse(BaseModel):

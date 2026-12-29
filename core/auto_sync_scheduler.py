@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from core.db_models import AuditLogORM, RuleProfileORM
 from core.etl_pipeline import RetailEtlPipeline
 from core.llm_gateway import sanitize_text
+from core.report_catalog import EXPECTED_REPORT_COUNT
 from core.settings import AppSettings
 from core.snapshot_service import SnapshotService
 from core.time_utils import CN_TZ, format_cn_iso, now_cn
@@ -343,15 +344,47 @@ class AutoSyncScheduler:
                     area_code=cfg.area_code,
                     activate=True,
                     force_resync=False,
+                    allow_incomplete=False,
                     actor_username=actor_username,
                     actor_role=actor_role,
                 )
                 ver = outcome.version
                 ver_id = str(ver.get("version_id") or "")
                 job_id = str(ver.get("upstream_job_id") or "")
+                parsed_ok_cnt = int(ver.get("parsed_ok_count") or 0)
                 state["last_job_id"] = job_id
                 state["last_version_id"] = ver_id
                 state["last_error"] = ""
+
+                # 若因旧版上游或兼容原因拉到缺表批次且被护栏拦截未激活，明确记为 partial_blocked
+                if not bool(ver.get("is_active")) and parsed_ok_cnt < EXPECTED_REPORT_COUNT:
+                    state["last_result"] = "partial_blocked"
+                    state["last_summary"] = (
+                        f"检测到上游缺表批次（{parsed_ok_cnt}/{EXPECTED_REPORT_COUNT}），"
+                        "已保留当前完整激活版本，待上游补齐后自动同步。"
+                    )
+                    self._save_bundle(
+                        cfg,
+                        state,
+                        actor_username=actor_username,
+                        actor_role=actor_role,
+                        audit_action=None if outcome.idempotent_reused else "AUTO_SYNC_PARTIAL_BLOCKED",
+                        audit_detail={
+                            "manual": manual,
+                            "job_id": job_id,
+                            "version_id": ver_id,
+                            "parsed_ok_count": parsed_ok_cnt,
+                            "expected_report_count": EXPECTED_REPORT_COUNT,
+                        },
+                    )
+                    return {
+                        "result": "partial_blocked",
+                        "summary": state["last_summary"],
+                        "idempotent_reused": outcome.idempotent_reused,
+                        "version_id": ver_id,
+                        "job_id": job_id,
+                        "ran_at": ran_iso,
+                    }
 
                 if outcome.idempotent_reused:
                     state["last_result"] = "up_to_date"

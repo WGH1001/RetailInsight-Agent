@@ -476,6 +476,7 @@ def create_backend_app(
                 title=payload.title,
                 activate=payload.activate,
                 force_resync=payload.force_resync,
+                allow_incomplete=payload.allow_incomplete,
                 actor_username=user.username,
                 actor_role=user.role,
             )

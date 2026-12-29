@@ -96,6 +96,7 @@ export interface SnapshotVersion {
   reconciliation: Record<string, unknown> & {
     all_passed?: boolean;
     core_sales_exact_match?: boolean;
+    auto_activate_blocked_reason?: string | null;
     bi_4406_sales_reference_match?: boolean | null;
     bi_4406_sales_diff_wan?: string | null;
     bi_4406_summary_match?: boolean;
@@ -1089,7 +1090,15 @@ export interface AutoSyncConfig {
 
 export interface AutoSyncState {
   last_run_at: string;
-  last_result: "idle" | "new_snapshot" | "up_to_date" | "skipped_window" | "no_connection" | "error" | string;
+  last_result:
+    | "idle"
+    | "new_snapshot"
+    | "up_to_date"
+    | "partial_blocked"
+    | "skipped_window"
+    | "no_connection"
+    | "error"
+    | string;
   last_summary: string;
   last_error: string;
   last_job_id: string;

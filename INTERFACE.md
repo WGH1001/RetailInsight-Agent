@@ -123,13 +123,13 @@
   - 构造入参新增可选 `api_key: str | None = None`；只读属性 `auth_mode -> Literal["api_key", "jwt"]`
   - 鉴权优先级：配置 `api_key` 时直接发送 `X-API-Key` 请求头访问 WebOperon V1.1.1 全部 6 个只读接口（免走 `/api/v1/auth/login` 规避登录图形验证码），401/403 直接 fail-closed 抛 `WebOperonAuthError`；未配置 `api_key` 时回退 `username/password` Bearer JWT 流程
   - `login() -> str`（调用 `POST /api/v1/auth/login`，入参 `{tenant_id, username, password}`）
-  - `get_latest_job(*, target_month: str | None = None, area_code: str | None = None) -> dict[str, Any]`
+  - `get_latest_job(*, target_month: str | None = None, area_code: str | None = None, complete_only: bool = True) -> dict[str, Any]`（默认携带 `complete_only=true` 仅拉取上游完整批次，兼容旧版上游忽略未知参数）
   - `list_jobs(*, limit: int = 20) -> list[dict[str, Any]]`
   - `get_job(job_id: str) -> dict[str, Any]`
   - `get_manifest(job_id: str) -> dict[str, Any]`
   - `download_archive_zip(job_id: str) -> bytes`
   - `download_report_file(job_id: str, report_key: str) -> bytes`
-  - `pull_batch_to_dir(dest_dir: Path, *, job_id: str | None = None, target_month: str | None = None, area_code: str | None = None) -> PulledBatchResult`（ZIP 路径穿越与 Zip Bomb 防护 + 逐文件 SHA-256 校验 + 缺件/校验异常自动降级 `/files/{report_key}` 补拉 + 仍不匹配 fail-closed）
+  - `pull_batch_to_dir(dest_dir: Path, *, job_id: str | None = None, target_month: str | None = None, area_code: str | None = None, complete_only: bool = True) -> PulledBatchResult`（ZIP 路径穿越与 Zip Bomb 防护 + 逐文件 SHA-256 校验 + 缺件/校验异常自动降级 `/files/{report_key}` 补拉 + 仍不匹配 fail-closed）
 
 ## 11. `core/snapshot_service.py`（R02 / R02.1 / R05.1）
 
@@ -140,7 +140,7 @@
   - `upsert_upstream_connection(..., username="", password=None, api_key=None, clear_api_key=False, clear_password=False, ...) -> dict[str, Any]`（自动规范化 `base_url` 并剔除误粘贴的末尾 `/collect`；采用版本化凭证信封经 AES-256-GCM 静态加密，不改动 `UpstreamConnectionORM` 表结构且 100% 向后兼容旧版纯密码密文；支持纯 `api_key`、纯账号密码及切换清除；响应仅返回 `auth_mode`/`has_api_key`/`api_key_masked`/`has_password`/`password_masked`，零明文回显）
   - `list_upstream_connections() -> list[dict[str, Any]]`
   - `probe_upstream_connection(*, connection_name: str | None = None) -> dict[str, Any]`（`api_key` 模式跳过 `login()` 直连 `/jobs` 并返回 `auth_mode`）
-  - `sync_from_weboperon(*, connection_name=None, job_id=None, target_month=None, area_code=None, title=None, activate=True, force_resync=False, actor_username="system", actor_role="ANALYST") -> SyncOutcome`（同 `upstream_job_id` + SHA-256 清单一致幂等复用；默认标题精简为中文周期+同步时间，不含冗长 `bc_` 编号；原件只读锁死；入库同步执行 R01 解析与分级勾稽）
+  - `sync_from_weboperon(*, connection_name=None, job_id=None, target_month=None, area_code=None, title=None, activate=True, force_resync=False, allow_incomplete=False, actor_username="system", actor_role="ANALYST") -> SyncOutcome`（默认传 `complete_only=True`；同 `upstream_job_id` + SHA-256 清单一致幂等复用；内置双重激活护栏：上游半成品或已存在健康 24/24 激活版时禁止残缺快照自动激活并记录 `auto_activate_blocked_reason`；同一 `upstream_job_id` 补齐 24/24 并激活后自动清理旧残缺草稿；入库同步完成解析、分级勾稽与内存复用的即时物化）
   - `ingest_uploaded_zip(*, zip_bytes, filename, target_month="", area_code="", title=None, activate=True, actor_username="system", actor_role="ANALYST") -> dict[str, Any]`
   - `ingest_uploaded_files(*, files, target_month="", area_code="", title=None, activate=True, actor_username="system", actor_role="ANALYST") -> dict[str, Any]`
   - `list_versions(*, limit: int = 50) -> list[dict[str, Any]]`

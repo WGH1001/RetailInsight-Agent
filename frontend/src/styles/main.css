@@ -1063,6 +1063,18 @@ body[data-theme="obsidian"] .tag.strip {
   color: var(--badge-fg);
 }
 
+.banner.warn {
+  border-color: rgba(217, 119, 6, 0.45);
+  background: rgba(217, 119, 6, 0.1);
+  color: #b45309;
+}
+
+body[data-theme="obsidian"] .banner.warn {
+  border-color: rgba(251, 191, 36, 0.45);
+  background: rgba(251, 191, 36, 0.14);
+  color: #fcd34d;
+}
+
 .banner.err {
   border-color: rgba(212, 91, 54, 0.4);
   background: rgba(212, 91, 54, 0.08);

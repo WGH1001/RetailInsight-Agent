@@ -157,8 +157,14 @@ class WebOperonClient:
             raise WebOperonClientError(f"WebOperon HTTP {resp.status_code} on {url}: {resp.text[:200]}")
         return resp
 
-    def get_latest_job(self, *, target_month: str | None = None, area_code: str | None = None) -> dict[str, Any]:
-        params: dict[str, str] = {}
+    def get_latest_job(
+        self,
+        *,
+        target_month: str | None = None,
+        area_code: str | None = None,
+        complete_only: bool = True,
+    ) -> dict[str, Any]:
+        params: dict[str, str] = {"complete_only": "true" if complete_only else "false"}
         if target_month:
             params["target_month"] = target_month
         if area_code:
@@ -195,10 +201,15 @@ class WebOperonClient:
         job_id: str | None = None,
         target_month: str | None = None,
         area_code: str | None = None,
+        complete_only: bool = True,
     ) -> PulledBatchResult:
         """拉取批次 ZIP 并逐文件核验 SHA-256；若缺失或校验失败自动降级单文件补拉，仍失败则拒收。"""
         if not job_id:
-            latest = self.get_latest_job(target_month=target_month, area_code=area_code)
+            latest = self.get_latest_job(
+                target_month=target_month,
+                area_code=area_code,
+                complete_only=complete_only,
+            )
             job_id = str(latest.get("job_id") or "").strip()
             if not job_id:
                 raise WebOperonClientError("Upstream latest job response missing job_id")

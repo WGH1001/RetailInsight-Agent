@@ -28,7 +28,7 @@ const inspectedVersionId = ref("");
 const sysFilter = ref("ALL");
 const fileKw = ref("");
 const busyAction = ref("");
-const notice = ref<{ kind: "ok" | "err"; text: string } | null>(null);
+const notice = ref<{ kind: "ok" | "warn" | "err"; text: string } | null>(null);
 const connModalOpen = ref(false);
 const reconcileModalVersionId = ref<string | null>(null);
 const syncMonth = ref("");
@@ -59,6 +59,7 @@ function applyAutoSyncToForm(st: AutoSyncStatusResponse): void {
 function autoSyncResultLabel(res: string): { text: string; kind: string } {
   if (res === "new_snapshot") return { text: "已拉取新批次", kind: "ok" };
   if (res === "up_to_date") return { text: "已是最新（无需重复下载）", kind: "ok" };
+  if (res === "partial_blocked") return { text: "缺表已拦截（保留完整版）", kind: "warn" };
   if (res === "skipped_window") return { text: "非工作时段跳过", kind: "strip" };
   if (res === "no_connection") return { text: "未配置上游连接", kind: "warn" };
   if (res === "error") return { text: "最近轮询异常", kind: "err" };
@@ -436,6 +437,12 @@ async function handleRunAutoSyncNow(): Promise<void> {
     applyAutoSyncToForm(res.status);
     if (res.run.result === "error") {
       notice.value = { kind: "err", text: formatAutoSyncSummary(res.run.summary) };
+    } else if (res.run.result === "partial_blocked") {
+      showWarn(formatAutoSyncSummary(res.run.summary));
+      if (res.run.version_id) {
+        inspectedVersionId.value = res.run.version_id;
+      }
+      emit("refresh-all");
     } else {
       showOk(formatAutoSyncSummary(res.run.summary));
       if (res.run.result === "new_snapshot" || res.run.result === "up_to_date") {
@@ -471,6 +478,14 @@ function showOk(text: string): void {
   notice.value = { kind: "ok", text };
 }
 
+function showWarn(text: string): void {
+  notice.value = { kind: "warn", text };
+}
+
+function isAutoActivateBlocked(ver: SnapshotVersion): boolean {
+  return !ver.is_active && (Boolean(ver.reconciliation?.auto_activate_blocked_reason) || ver.parsed_ok_count < 24);
+}
+
 function showErr(err: unknown, fallback: string): void {
   notice.value = { kind: "err", text: err instanceof ApiError ? err.message : fallback };
 }
@@ -498,11 +513,17 @@ async function handleSync(): Promise<void> {
       target_month: syncMonth.value.trim() || null,
       activate: true
     });
-    const reused = res.idempotent_reused ? "（同批次文件校验一致，已直接复用）" : "";
-    const fb = res.fallback_keys.length ? `，自动单表补拉 ${res.fallback_keys.length} 表` : "";
-    showOk(
-      `行者采集同步完成：${formatFriendlyVersionLabel(res.version)}（${res.version.parsed_ok_count}/24 表已就绪${fb}）${reused}`
-    );
+    if (isAutoActivateBlocked(res.version)) {
+      showWarn(
+        `当前批次存在缺表（${res.version.parsed_ok_count}/24），已按非激活草稿保存，未覆盖当前看板数据，待上游补齐后重新拉取即可。`
+      );
+    } else {
+      const reused = res.idempotent_reused ? "（同批次文件校验一致，已直接复用）" : "";
+      const fb = res.fallback_keys.length ? `，自动单表补拉 ${res.fallback_keys.length} 表` : "";
+      showOk(
+        `行者采集同步完成：${formatFriendlyVersionLabel(res.version)}（${res.version.parsed_ok_count}/24 表已就绪${fb}）${reused}`
+      );
+    }
     inspectedVersionId.value = res.version.version_id;
     emit("refresh-all");
   } catch (err) {
@@ -521,9 +542,15 @@ async function onZipPicked(ev: Event): Promise<void> {
   notice.value = null;
   try {
     const res = await api.uploadSnapshotZip(file, { target_month: syncMonth.value.trim() || undefined, activate: true });
-    showOk(
-      `ZIP 整包入库成功：${formatFriendlyVersionLabel(res.version)}（已解析 ${res.version.parsed_ok_count} 表并设为当前版本）`
-    );
+    if (isAutoActivateBlocked(res.version)) {
+      showWarn(
+        `当前批次存在缺表（${res.version.parsed_ok_count}/24），已按非激活草稿保存，未覆盖当前看板数据，待补齐 24 表后重新上传即可。`
+      );
+    } else {
+      showOk(
+        `ZIP 整包入库成功：${formatFriendlyVersionLabel(res.version)}（已解析 ${res.version.parsed_ok_count} 表并设为当前版本）`
+      );
+    }
     inspectedVersionId.value = res.version.version_id;
     emit("refresh-all");
   } catch (err) {
@@ -542,9 +569,15 @@ async function onFilesPicked(ev: Event): Promise<void> {
   notice.value = null;
   try {
     const res = await api.uploadSnapshotFiles(files, { target_month: syncMonth.value.trim() || undefined, activate: true });
-    showOk(
-      `报表上传入库成功：${formatFriendlyVersionLabel(res.version)}（已解析 ${res.version.parsed_ok_count} 表并设为当前版本）`
-    );
+    if (isAutoActivateBlocked(res.version)) {
+      showWarn(
+        `当前批次存在缺表（${res.version.parsed_ok_count}/24），已按非激活草稿保存，未覆盖当前看板数据，待补齐 24 表后重新上传即可。`
+      );
+    } else {
+      showOk(
+        `报表上传入库成功：${formatFriendlyVersionLabel(res.version)}（已解析 ${res.version.parsed_ok_count} 表并设为当前版本）`
+      );
+    }
     inspectedVersionId.value = res.version.version_id;
     emit("refresh-all");
   } catch (err) {
@@ -555,9 +588,16 @@ async function onFilesPicked(ev: Event): Promise<void> {
 }
 
 async function handleActivate(versionId: string): Promise<void> {
+  const target = props.snapshots.find((x) => x.version_id === versionId);
+  if (target && target.parsed_ok_count < 24) {
+    const label = formatFriendlyVersionLabel(target);
+    const confirmed = window.confirm(
+      `提示：快照「${label}」存在缺表（仅 ${target.parsed_ok_count}/24 表成功），强行设为激活可能导致部分看板指标缺失或统计不完整。\n\n确认仍要将其设为当前激活版本吗？`
+    );
+    if (!confirmed) return;
+  }
   busyAction.value = `act:${versionId}`;
   notice.value = null;
-  const target = props.snapshots.find((x) => x.version_id === versionId);
   try {
     await api.activateSnapshot(versionId);
     showOk(`已将「${formatFriendlyVersionLabel(target)}」设为当前激活快照，四页看板已同步切换。`);
@@ -908,7 +948,7 @@ function onConnSaved(msg: string): void {
                   background: inspectedVersion?.version_id === v.version_id ? 'var(--tint)' : '',
                   cursor: 'pointer'
                 }"
-                :title="`版本编号：${v.version_id} · 入库时间：${fmtDateTimeCn(v.created_at)}${v.upstream_job_id ? ` · 上游批次：${v.upstream_job_id}` : ''}`"
+                :title="`版本编号：${v.version_id} · 入库时间：${fmtDateTimeCn(v.created_at)}${v.upstream_job_id ? ` · 上游批次：${v.upstream_job_id}` : ''}${v.reconciliation?.auto_activate_blocked_reason ? ` · ${v.reconciliation.auto_activate_blocked_reason}` : ''}`"
                 @click="inspectedVersionId = v.version_id"
               >
                 <td>
