@@ -41,6 +41,7 @@ const props = defineProps<{
 }>();
 
 const couponExpanded = ref(true);
+const issuanceExpanded = ref(true);
 const visibleRows = computed(() => applyTopN(props.data.store_rows, props.topN));
 const effectiveDerived = computed(() => props.derivedColumns || props.data.derived_columns || []);
 const visibleCols = computed(() => resolveVisibleColumns(BUILTIN_COLS, props.pageLayout, effectiveDerived.value));
@@ -198,6 +199,12 @@ function sortArrow(col: string): string {
   if (props.filterState.sort_by !== col) return "";
   return props.filterState.sort_asc ? " ↑" : " ↓";
 }
+
+function fmtSignedPp(val: number | null | undefined): string {
+  if (val === null || val === undefined || Number.isNaN(val)) return "—";
+  const sign = val > 0 ? "+" : "";
+  return `${sign}${val.toFixed(2)} 个百分点`;
+}
 </script>
 
 <template>
@@ -217,6 +224,18 @@ function sortArrow(col: string): string {
               {{ fmtSignedPct(props.data.kpis.recharge.yoy_pct) }}
             </span>
           </span>
+          <span
+            v-if="props.data.kpis.recharge.ytd_wan !== undefined"
+            style="width: 100%; font-size: 12px; opacity: 0.92"
+            :title="
+              props.data.kpis.recharge.ytd_months?.length
+                ? `年度累计已含月份：${props.data.kpis.recharge.ytd_months.join('、')}`
+                : ''
+            "
+          >
+            年度累计 <b>{{ fmtWan(props.data.kpis.recharge.ytd_wan) }}</b> 万元（含
+            {{ props.data.kpis.recharge.ytd_month_count ?? 1 }} 个月）
+          </span>
         </div>
       </div>
 
@@ -228,6 +247,18 @@ function sortArrow(col: string): string {
         <div class="k-val">{{ fmtWan(props.data.kpis.pickup.amount_wan) }}<span class="k-unit">万元</span></div>
         <div class="k-sub">
           <span>占充值 <b>{{ fmtPct(props.data.kpis.pickup.ratio_to_recharge_pct) }}</b></span>
+          <span
+            v-if="props.data.kpis.pickup.ytd_wan !== undefined"
+            style="width: 100%; font-size: 12px"
+            :title="
+              props.data.kpis.pickup.ytd_months?.length
+                ? `年度累计已含月份：${props.data.kpis.pickup.ytd_months.join('、')}`
+                : ''
+            "
+          >
+            年度累计 <b>{{ fmtWan(props.data.kpis.pickup.ytd_wan) }}</b> 万元（含
+            {{ props.data.kpis.pickup.ytd_month_count ?? 1 }} 个月）
+          </span>
         </div>
       </div>
 
@@ -274,6 +305,120 @@ function sortArrow(col: string): string {
         </div>
         <div class="k-val">{{ fmtPct(props.data.kpis.points_digestion.rate_pct) }}</div>
         <div class="k-sub"><span>已取消期初积分口径</span></div>
+      </div>
+    </div>
+
+    <!-- R10.5 常驻核心模块：券发放与核销效率（4409） -->
+    <div class="box" style="margin-bottom: 14px">
+      <div class="card-h">
+        <h2>
+          券发放与核销效率（4409）
+          <span v-if="props.data.coupon_issuance?.has_data" class="pill">
+            开发门店 {{ fmtNum(props.data.coupon_issuance.active_store_cnt) }} 家
+          </span>
+        </h2>
+        <div style="display: flex; align-items: center; gap: 8px">
+          <small>开发门店发券数量、核销数量、核销率（核销÷发券）与带动销售额</small>
+          <button
+            v-if="props.data.coupon_issuance?.has_data && props.data.coupon_issuance.categories.length > 0"
+            type="button"
+            class="btn"
+            style="padding: 3px 10px; font-size: 12px"
+            @click="issuanceExpanded = !issuanceExpanded"
+          >
+            {{ issuanceExpanded ? "收起明细" : "展开明细" }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="props.data.coupon_issuance?.has_data" class="chart-body">
+        <div class="ext-kpi-strip">
+          <div class="ext-kpi-tile">
+            <small>发券数量</small>
+            <strong>{{ fmtNum(props.data.coupon_issuance.issued_cnt) }} 张</strong>
+            <div class="ext-sub">
+              <span>同期 {{ fmtNum(props.data.coupon_issuance.prior_issued_cnt) }} 张</span>
+              <span>发券额 {{ fmtWan(props.data.coupon_issuance.issued_amount_wan) }} 万</span>
+            </div>
+          </div>
+
+          <div class="ext-kpi-tile">
+            <small>核销数量</small>
+            <strong>{{ fmtNum(props.data.coupon_issuance.redeemed_cnt) }} 张</strong>
+            <div class="ext-sub">
+              <span>同期 {{ fmtNum(props.data.coupon_issuance.prior_redeemed_cnt) }} 张</span>
+              <span>用券额 {{ fmtWan(props.data.coupon_issuance.coupon_amount_wan) }} 万</span>
+            </div>
+          </div>
+
+          <div class="ext-kpi-tile">
+            <small>核销率（核销 ÷ 发券）</small>
+            <strong>{{ fmtPct(props.data.coupon_issuance.redemption_rate_pct) }}</strong>
+            <div class="ext-sub">
+              <span>同期 {{ fmtPct(props.data.coupon_issuance.prior_redemption_rate_pct) }}</span>
+              <span v-if="props.data.coupon_issuance.redemption_rate_diff_pp !== null">
+                较同期
+                <b :class="yoyClass(props.data.coupon_issuance.redemption_rate_diff_pp)">
+                  {{ fmtSignedPp(props.data.coupon_issuance.redemption_rate_diff_pp) }}
+                </b>
+              </span>
+            </div>
+          </div>
+
+          <div class="ext-kpi-tile">
+            <small>带动金额（万元）</small>
+            <strong>{{ fmtWan(props.data.coupon_issuance.driven_sales_wan) }} 万元</strong>
+            <div class="ext-sub">
+              <span>同期 {{ fmtWan(props.data.coupon_issuance.prior_driven_sales_wan) }} 万</span>
+              <span>
+                同比
+                <b :class="yoyClass(props.data.coupon_issuance.driven_yoy_pct)">
+                  {{ fmtSignedPct(props.data.coupon_issuance.driven_yoy_pct) }}
+                </b>
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="issuanceExpanded" style="overflow-x: auto; margin-top: 10px">
+          <table>
+            <thead>
+              <tr>
+                <th>券类别</th>
+                <th>发券数量</th>
+                <th>发券金额 / 万</th>
+                <th>核销数量</th>
+                <th>核销率</th>
+                <th>用券金额 / 万</th>
+                <th>带动金额 / 万</th>
+                <th>带动同比</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(c, idx) in props.data.coupon_issuance.categories" :key="c.category">
+                <td>
+                  <i class="dot" :style="{ background: props.theme.series[idx % props.theme.series.length], marginRight: '6px' }" />
+                  {{ c.category }}
+                </td>
+                <td>{{ fmtNum(c.issued_cnt) }}</td>
+                <td>{{ fmtWan(c.issued_amount_wan) }}</td>
+                <td>{{ fmtNum(c.redeemed_cnt) }}</td>
+                <td><b>{{ fmtPct(c.redemption_rate_pct) }}</b></td>
+                <td>{{ fmtWan(c.coupon_amount_wan) }}</td>
+                <td><b>{{ fmtWan(c.driven_sales_wan) }}</b></td>
+                <td><span :class="yoyClass(c.driven_yoy_pct)">{{ fmtSignedPct(c.driven_yoy_pct) }}</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div
+        v-else
+        class="chart-body"
+        style="padding: 16px 18px; color: var(--muted); font-size: 13px; background: var(--soft)"
+      >
+        当前历史快照未包含 4409 券发放报表，重新采集或切换最新月份即可展示。
       </div>
     </div>
 

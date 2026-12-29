@@ -440,19 +440,50 @@ def build_dashboard_export_xlsx(
     else:  # member_assets
         gr = data.get("gift_redemption") or {}
         gbg = data.get("gold_birthday_gift") or {}
+        ci = data.get("coupon_issuance") or {}
+        rec_ytd = kpis["recharge"].get("ytd_wan")
+        rec_ytd_m = kpis["recharge"].get("ytd_month_count")
+        pick_ytd = kpis["pickup"].get("ytd_wan")
+        pick_ytd_m = kpis["pickup"].get("ytd_month_count")
+        rec_note = f"同比 {_fmt_pct_cell(kpis['recharge']['yoy_pct'])}（4404 本金）"
+        if rec_ytd is not None and rec_ytd_m:
+            rec_note += f" · 年度累计 {rec_ytd} 万（含 {rec_ytd_m} 个月）"
+        pick_note = f"占充值 {_fmt_pct_cell(kpis['pickup']['ratio_to_recharge_pct'])}（{kpis['pickup']['source']}）"
+        if pick_ytd is not None and pick_ytd_m:
+            pick_note += f" · 年度累计 {pick_ytd} 万（含 {pick_ytd_m} 个月）"
         _append_section_table(
             ws_summary,
             "储值、积分与礼品核销汇总",
             ["板块", "指标", "数值", "口径与说明"],
             [
-                ["储值充值", "充值金额(万)", kpis["recharge"]["amount_wan"], f"同比 {_fmt_pct_cell(kpis['recharge']['yoy_pct'])}（4404 本金）"],
-                ["提货消费", "提货金额(万)", kpis["pickup"]["amount_wan"], f"占充值 {_fmt_pct_cell(kpis['pickup']['ratio_to_recharge_pct'])}（{kpis['pickup']['source']}）"],
+                ["储值充值", "充值金额(万)", kpis["recharge"]["amount_wan"], rec_note],
+                ["提货消费", "提货金额(万)", kpis["pickup"]["amount_wan"], pick_note],
                 ["储值余额", "余额(万)", kpis["stored_balance"]["amount_wan"], "4404 余额本金"],
                 ["积分资产", "新增 / 消化(万分)", f"{kpis['points_gain']['points_wan']} / {kpis['points_used']['points_wan']}", f"消化率 {_fmt_pct_cell(kpis['points_digestion']['rate_pct'])}（消化÷新增）"],
                 ["礼品核销(4406/4407)", "核销量 / 领礼 / 有购买", f"{gr.get('redeemed_cnt', 0)} / {gr.get('recipient_cnt', 0)} / {gr.get('buyer_cnt', 0)}", f"购买占比 {_fmt_pct_cell(gr.get('conversion_rate_pct'))} · 带动 {gr.get('driven_sales_wan', 0)} 万"],
                 ["金卡+礼品参考(4407)", "领礼 / 有购买 / 转化", f"{gbg.get('recipient_cnt', 0)} / {gbg.get('buyer_cnt', 0)} / {_fmt_pct_cell(gbg.get('conversion_rate_pct'))}", str(gbg.get("reference_label") or "")],
             ],
         )
+
+        if ci.get("has_data") and ci.get("categories"):
+            ci_rows = [
+                [
+                    c["category"],
+                    c["issued_cnt"],
+                    c["redeemed_cnt"],
+                    _fmt_pct_cell(c["redemption_rate_pct"]),
+                    c["coupon_amount_wan"],
+                    c["driven_sales_wan"],
+                    _fmt_pct_cell(c["driven_yoy_pct"]),
+                ]
+                for c in ci["categories"]
+            ]
+            _append_section_table(
+                ws_summary,
+                f"券发放与核销效率（4409 · 总核销率 {_fmt_pct_cell(ci.get('redemption_rate_pct'))}）",
+                ["券类别", "发券数量", "核销数量", "核销率", "用券金额(万)", "带动金额(万)", "带动同比"],
+                ci_rows,
+            )
 
         cr = data.get("coupon_redemption") or {}
         if cr.get("categories"):

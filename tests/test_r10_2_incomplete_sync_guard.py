@@ -21,7 +21,7 @@ from core.crypto import generate_master_key
 from core.db_engine import create_db_engine
 from core.db_models import DatasetFileORM, DatasetVersionORM, init_database
 from core.parsers.models import ParsedReportResult
-from core.report_catalog import EXPECTED_REPORT_COUNT, REPORT_CATALOG
+from core.report_catalog import CORE_REPORT_CATALOG, EXPECTED_REPORT_COUNT
 from core.settings import AppSettings
 from core.weboperon_client import WebOperonClient
 from tests.test_r02_weboperon_and_snapshots import (
@@ -40,7 +40,7 @@ def _login_hdr(client: TestClient, username: str, password: str) -> dict[str, st
 
 def _make_24_mock_files(salt_tag: str = "v1") -> dict[str, tuple[str, bytes]]:
     out: dict[str, tuple[str, bytes]] = {}
-    for idx, item in enumerate(REPORT_CATALOG, start=1):
+    for idx, item in enumerate(CORE_REPORT_CATALOG, start=1):
         fname = f"{idx:02d}_{item.report_key}{item.file_ext}"
         raw = f"synthetic-{salt_tag}-{item.report_key}".encode("utf-8")
         out[item.report_key] = (fname, raw)

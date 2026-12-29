@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""R01 · 上游 WebOperon V1.1.0（W35.8）24 份标准报表目录锁死契约。"""
+"""R01 / R10.5 · 上游 WebOperon 标准报表目录契约（24 份核心必选表 + 可选扩展表）。"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -16,6 +16,7 @@ class ReportCatalogItem:
     area_policy: str  # region | all
     file_ext: str = ".xlsx"
     contains_pii: bool = False
+    optional: bool = False
     summary_row_markers: tuple[str, ...] = ("合计", "总计", "整体 - 汇总")
     description: str = ""
 
@@ -225,9 +226,24 @@ REPORT_CATALOG: tuple[ReportCatalogItem, ...] = (
         area_policy="all",
         description="门店 13 类邀约任务维护与回购明细（默认核心 6 类：金卡+/黑金卡常规及降级 + 即将升级准黑金卡 + 有效休眠生日）",
     ),
+    # --- 可选扩展表（不改变 24 张核心必选表基线，向后兼容历史 24 表快照） ---
+    ReportCatalogItem(
+        report_key="bi_4409_current",
+        name="4409-券使用-开发门店及券类别",
+        system="bi_finereport",
+        period="current",
+        area_policy="region",
+        contains_pii=False,
+        optional=True,
+        description="开发门店×券类别当/同期发券数量、发券金额、核销数量(当前)、用券金额(当前)与带动销售额（可选扩展表）",
+    ),
 )
 
-assert len(REPORT_CATALOG) == EXPECTED_REPORT_COUNT
+CORE_REPORT_CATALOG: tuple[ReportCatalogItem, ...] = tuple(item for item in REPORT_CATALOG if not item.optional)
+CORE_REPORT_KEYS: frozenset[str] = frozenset(item.report_key for item in CORE_REPORT_CATALOG)
+OPTIONAL_REPORT_KEYS: frozenset[str] = frozenset(item.report_key for item in REPORT_CATALOG if item.optional)
+
+assert len(CORE_REPORT_CATALOG) == EXPECTED_REPORT_COUNT
 
 REPORT_CATALOG_MAP: dict[str, ReportCatalogItem] = {item.report_key: item for item in REPORT_CATALOG}
 

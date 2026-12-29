@@ -68,11 +68,13 @@
   12. `AiReportORM`（`ai_reports`）
 - `def init_database(engine: Engine) -> None`（自动建 schema 与全量 12 张表）
 
-## 6. `core/report_catalog.py`（R01）
+## 6. `core/report_catalog.py`（R01 / R10.5）
 
-- `EXPECTED_REPORT_COUNT: int = 24`（锁定上游 WebOperon V1.1.0 / W35.8 的 24 份标准报表）
-- `@dataclass(frozen=True) class ReportCatalogItem`: `report_key`, `name`, `system`, `period`, `area_policy`, `file_ext`, `contains_pii`, `summary_row_markers`, `description`
-- `REPORT_CATALOG: tuple[ReportCatalogItem, ...]`（24 项）
+- `EXPECTED_REPORT_COUNT: int = 24`（锁定 24 份核心必选标准报表完整度基线，向后兼容旧 24 表历史快照）
+- `@dataclass(frozen=True) class ReportCatalogItem`: `report_key`, `name`, `system`, `period`, `area_policy`, `file_ext`, `contains_pii`, `optional: bool = False`, `summary_row_markers`, `description`
+- `REPORT_CATALOG: tuple[ReportCatalogItem, ...]`（24 份核心必选表 + 可选扩展表 `bi_4409_current`「4409-券使用-开发门店及券类别」）
+- `CORE_REPORT_CATALOG: tuple[ReportCatalogItem, ...]`（24 项，满足 `len(CORE_REPORT_CATALOG) == EXPECTED_REPORT_COUNT`）
+- `CORE_REPORT_KEYS: frozenset[str]`、`OPTIONAL_REPORT_KEYS: frozenset[str]`
 - `REPORT_CATALOG_MAP: dict[str, ReportCatalogItem]`
 - `def get_report_spec(report_key: str) -> ReportCatalogItem`
 
@@ -98,7 +100,7 @@
     `report_key: str`, `filename: str`, `sha256: str`, `records: tuple[dict[str, Any], ...]`, `summary_rows: tuple[dict[str, Any], ...]`, `extra_tables: dict[str, tuple[dict[str, Any], ...]]`, `row_count: int`, `warnings: tuple[str, ...]`, `reconciliation: dict[str, Any]`
 - `core/parsers/registry.py`:
   - `ParserFn = Callable[[Path, str, str], ParsedReportResult]`
-  - `REPORT_PARSERS: dict[str, ParserFn]`（24 个 `report_key` 全部注册）
+  - `REPORT_PARSERS: dict[str, ParserFn]`（24 份核心必选表 + 可选扩展表 `bi_4409_current` 全部注册；`parse_bi_4409()` 解析双行表头提取开发门店×券类别当/同期发券数量、发券金额、核销数量(当前)、用券金额(当前)与带动销售额，全程 `Decimal` 并跳过汇总行）
   - `def parse_report_file(report_key: str, file_path: Path | str, *, pii_salt: str = ..., target_region: str = "东北区域", area_code: str = "QY1201") -> ParsedReportResult`
   - `def parse_manifest_batch(batch_dir: Path | str, *, pii_salt: str = ..., target_region: str = "东北区域", area_code: str = "QY1201") -> dict[str, ParsedReportResult]`
   - `def verify_batch_reconciliation(parsed: Mapping[str, ParsedReportResult]) -> dict[str, Any]`（R05.1 分级校验：核心销售四方勾稽 `2106 == 4203 == 2101区域 == 2101店铺` 返回 `core_sales_exact_match` / `four_way_sales_wan.core_exact_match` / `four_way_sales_wan.exact_match` / `four_way_sales_wan.all_five_exact_match`，配合 `4406/4407/4104` 汇总行自检决定 `all_passed`；`bi_4406_current` 自带门店总销售额作为参考交叉项单独输出 `bi_4406_sales_reference_match` 与 6 位小数差额 `bi_4406_sales_diff_wan`，避免 BI 主题表刷新时差否决 24 表状态）
@@ -174,7 +176,7 @@
   - R03 新增路由：
     - `POST /api/v1/snapshots/{version_id}/recompute`（`ADMIN`/`ANALYST`，强制重跑 24 表物化流水线）
     - `GET /api/v1/rules/active`（全角色）、`PUT /api/v1/rules/active`（`ADMIN`/`ANALYST`）、`POST /api/v1/rules/reset`（仅 `ADMIN`）
-    - `GET /api/v1/dashboard/filters`、`GET /api/v1/dashboard/overview`、`GET /api/v1/dashboard/online-sales`、`GET /api/v1/dashboard/member-structure`、`GET /api/v1/dashboard/member-assets`、`GET /api/v1/dashboard/stores/{store_name}`（全角色，内置 `user.scope_supervisors` 行级数据隔离）
+    - `GET /api/v1/dashboard/filters`、`GET /api/v1/dashboard/overview`、`GET /api/v1/dashboard/online-sales`、`GET /api/v1/dashboard/member-structure`、`GET /api/v1/dashboard/member-assets`（R10.5：`kpis.recharge` 与 `kpis.pickup` 新增年度累计 `ytd_wan`/`ytd_month_count`/`ytd_months`，新增 `coupon_issuance` 4409 券发放核销效率模块）、`GET /api/v1/dashboard/stores/{store_name}`（全角色，内置 `user.scope_supervisors` 行级数据隔离）
   - R04 新增路由：
     - `GET /api/v1/dashboard/export-xlsx`（参数 `page=overview|online_sales|member_structure|member_assets` 及全量筛选条件，全角色可读并执行行级隔离，返回 3 工作表含口径说明的 `.xlsx`）
     - `GET /api/v1/auth/preferences`、`PUT /api/v1/auth/preferences`（持久化用户主题换肤偏好）
@@ -233,7 +235,8 @@
 - `class RetailEtlPipeline`:
   - `is_materialized(version_id: str) -> bool`
   - `ensure_coupon_4411_materialized(version_id: str) -> int`（R08：为旧已物化快照按需单表快速补刷 `bi_4411_current` 券核销切片至 `FactMemberSegmentORM(segment_type="coupon_4411")`，幂等零重读全量 24 表）
-  - `materialize_version(version_id: str, *, parsed_reports=None, force=False) -> MaterializeResult`（将不可变原件经 R01 24 表解析内核物化为纯 `Decimal` 元与整型基础分子/分母事实，原子写入 4 张维/事实表；R08.1 修复 `force=True` 或缺少 `core_sales_exact_match`/`bi_4406_sales_reference_match` 时无条件重跑 `verify_batch_reconciliation(parsed)` 刷新升级旧快照核对状态）
+  - `ensure_coupon_4409_materialized(version_id: str) -> int`（R10.5：按需补刷可选扩展表 `bi_4409_current` 至 `FactMemberSegmentORM(segment_type="coupon_4409" / "coupon_4409_amt")`，旧 24 表快照无此文件时静默跳过并写 `coupon_4409_checked=True` 防重复扫盘）
+  - `materialize_version(version_id: str, *, parsed_reports=None, force=False) -> MaterializeResult`（将不可变原件经 R01 24 表及可选扩展表解析内核物化为纯 `Decimal` 元与整型基础分子/分母事实，原子写入 4 张维/事实表；R08.1 修复 `force=True` 或缺少 `core_sales_exact_match`/`bi_4406_sales_reference_match` 时无条件重跑 `verify_batch_reconciliation(parsed)` 刷新升级旧快照核对状态）
 
 ## 15. `core/metrics_engine.py`（R03）
 

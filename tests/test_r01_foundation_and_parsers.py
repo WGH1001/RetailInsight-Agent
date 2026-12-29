@@ -27,7 +27,7 @@ from core.excel_reader import (
 )
 from core.parsers import REPORT_PARSERS, parse_report_file, verify_batch_reconciliation
 from core.pii import hash_pii, normalize_phone
-from core.report_catalog import EXPECTED_REPORT_COUNT, REPORT_CATALOG, get_report_spec
+from core.report_catalog import CORE_REPORT_CATALOG, EXPECTED_REPORT_COUNT, REPORT_CATALOG, get_report_spec
 from core.settings import AppSettings
 
 
@@ -62,9 +62,11 @@ def _make_xlsx(path: Path, sheets: dict[str, list[list[object]]], *, corrupt_dim
 
 def test_version_catalog_and_settings() -> None:
     assert APP_VERSION == "1.0.2"
-    assert len(REPORT_CATALOG) == EXPECTED_REPORT_COUNT == 24
-    assert len(REPORT_PARSERS) == 24
+    assert len(CORE_REPORT_CATALOG) == EXPECTED_REPORT_COUNT == 24
+    assert len(REPORT_CATALOG) >= EXPECTED_REPORT_COUNT
+    assert len(REPORT_PARSERS) == len(REPORT_CATALOG)
     assert get_report_spec("bi_4406_current").system == "bi_finereport"
+    assert get_report_spec("bi_4409_current").optional is True
     cfg = AppSettings.from_env({"MODEL_ENV": "prod", "STRICT_INNER_MODEL_ONLY": "1", "DB_POOL_SIZE": "8"})
     assert cfg.model_env == "prod"
     assert cfg.strict_inner_model_only is True

@@ -476,6 +476,7 @@ def create_backend_app(
                     "area_policy": item.area_policy,
                     "file_ext": item.file_ext,
                     "contains_pii": item.contains_pii,
+                    "optional": item.optional,
                     "description": item.description,
                 }
                 for item in REPORT_CATALOG

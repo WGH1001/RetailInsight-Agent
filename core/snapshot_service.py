@@ -44,7 +44,13 @@ from core.db_models import (
 from core.etl_pipeline import _get_version_lock, _pg_advisory_key
 from core.excel_reader import ExcelSecurityError, compute_file_sha256
 from core.parsers import parse_report_file, verify_batch_reconciliation
-from core.report_catalog import EXPECTED_REPORT_COUNT, REPORT_CATALOG, REPORT_CATALOG_MAP
+from core.report_catalog import (
+    CORE_REPORT_KEYS,
+    EXPECTED_REPORT_COUNT,
+    OPTIONAL_REPORT_KEYS,
+    REPORT_CATALOG,
+    REPORT_CATALOG_MAP,
+)
 from core.settings import AppSettings
 from core.time_utils import format_cn_iso, now_cn, to_cn_datetime
 from core.weboperon_client import IntegrityMismatchError, WebOperonClient
@@ -116,6 +122,7 @@ _FILENAME_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
     (("4404",), "bi_4404_current"),
     (("4406",), "bi_4406_current"),
     (("4407",), "bi_4407_current"),
+    (("4409",), "bi_4409_current"),
     (("4411",), "bi_4411_current"),
     (("POS", "充值"), "pos_recharge_current"),
     (("充值消费记录",), "pos_recharge_current"),
@@ -624,28 +631,33 @@ class SnapshotService:
         manifest: Mapping[str, Any],
         skipped_keys: Sequence[str] = (),
         exclude_version_id: str | None = None,
+        parsed_ok_keys: Sequence[str] | None = None,
     ) -> str | None:
-        # 护栏 A：上游半成品拦截（存在跳过表、partial_failed、解析失败或声明 24 表但成功不足 24 表）
+        # 核心 24 张必选表成功计数（防止「23 核心表 + 1 可选 4409 = 24」绕过缺表护栏）
+        core_ok_count = (
+            len(set(parsed_ok_keys) & CORE_REPORT_KEYS) if parsed_ok_keys is not None else parsed_ok_count
+        )
+        # 护栏 A：上游半成品拦截（存在跳过表、partial_failed、解析失败或声明 >=24 表但核心表不足 24 表）
         if source_type == "weboperon":
             declared_total = _manifest_declared_total(manifest)
             if (
                 len(skipped_keys) > 0
                 or _manifest_has_incomplete_status(manifest)
                 or failed_count > 0
-                or (declared_total == EXPECTED_REPORT_COUNT and parsed_ok_count < EXPECTED_REPORT_COUNT)
+                or (declared_total >= EXPECTED_REPORT_COUNT and core_ok_count < EXPECTED_REPORT_COUNT)
             ):
                 return (
-                    f"上游批次存在缺表或采集未完成（{parsed_ok_count}/{EXPECTED_REPORT_COUNT} 表成功），"
+                    f"上游批次存在缺表或采集未完成（核心 {core_ok_count}/{EXPECTED_REPORT_COUNT} 表成功），"
                     "已拦截自动激活并按非激活草稿留存，避免覆盖看板健康数据。"
                 )
 
         # 护栏 B：禁止残缺快照覆盖既有完整 24/24 激活版本（自动同步与手工上传均生效）
-        if parsed_ok_count < EXPECTED_REPORT_COUNT and self._has_complete_active_version(
+        if core_ok_count < EXPECTED_REPORT_COUNT and self._has_complete_active_version(
             session, exclude_version_id=exclude_version_id
         ):
             return (
                 f"当前已存在完整 {EXPECTED_REPORT_COUNT}/{EXPECTED_REPORT_COUNT} 激活版本，"
-                f"本次入库仅 {parsed_ok_count}/{EXPECTED_REPORT_COUNT} 表成功，已拦截自动激活以保护看板完整性。"
+                f"本次入库仅核心 {core_ok_count}/{EXPECTED_REPORT_COUNT} 表成功，已拦截自动激活以保护看板完整性。"
             )
 
         return None
@@ -976,12 +988,13 @@ class SnapshotService:
                     )
                 )
 
-        # 3. 执行四方精确勾稽与汇总行校验
+        # 3. 执行四方精确勾稽与汇总行校验（核心 24 必选表单独计缺，不因可选扩展表 4409 误判缺表）
         recon = verify_batch_reconciliation(parsed_ok) if parsed_ok else {"all_passed": False}
         recon["parsed_ok_count"] = len(parsed_ok)
         recon["parsed_failed_count"] = failed_count
         recon["expected_report_count"] = EXPECTED_REPORT_COUNT
-        recon["missing_report_keys"] = sorted(set(REPORT_CATALOG_MAP.keys()) - set(file_map.keys()))
+        recon["missing_report_keys"] = sorted(set(CORE_REPORT_KEYS) - set(file_map.keys()))
+        recon["optional_missing_report_keys"] = sorted(set(OPTIONAL_REPORT_KEYS) - set(file_map.keys()))
 
         period_start, period_end = _extract_period_bounds(parsed_ok)
         ver_status = "ready" if len(parsed_ok) > 0 and failed_count == 0 else ("failed" if not parsed_ok else "ready")
@@ -1010,6 +1023,7 @@ class SnapshotService:
                             failed_count=failed_count,
                             manifest=manifest,
                             skipped_keys=skipped_keys,
+                            parsed_ok_keys=tuple(parsed_ok.keys()),
                         )
                         if block_reason:
                             effective_activate = False
@@ -1054,8 +1068,9 @@ class SnapshotService:
                         session.execute(update(DatasetVersionORM).values(is_active=False))
                         ver_orm.is_active = True
 
-                    # 同批次补齐自动清理残缺草稿：当同一 upstream_job_id 成功入库并激活完整 24/24 时彻底清理旧残缺草稿
-                    if effective_activate and upstream_job_id and len(parsed_ok) >= EXPECTED_REPORT_COUNT:
+                    # 同批次补齐自动清理残缺草稿：当同一 upstream_job_id 成功入库并激活完整 24/24 核心表时彻底清理旧残缺草稿
+                    core_ok_cnt = len(set(parsed_ok.keys()) & CORE_REPORT_KEYS)
+                    if effective_activate and upstream_job_id and core_ok_cnt >= EXPECTED_REPORT_COUNT:
                         stale_drafts = session.execute(
                             select(DatasetVersionORM).where(
                                 DatasetVersionORM.upstream_job_id == upstream_job_id,
@@ -1113,11 +1128,11 @@ class SnapshotService:
                     if self.snapshots_root in stale_dir.parents and stale_dir.exists():
                         _rmtree_readonly(stale_dir)
 
-                # 全自动保留策略静默清理（仅完整 24/24 自动采集激活后触发，异常捕获绝不影响主入库）
+                # 全自动保留策略静默清理（仅完整 24/24 核心表自动采集激活后触发，异常捕获绝不影响主入库）
                 if (
                     source_type == "weboperon"
                     and effective_activate
-                    and len(parsed_ok) >= EXPECTED_REPORT_COUNT
+                    and len(set(parsed_ok.keys()) & CORE_REPORT_KEYS) >= EXPECTED_REPORT_COUNT
                     and self.settings.snapshot_auto_cleanup_enabled
                 ):
                     try:

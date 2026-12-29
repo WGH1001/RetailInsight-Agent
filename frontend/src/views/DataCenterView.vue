@@ -101,7 +101,7 @@ function roleLabel(role: string): string {
 }
 
 function systemLabel(sys: string): string {
-  if (sys === "ALL") return "全部 (24)";
+  if (sys === "ALL") return `全部 (${catalog.value.length || 24})`;
   if (sys === "bi_finereport") return "BI 常规报表";
   if (sys === "bi_finebi") return "BI 仪表板";
   if (sys === "pos") return "POS 系统";
@@ -350,6 +350,7 @@ const inspectedRows = computed(() => {
       period: cat.period === "current" ? "当期" : "同期",
       area_policy: cat.area_policy,
       contains_pii: cat.contains_pii,
+      optional: Boolean(cat.optional),
       file_ext: cat.file_ext,
       file: f
     };
@@ -1261,6 +1262,7 @@ function onConnSaved(msg: string): void {
                 :title="`标准键：${row.report_key}${row.file ? ` · 原文件名：${row.file.filename}` : ''}`"
               >
                 {{ row.name }}
+                <span v-if="row.optional" class="tag strip" style="margin-left: 6px; font-weight: 500">可选扩展</span>
               </td>
               <td>{{ systemLabel(row.system) }}</td>
               <td>{{ row.period }}</td>
@@ -1295,7 +1297,7 @@ function onConnSaved(msg: string): void {
                     仅限全区下载
                   </span>
                 </template>
-                <span v-else style="color: var(--muted)">未上传</span>
+                <span v-else style="color: var(--muted)">{{ row.optional ? "未包含（可选）" : "未上传" }}</span>
               </td>
             </tr>
           </tbody>

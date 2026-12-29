@@ -26,7 +26,7 @@ from core.db_models import (
     FactStoreMonthlyORM,
     init_database,
 )
-from core.report_catalog import EXPECTED_REPORT_COUNT, REPORT_CATALOG
+from core.report_catalog import CORE_REPORT_CATALOG, EXPECTED_REPORT_COUNT
 from core.settings import AppSettings
 from core.snapshot_service import _set_readonly
 from core.time_utils import CN_TZ
@@ -58,7 +58,7 @@ def _seed_snapshot_with_facts_and_disk(
     raw_dir.mkdir(parents=True, exist_ok=True)
 
     file_orms: list[DatasetFileORM] = []
-    for idx, item in enumerate(REPORT_CATALOG[:ok_count], start=1):
+    for idx, item in enumerate(CORE_REPORT_CATALOG[:ok_count], start=1):
         fname = f"{idx:02d}_{item.report_key}.xlsx"
         payload = (f"content-{version_id}-{idx}-" + ("X" * 1024)).encode("utf-8")
         fpath = raw_dir / fname

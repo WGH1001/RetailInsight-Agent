@@ -355,6 +355,181 @@ class RetailEtlPipeline:
                 session.commit()
             return len(orms)
 
+    def ensure_coupon_4409_materialized(self, version_id: str) -> int:
+        """按需补刷 bi_4409_current 券发放与核销切片（复用 version_id 主锁与 checked 标记防重复扫盘，零表结构变更）。"""
+        with Session(self.engine) as session:
+            ver_fast = session.execute(
+                select(DatasetVersionORM).where(DatasetVersionORM.version_id == version_id)
+            ).scalar_one_or_none()
+            if ver_fast is None:
+                return 0
+            recon_fast = json.loads(ver_fast.reconciliation_json or "{}")
+            if recon_fast.get("coupon_4409_checked") is True:
+                return 0
+            existing_cnt = int(
+                session.execute(
+                    select(func.count())
+                    .select_from(FactMemberSegmentORM)
+                    .where(
+                        FactMemberSegmentORM.version_id == version_id,
+                        FactMemberSegmentORM.segment_type == "coupon_4409",
+                    )
+                ).scalar_one()
+                or 0
+            )
+            if existing_cnt > 0:
+                return 0
+
+        with self._acquire_version_lock(version_id):
+            with Session(self.engine) as session:
+                ver = session.execute(
+                    select(DatasetVersionORM).where(DatasetVersionORM.version_id == version_id)
+                ).scalar_one_or_none()
+                if ver is None:
+                    return 0
+                recon = json.loads(ver.reconciliation_json or "{}")
+                if recon.get("coupon_4409_checked") is True:
+                    return 0
+                existing_cnt = int(
+                    session.execute(
+                        select(func.count())
+                        .select_from(FactMemberSegmentORM)
+                        .where(
+                            FactMemberSegmentORM.version_id == version_id,
+                            FactMemberSegmentORM.segment_type == "coupon_4409",
+                        )
+                    ).scalar_one()
+                    or 0
+                )
+                if existing_cnt > 0:
+                    recon["coupon_4409_checked"] = True
+                    ver.reconciliation_json = json.dumps(recon, ensure_ascii=False)
+                    session.commit()
+                    return 0
+                f_row = session.execute(
+                    select(DatasetFileORM).where(
+                        DatasetFileORM.version_id == version_id,
+                        DatasetFileORM.report_key == "bi_4409_current",
+                        DatasetFileORM.parse_status == "ok",
+                    )
+                ).scalar_one_or_none()
+                if f_row is None:
+                    recon["coupon_4409_checked"] = True
+                    ver.reconciliation_json = json.dumps(recon, ensure_ascii=False)
+                    session.commit()
+                    return 0
+                fpath = Path(ver.snapshot_dir) / f_row.filename
+                if not fpath.is_file():
+                    recon["coupon_4409_checked"] = True
+                    ver.reconciliation_json = json.dumps(recon, ensure_ascii=False)
+                    session.commit()
+                    return 0
+                dim_stores = set(
+                    session.execute(
+                        select(DimStoreORM.store_name).where(DimStoreORM.version_id == version_id)
+                    ).scalars().all()
+                )
+                area_code = ver.area_code or self.settings.default_area_code
+
+            parsed_4409 = parse_report_file(
+                "bi_4409_current",
+                fpath,
+                pii_salt=self.settings.pii_hash_salt,
+                target_region=self.settings.default_region_name,
+                area_code=area_code,
+            )
+            agg_cnt: dict[tuple[str, str], dict[str, Any]] = {}
+            agg_amt: dict[tuple[str, str], dict[str, Decimal]] = {}
+            for rec in parsed_4409.records:
+                st = (rec.get("store_name") or "").strip()
+                if not st or (dim_stores and st not in dim_stores):
+                    continue
+                cat = (str(rec.get("coupon_category") or "").strip() or "未分类券")[:32]
+                k = (st, cat)
+                if k not in agg_cnt:
+                    agg_cnt[k] = {
+                        "member_cnt": 0,
+                        "buyer_cnt": 0,
+                        "contrib_yuan": Decimal("0"),
+                        "prior_member_cnt": 0,
+                        "prior_buyer_cnt": 0,
+                        "prior_contrib_yuan": Decimal("0"),
+                    }
+                    agg_amt[k] = {
+                        "coupon_yuan": Decimal("0"),
+                        "issued_yuan": Decimal("0"),
+                    }
+                b = agg_cnt[k]
+                b["member_cnt"] += int(rec.get("issued_cnt") or 0)
+                b["buyer_cnt"] += int(rec.get("redeemed_cnt") or 0)
+                b["contrib_yuan"] += rec["driven_sales_wan"] * WAN_TO_YUAN
+                b["prior_member_cnt"] += int(rec.get("prior_issued_cnt") or 0)
+                b["prior_buyer_cnt"] += int(rec.get("prior_redeemed_cnt") or 0)
+                b["prior_contrib_yuan"] += rec["prior_driven_sales_wan"] * WAN_TO_YUAN
+                agg_amt[k]["coupon_yuan"] += rec["coupon_amount_wan"] * WAN_TO_YUAN
+                agg_amt[k]["issued_yuan"] += rec["issued_amount_wan"] * WAN_TO_YUAN
+
+            orms: list[FactMemberSegmentORM] = []
+            for (st, cat), v in sorted(agg_cnt.items()):
+                a = agg_amt[(st, cat)]
+                has_cnt = any(
+                    (
+                        v["member_cnt"],
+                        v["buyer_cnt"],
+                        v["prior_member_cnt"],
+                        v["prior_buyer_cnt"],
+                    )
+                ) or v["contrib_yuan"] != Decimal("0") or v["prior_contrib_yuan"] != Decimal("0")
+                if has_cnt:
+                    orms.append(
+                        FactMemberSegmentORM(
+                            version_id=version_id,
+                            store_name=st,
+                            segment_type="coupon_4409",
+                            segment_key=cat,
+                            member_cnt=int(v["member_cnt"]),
+                            buyer_cnt=int(v["buyer_cnt"]),
+                            contrib_yuan=_q2_str(v["contrib_yuan"]),
+                            prior_member_cnt=int(v["prior_member_cnt"]),
+                            prior_buyer_cnt=int(v["prior_buyer_cnt"]),
+                            prior_contrib_yuan=_q2_str(v["prior_contrib_yuan"]),
+                        )
+                    )
+                if a["coupon_yuan"] != Decimal("0") or a["issued_yuan"] != Decimal("0"):
+                    orms.append(
+                        FactMemberSegmentORM(
+                            version_id=version_id,
+                            store_name=st,
+                            segment_type="coupon_4409_amt",
+                            segment_key=cat,
+                            member_cnt=0,
+                            buyer_cnt=0,
+                            contrib_yuan=_q2_str(a["coupon_yuan"]),
+                            prior_member_cnt=0,
+                            prior_buyer_cnt=0,
+                            prior_contrib_yuan=_q2_str(a["issued_yuan"]),
+                        )
+                    )
+
+            with Session(self.engine) as session:
+                session.execute(
+                    delete(FactMemberSegmentORM).where(
+                        FactMemberSegmentORM.version_id == version_id,
+                        FactMemberSegmentORM.segment_type.in_(("coupon_4409", "coupon_4409_amt")),
+                    )
+                )
+                if orms:
+                    session.add_all(orms)
+                ver_upd = session.execute(
+                    select(DatasetVersionORM).where(DatasetVersionORM.version_id == version_id)
+                ).scalar_one_or_none()
+                if ver_upd is not None:
+                    recon_upd = json.loads(ver_upd.reconciliation_json or "{}")
+                    recon_upd["coupon_4409_checked"] = True
+                    ver_upd.reconciliation_json = json.dumps(recon_upd, ensure_ascii=False)
+                session.commit()
+            return len(orms)
+
     def materialize_version(
         self,
         version_id: str,
@@ -821,6 +996,26 @@ class RetailEtlPipeline:
                 cb["prior_buyer_cnt"] += _round_int(rec["prior_coupon_amount_wan"] * Decimal("1000000"))
                 cb["prior_contrib_yuan"] += rec["prior_driven_sales_wan"] * WAN_TO_YUAN
 
+        # R10.5: 4409 券发放与核销效率（可选扩展表，复用 FactMemberSegmentORM 零改表落库）
+        if "bi_4409_current" in parsed:
+            for rec in parsed["bi_4409_current"].records:
+                st = (rec.get("store_name") or "").strip()
+                if not st:
+                    continue
+                _ensure_store(st)
+                cat = (str(rec.get("coupon_category") or "").strip() or "未分类券")[:32]
+                c4409 = _seg(st, "coupon_4409", cat)
+                c4409["member_cnt"] += int(rec.get("issued_cnt") or 0)
+                c4409["buyer_cnt"] += int(rec.get("redeemed_cnt") or 0)
+                c4409["contrib_yuan"] += rec["driven_sales_wan"] * WAN_TO_YUAN
+                c4409["prior_member_cnt"] += int(rec.get("prior_issued_cnt") or 0)
+                c4409["prior_buyer_cnt"] += int(rec.get("prior_redeemed_cnt") or 0)
+                c4409["prior_contrib_yuan"] += rec["prior_driven_sales_wan"] * WAN_TO_YUAN
+
+                c4409_amt = _seg(st, "coupon_4409_amt", cat)
+                c4409_amt["contrib_yuan"] += rec["coupon_amount_wan"] * WAN_TO_YUAN
+                c4409_amt["prior_contrib_yuan"] += rec["issued_amount_wan"] * WAN_TO_YUAN
+
         # --------------------------------------------------------------
         # G. 过滤全零无业务门店 + 整理区域基准元数据（4203 / 4404）
         # --------------------------------------------------------------
@@ -991,6 +1186,7 @@ class RetailEtlPipeline:
             recon["area_baselines"] = area_baselines
             if "bi_4411_current" in parsed:
                 recon["coupon_4411_checked"] = True
+            recon["coupon_4409_checked"] = True
             if (
                 force
                 or not recon.get("four_way_sales_wan")

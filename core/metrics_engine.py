@@ -1336,7 +1336,114 @@ class MetricsEngine:
     # ------------------------------------------------------------------
     # 第 4 页 · 会员资产
     # ------------------------------------------------------------------
-    def get_member_assets(self, flt: DashboardFilter) -> dict[str, Any]:
+    def _compute_ytd_recharge_pickup(
+        self,
+        *,
+        cur_ver: DatasetVersionORM,
+        cur_recharge_yuan: Decimal,
+        cur_pickup_yuan: Decimal,
+        flt: DashboardFilter,
+        rule: RuleProfileConfig,
+    ) -> dict[str, Any]:
+        """R10.5 · 计算同年 YYYY-01 至当前月的年度累计储值充值与提货消费（Decimal 精算，严格受全局筛选与行级隔离约束）。"""
+        cur_month = (cur_ver.target_month or (cur_ver.period_start[:7] if cur_ver.period_start else "")).strip()
+        if not (len(cur_month) == 7 and cur_month[4] == "-" and cur_month[:4].isdigit() and cur_month[5:7].isdigit()):
+            return {
+                "recharge_ytd_yuan": cur_recharge_yuan,
+                "pickup_ytd_yuan": cur_pickup_yuan,
+                "ytd_months": [cur_month] if cur_month else [],
+                "ytd_month_count": 1,
+            }
+
+        year_prefix = cur_month[:4]
+        start_month = f"{year_prefix}-01"
+
+        with Session(self.engine) as session:
+            versions = (
+                session.execute(
+                    select(DatasetVersionORM)
+                    .where(DatasetVersionORM.status == "ready")
+                    .order_by(DatasetVersionORM.created_at.desc())
+                )
+                .scalars()
+                .all()
+            )
+            ok_counts_rows = session.execute(
+                select(DatasetFileORM.version_id, func.count(DatasetFileORM.id))
+                .where(DatasetFileORM.parse_status == "ok")
+                .group_by(DatasetFileORM.version_id)
+            ).all()
+            ok_count_map = {str(vid): int(cnt or 0) for vid, cnt in ok_counts_rows}
+
+        by_month: dict[str, list[DatasetVersionORM]] = defaultdict(list)
+        for v in versions:
+            mkey = (v.target_month or (v.period_start[:7] if v.period_start else "")).strip()
+            if len(mkey) == 7 and mkey[4] == "-":
+                by_month[mkey].append(v)
+
+        has_any_complete_month = any(
+            ok_count_map.get(v.version_id, 0) >= EXPECTED_REPORT_COUNT
+            for vlist in by_month.values()
+            for v in vlist
+        )
+
+        ytd_recharge = cur_recharge_yuan
+        ytd_pickup = cur_pickup_yuan
+        included_months: list[str] = [cur_month]
+
+        for mkey in sorted(by_month.keys()):
+            if not (start_month <= mkey < cur_month):
+                continue
+            cands = by_month[mkey]
+            if has_any_complete_month:
+                eligible = [
+                    v
+                    for v in cands
+                    if v.is_active or ok_count_map.get(v.version_id, 0) >= EXPECTED_REPORT_COUNT
+                ]
+                if not eligible:
+                    continue
+                cands = eligible
+            cands_sorted = sorted(
+                cands,
+                key=lambda v: (
+                    1 if v.is_active else 0,
+                    1 if ok_count_map.get(v.version_id, 0) >= EXPECTED_REPORT_COUNT else 0,
+                    ok_count_map.get(v.version_id, 0),
+                    (v.period_end or "").strip(),
+                    v.created_at.isoformat() if v.created_at else "",
+                ),
+                reverse=True,
+            )
+            rep = cands_sorted[0]
+            m_flt = DashboardFilter(
+                version_id=rep.version_id,
+                line=flt.line,
+                supervisor=flt.supervisor,
+                brand=flt.brand,
+                biz_type=flt.biz_type,
+                hide_closed_zero=flt.hide_closed_zero,
+                scope_supervisors=flt.scope_supervisors,
+                rule_override=flt.rule_override,
+            )
+            try:
+                m_ctx = self._load_context(m_flt, load_daily=False, load_segments=False)
+            except MetricsNotFoundError:
+                continue
+            m_stores: list[_ResolvedStore] = m_ctx["filtered"]
+            ytd_recharge += sum((s.recharge_principal_yuan for s in m_stores), ZERO)
+            ytd_pickup += sum((self._pickup_of(s, rule) for s in m_stores), ZERO)
+            included_months.append(mkey)
+
+        included_months.sort()
+        return {
+            "recharge_ytd_yuan": ytd_recharge,
+            "pickup_ytd_yuan": ytd_pickup,
+            "ytd_months": included_months,
+            "ytd_month_count": len(included_months),
+        }
+
+    def get_member_assets(self, flt: DashboardFilter, *, _include_ytd: bool = True) -> dict[str, Any]:
         ctx = self._load_context(flt, load_daily=False, load_segments=True)
         rule: RuleProfileConfig = ctx["rule"]
         stores: list[_ResolvedStore] = ctx["filtered"]
@@ -1362,6 +1469,23 @@ class MetricsEngine:
                 for sg in c_rows:
                     seg_by_store[sg.store_name][("coupon_4411", sg.segment_key)] = sg
 
+        # R10.5: 按需补刷可选扩展表 bi_4409_current 券发放核销切片（旧 24 表快照无此文件时静默跳过零报错）
+        has_4409_seg = any(
+            st == "coupon_4409" for smap in seg_by_store.values() for (st, _sk) in smap.keys()
+        )
+        if not has_4409_seg:
+            inserted_4409 = self.etl.ensure_coupon_4409_materialized(ctx["ver"].version_id)
+            if inserted_4409 > 0:
+                with Session(self.engine) as session:
+                    c4409_rows = session.execute(
+                        select(FactMemberSegmentORM).where(
+                            FactMemberSegmentORM.version_id == ctx["ver"].version_id,
+                            FactMemberSegmentORM.segment_type.in_(("coupon_4409", "coupon_4409_amt")),
+                        )
+                    ).scalars().all()
+                for sg in c4409_rows:
+                    seg_by_store[sg.store_name][(sg.segment_type, sg.segment_key)] = sg
+
         recharge_yuan = sum((s.recharge_principal_yuan for s in stores), ZERO)
         if is_full and ab.get("area_recharge_prior_yuan") is not None:
             recharge_prior_yuan = _d(ab["area_recharge_prior_yuan"])
@@ -1369,6 +1493,23 @@ class MetricsEngine:
             recharge_prior_yuan = sum((s.recharge_prior_yuan for s in stores), ZERO)
 
         pickup_yuan = sum((self._pickup_of(s, rule) for s in stores), ZERO)
+
+        if _include_ytd:
+            ytd_info = self._compute_ytd_recharge_pickup(
+                cur_ver=ctx["ver"],
+                cur_recharge_yuan=recharge_yuan,
+                cur_pickup_yuan=pickup_yuan,
+                flt=flt,
+                rule=rule,
+            )
+        else:
+            cur_m = (ctx["ver"].target_month or (ctx["ver"].period_start[:7] if ctx["ver"].period_start else "")).strip()
+            ytd_info = {
+                "recharge_ytd_yuan": recharge_yuan,
+                "pickup_ytd_yuan": pickup_yuan,
+                "ytd_months": [cur_m] if cur_m else [],
+                "ytd_month_count": 1,
+            }
 
         if is_full and ab.get("area_balance_principal_yuan") is not None:
             balance_yuan = _d(ab["area_balance_principal_yuan"])
@@ -1396,6 +1537,8 @@ class MetricsEngine:
 
         coupon_buckets: dict[str, dict[str, Any]] = {}
         coupon_active_stores: set[str] = set()
+        issuance_buckets: dict[str, dict[str, Any]] = {}
+        issuance_active_stores: set[str] = set()
 
         for s in stores:
             smap = seg_by_store.get(s.store_name, {})
@@ -1411,27 +1554,53 @@ class MetricsEngine:
                 g4407_gp_buy += int(gg.buyer_cnt)
                 g4407_gp_drv += _d(gg.contrib_yuan)
             for (seg_t, seg_k), sg in smap.items():
-                if seg_t != "coupon_4411":
-                    continue
-                if seg_k not in coupon_buckets:
-                    coupon_buckets[seg_k] = {
-                        "redeemed_cnt": 0,
-                        "coupon_yuan": ZERO,
-                        "driven_yuan": ZERO,
-                        "prior_redeemed_cnt": 0,
-                        "prior_coupon_yuan": ZERO,
-                        "prior_driven_yuan": ZERO,
-                    }
-                cb = coupon_buckets[seg_k]
-                rc = int(sg.member_cnt)
-                cb["redeemed_cnt"] += rc
-                cb["coupon_yuan"] += Decimal(int(sg.buyer_cnt)) / HUNDRED
-                cb["driven_yuan"] += _d(sg.contrib_yuan)
-                cb["prior_redeemed_cnt"] += int(sg.prior_member_cnt)
-                cb["prior_coupon_yuan"] += Decimal(int(sg.prior_buyer_cnt)) / HUNDRED
-                cb["prior_driven_yuan"] += _d(sg.prior_contrib_yuan)
-                if rc > 0:
-                    coupon_active_stores.add(s.store_name)
+                if seg_t == "coupon_4411":
+                    if seg_k not in coupon_buckets:
+                        coupon_buckets[seg_k] = {
+                            "redeemed_cnt": 0,
+                            "coupon_yuan": ZERO,
+                            "driven_yuan": ZERO,
+                            "prior_redeemed_cnt": 0,
+                            "prior_coupon_yuan": ZERO,
+                            "prior_driven_yuan": ZERO,
+                        }
+                    cb = coupon_buckets[seg_k]
+                    rc = int(sg.member_cnt)
+                    cb["redeemed_cnt"] += rc
+                    cb["coupon_yuan"] += Decimal(int(sg.buyer_cnt)) / HUNDRED
+                    cb["driven_yuan"] += _d(sg.contrib_yuan)
+                    cb["prior_redeemed_cnt"] += int(sg.prior_member_cnt)
+                    cb["prior_coupon_yuan"] += Decimal(int(sg.prior_buyer_cnt)) / HUNDRED
+                    cb["prior_driven_yuan"] += _d(sg.prior_contrib_yuan)
+                    if rc > 0:
+                        coupon_active_stores.add(s.store_name)
+                elif seg_t in ("coupon_4409", "coupon_4409_amt"):
+                    if seg_k not in issuance_buckets:
+                        issuance_buckets[seg_k] = {
+                            "issued_cnt": 0,
+                            "issued_yuan": ZERO,
+                            "redeemed_cnt": 0,
+                            "coupon_yuan": ZERO,
+                            "driven_yuan": ZERO,
+                            "prior_issued_cnt": 0,
+                            "prior_redeemed_cnt": 0,
+                            "prior_driven_yuan": ZERO,
+                        }
+                    ib = issuance_buckets[seg_k]
+                    if seg_t == "coupon_4409":
+                        ic = int(sg.member_cnt)
+                        rc2 = int(sg.buyer_cnt)
+                        ib["issued_cnt"] += ic
+                        ib["redeemed_cnt"] += rc2
+                        ib["driven_yuan"] += _d(sg.contrib_yuan)
+                        ib["prior_issued_cnt"] += int(sg.prior_member_cnt)
+                        ib["prior_redeemed_cnt"] += int(sg.prior_buyer_cnt)
+                        ib["prior_driven_yuan"] += _d(sg.prior_contrib_yuan)
+                        if ic > 0 or rc2 > 0:
+                            issuance_active_stores.add(s.store_name)
+                    else:
+                        ib["coupon_yuan"] += _d(sg.contrib_yuan)
+                        ib["issued_yuan"] += _d(sg.prior_contrib_yuan)
 
         kpis = {
             "recharge": {
@@ -1439,12 +1608,20 @@ class MetricsEngine:
                 "amount_yuan": _q2_str(recharge_yuan),
                 "prior_amount_wan": _wan(recharge_prior_yuan),
                 "yoy_pct": _yoy_pct(recharge_yuan, recharge_prior_yuan),
+                "ytd_wan": _wan(ytd_info["recharge_ytd_yuan"]),
+                "ytd_yuan": _q2_str(ytd_info["recharge_ytd_yuan"]),
+                "ytd_month_count": ytd_info["ytd_month_count"],
+                "ytd_months": ytd_info["ytd_months"],
                 "source": "4404_principal",
             },
             "pickup": {
                 "amount_wan": _wan(pickup_yuan),
                 "amount_yuan": _q2_str(pickup_yuan),
                 "ratio_to_recharge_pct": _pct(pickup_yuan, recharge_yuan),
+                "ytd_wan": _wan(ytd_info["pickup_ytd_yuan"]),
+                "ytd_yuan": _q2_str(ytd_info["pickup_ytd_yuan"]),
+                "ytd_month_count": ytd_info["ytd_month_count"],
+                "ytd_months": ytd_info["ytd_months"],
                 "source": rule.caliber.recharge_pickup_source,
             },
             "stored_balance": {
@@ -1468,6 +1645,68 @@ class MetricsEngine:
                 "mode": rule.caliber.points_digestion_mode,
                 "formula_note": "消化积分 ÷ 新增积分（不计期初积分）",
             },
+        }
+
+        # R10.5 · 4409 券发放与核销效率汇总（汇总后现算核销率与同比，除零安全返回 None）
+        tot_4409_iss = sum(b["issued_cnt"] for b in issuance_buckets.values())
+        tot_4409_red = sum(b["redeemed_cnt"] for b in issuance_buckets.values())
+        tot_4409_piss = sum(b["prior_issued_cnt"] for b in issuance_buckets.values())
+        tot_4409_pred = sum(b["prior_redeemed_cnt"] for b in issuance_buckets.values())
+        tot_4409_iss_yuan = sum((b["issued_yuan"] for b in issuance_buckets.values()), ZERO)
+        tot_4409_cpn_yuan = sum((b["coupon_yuan"] for b in issuance_buckets.values()), ZERO)
+        tot_4409_drv_yuan = sum((b["driven_yuan"] for b in issuance_buckets.values()), ZERO)
+        tot_4409_pdrv_yuan = sum((b["prior_driven_yuan"] for b in issuance_buckets.values()), ZERO)
+
+        cur_4409_rate = _pct(tot_4409_red, tot_4409_iss)
+        pri_4409_rate = _pct(tot_4409_pred, tot_4409_piss)
+        rate_4409_diff_pp = (
+            float(_q2(Decimal(str(cur_4409_rate)) - Decimal(str(pri_4409_rate))))
+            if (cur_4409_rate is not None and pri_4409_rate is not None)
+            else None
+        )
+
+        issuance_categories: list[dict[str, Any]] = []
+        for cat, b in sorted(
+            issuance_buckets.items(),
+            key=lambda kv: (kv[1]["driven_yuan"], kv[1]["issued_cnt"], kv[1]["redeemed_cnt"], kv[0]),
+            reverse=True,
+        ):
+            issuance_categories.append(
+                {
+                    "category": cat,
+                    "issued_cnt": b["issued_cnt"],
+                    "issued_amount_wan": _wan(b["issued_yuan"]),
+                    "redeemed_cnt": b["redeemed_cnt"],
+                    "redemption_rate_pct": _pct(b["redeemed_cnt"], b["issued_cnt"]),
+                    "coupon_amount_wan": _wan(b["coupon_yuan"]),
+                    "driven_sales_wan": _wan(b["driven_yuan"]),
+                    "prior_issued_cnt": b["prior_issued_cnt"],
+                    "prior_redeemed_cnt": b["prior_redeemed_cnt"],
+                    "prior_redemption_rate_pct": _pct(b["prior_redeemed_cnt"], b["prior_issued_cnt"]),
+                    "prior_driven_sales_wan": _wan(b["prior_driven_yuan"]),
+                    "driven_yoy_pct": _yoy_pct(b["driven_yuan"], b["prior_driven_yuan"]),
+                }
+            )
+
+        coupon_issuance = {
+            "has_data": bool(issuance_categories),
+            "source": "4409",
+            "active_store_cnt": len(issuance_active_stores),
+            "issued_cnt": tot_4409_iss,
+            "issued_amount_wan": _wan(tot_4409_iss_yuan),
+            "redeemed_cnt": tot_4409_red,
+            "redemption_rate_pct": cur_4409_rate,
+            "coupon_amount_wan": _wan(tot_4409_cpn_yuan),
+            "driven_sales_wan": _wan(tot_4409_drv_yuan),
+            "prior_issued_cnt": tot_4409_piss,
+            "prior_redeemed_cnt": tot_4409_pred,
+            "prior_redemption_rate_pct": pri_4409_rate,
+            "redemption_rate_diff_pp": rate_4409_diff_pp,
+            "prior_driven_sales_wan": _wan(tot_4409_pdrv_yuan),
+            "issued_yoy_pct": _yoy_pct(tot_4409_iss, tot_4409_piss),
+            "redeemed_yoy_pct": _yoy_pct(tot_4409_red, tot_4409_pred),
+            "driven_yoy_pct": _yoy_pct(tot_4409_drv_yuan, tot_4409_pdrv_yuan),
+            "categories": issuance_categories,
         }
 
         gift_redemption = {
@@ -1568,13 +1807,15 @@ class MetricsEngine:
         return {
             "meta": ctx["meta"],
             "kpis": kpis,
+            "coupon_issuance": coupon_issuance,
             "gift_redemption": gift_redemption,
             "gold_birthday_gift": gold_birthday_gift,
             "coupon_redemption": coupon_redemption,
             "store_rows": store_rows,
             "caliber_notes": [
-                "储值充值取 4404 本金账户，提货消费默认取 POS 本金消费（支持切换 CS 卡），储值余额取 4404 余额表。",
+                "储值充值取 4404 本金账户，提货消费默认取 POS 本金消费（支持切换 CS 卡），储值余额取 4404 余额表；年度累计按库内同年 01 月至当前月各月代表完整快照精确累加。",
                 "积分消化率统一执行「消化积分 ÷ 新增积分」（不再使用期初积分）。",
+                "券发放与核销效率取 4409 开发门店及券类别报表（可选扩展表），核销率按「核销数量 ÷ 发券数量」汇总后现算。",
                 "礼品核销取 4406/4407（已物理剥离「整体 - 汇总」末行防翻倍）；金卡生日礼品板块明确标注为金卡+整体领礼参考口径。",
                 "券核销统计取 4411 门店及券类别报表，撬动倍数按「带动销售额 ÷ 用券金额」汇总后现算。",
             ],
@@ -2049,7 +2290,7 @@ class MetricsEngine:
             p1 = self.get_overview(m_flt)
             p2 = self.get_online_sales(m_flt)
             p3 = self.get_member_structure(m_flt)
-            p4 = self.get_member_assets(m_flt)
+            p4 = self.get_member_assets(m_flt, _include_ytd=False)
 
             cur_sales_yuan = _d(p1["kpis"]["sales"]["achieved_yuan"])
             cur_mall_yuan = _d(p2["kpis"]["mall_sales"]["total_yuan"])

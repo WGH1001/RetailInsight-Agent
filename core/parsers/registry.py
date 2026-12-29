@@ -12,6 +12,7 @@ from core.parsers.bi_assets import (
     parse_bi_4404,
     parse_bi_4406,
     parse_bi_4407,
+    parse_bi_4409,
     parse_bi_4411,
 )
 from core.parsers.bi_members import (
@@ -40,7 +41,7 @@ from core.parsers.pos_ec import (
     parse_ec_task_store,
     parse_pos_recharge,
 )
-from core.report_catalog import EXPECTED_REPORT_COUNT
+from core.report_catalog import CORE_REPORT_KEYS, EXPECTED_REPORT_COUNT, REPORT_CATALOG_MAP
 
 ParserFn = Callable[..., ParsedReportResult]
 
@@ -53,6 +54,7 @@ REPORT_PARSERS: dict[str, ParserFn] = {
     "bi_4112_prior": parse_bi_4112_prior,
     "bi_4113_current": parse_bi_4113_current,
     "bi_4113_prior": parse_bi_4113_prior,
+    "bi_4409_current": parse_bi_4409,
     "bi_4411_current": parse_bi_4411,
     "bi_4406_current": parse_bi_4406,
     "bi_4407_current": parse_bi_4407,
@@ -71,7 +73,8 @@ REPORT_PARSERS: dict[str, ParserFn] = {
     "ec_task_store_current": parse_ec_task_store,
 }
 
-assert len(REPORT_PARSERS) == EXPECTED_REPORT_COUNT
+assert set(REPORT_PARSERS.keys()) == set(REPORT_CATALOG_MAP.keys())
+assert len(CORE_REPORT_KEYS) == EXPECTED_REPORT_COUNT
 
 
 def parse_report_file(

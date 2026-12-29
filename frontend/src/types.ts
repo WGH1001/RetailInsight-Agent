@@ -33,6 +33,7 @@ export interface ReportCatalogItem {
   area_policy: string;
   file_ext: string;
   contains_pii: boolean;
+  optional?: boolean;
   description: string;
 }
 
@@ -544,16 +545,72 @@ export interface CouponRedemptionSummary {
   categories: CouponCategoryItem[];
 }
 
+export interface CouponIssuanceCategoryItem {
+  category: string;
+  issued_cnt: number;
+  issued_amount_wan: number;
+  redeemed_cnt: number;
+  redemption_rate_pct: number | null;
+  coupon_amount_wan: number;
+  driven_sales_wan: number;
+  prior_issued_cnt: number;
+  prior_redeemed_cnt: number;
+  prior_redemption_rate_pct: number | null;
+  prior_driven_sales_wan: number;
+  driven_yoy_pct: number | null;
+}
+
+export interface CouponIssuanceSummary {
+  has_data: boolean;
+  source: string;
+  active_store_cnt: number;
+  issued_cnt: number;
+  issued_amount_wan: number;
+  redeemed_cnt: number;
+  redemption_rate_pct: number | null;
+  coupon_amount_wan: number;
+  driven_sales_wan: number;
+  prior_issued_cnt: number;
+  prior_redeemed_cnt: number;
+  prior_redemption_rate_pct: number | null;
+  redemption_rate_diff_pp: number | null;
+  prior_driven_sales_wan: number;
+  issued_yoy_pct: number | null;
+  redeemed_yoy_pct: number | null;
+  driven_yoy_pct: number | null;
+  categories: CouponIssuanceCategoryItem[];
+}
+
 export interface MemberAssetsResponse {
   meta: DashboardMeta;
   kpis: {
-    recharge: { amount_wan: number; prior_amount_wan: number; yoy_pct: number | null; source: string };
-    pickup: { amount_wan: number; ratio_to_recharge_pct: number | null; source: string };
+    recharge: {
+      amount_wan: number;
+      amount_yuan?: string;
+      prior_amount_wan: number;
+      yoy_pct: number | null;
+      ytd_wan?: number;
+      ytd_yuan?: string;
+      ytd_month_count?: number;
+      ytd_months?: string[];
+      source: string;
+    };
+    pickup: {
+      amount_wan: number;
+      amount_yuan?: string;
+      ratio_to_recharge_pct: number | null;
+      ytd_wan?: number;
+      ytd_yuan?: string;
+      ytd_month_count?: number;
+      ytd_months?: string[];
+      source: string;
+    };
     stored_balance: { amount_wan: number; net_recharge_minus_pickup_wan: number; source: string };
     points_gain: { points: number; points_wan: number };
     points_used: { points: number; points_wan: number; total_deduct_points: number; total_deduct_wan: number };
     points_digestion: { rate_pct: number | null; mode: string; formula_note: string };
   };
+  coupon_issuance?: CouponIssuanceSummary;
   gift_redemption: {
     opening_stock: number;
     closing_stock: number;
