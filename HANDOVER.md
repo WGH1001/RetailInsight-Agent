@@ -1,6 +1,6 @@
 # HANDOVER · RetailInsight-Agent 项目交接与进度基线
 
-> 最后更新：2026-12-29（全量任务卡 R01 `e9b2e23`～R10 已全部验收封卡，完成 V1.0.1 性能并发加固与思考模型/交互精修 `b3aa63b`～`f892870`；**v1.0.1 正式发版封口**：`backend/version.py`、`frontend/package.json`、`docker-compose.yml` 镜像 tag、`install.sh`、README/HANDOVER/INTERFACE/部署手册统一至 `1.0.1`，离线包 `retailinsight-deploy-1.0.1.tar.gz`）
+> 最后更新：2026-12-29（全量任务卡 R01 `e9b2e23`～R10 已全部验收封卡，完成 V1.0.1 性能并发加固与思考模型/交互精修 `b3aa63b`～`f892870` 及 V1.0.2 残缺批次防护与草稿清理 `5268e13`；**v1.0.2 正式发版封口**：`backend/version.py`、`frontend/package.json`、`docker-compose.yml` 镜像 tag、`install.sh`、README/HANDOVER/INTERFACE/部署手册统一至 `1.0.2`，离线包 `retailinsight-deploy-1.0.2.tar.gz`）
 > 全量规划见 `docs/cards/00-全量串行任务卡总览.md`；工程红线见 `AGENTS.md`；接口契约见 `INTERFACE.md`。
 
 ---
@@ -8,7 +8,7 @@
 ## 一、项目定位与当前状态
 
 - **项目名称**：零售经营数据分析智能体（`RetailInsight-Agent`）
-- **版本基线**：`APP_VERSION = "1.0.1"`（v1.0.1 正式发版；离线包 `retailinsight-deploy-1.0.1.tar.gz`）
+- **版本基线**：`APP_VERSION = "1.0.2"`（v1.0.2 正式发版；离线包 `retailinsight-deploy-1.0.2.tar.gz`）
 - **上游依赖**：`WebOperon-Agent` V1.1.1+（W35.8 封板，确定性 24 表批量直采 API + 只读 `X-API-Key` 鉴权，最新真机批次 `bc_20261224114904_2a0238` 覆盖 `2026-12-01 ~ 2026-12-23` 与去年同期 `2025-12-01 ~ 2025-12-23`）
 - **归档参考资料（`docs/reference/`）**：
   - `数据看板(1).xlsx`（客户确认的 4 页权威排版）
@@ -56,7 +56,8 @@
 | **R09** | 运营负责人账号与行级权限管理、后台定时自动拉数与多月历史趋势对比 | 已完成（`2532a04`） | `vue-tsc --noEmit && vite build` 0 错误 0 告警（8.50s）；`pytest tests/ -v` `43 passed, 0 failed, 0 skipped`（**64.28s**）；交付 `backend/auth.py` 管理员账号管理（`GET/POST/PUT /api/v1/admin/users*`、零密码哈希回显、防停用/降权最后活跃管理员 409、运营负责人 `scope_supervisors` 全链路隔离）、`core/auto_sync_scheduler.py`（复用 `RuleProfileORM` 存配置与东八区运行状态、全天/工作时段窗口、依赖 R02 SHA-256 幂等零下载跳过、新批次自动入库物化激活、测试默认不启线程、`GET/PUT /api/v1/upstream/auto-sync` 与 `POST /run-now`）、`core/metrics_engine.py` 跨月 `Decimal` 环比/同比趋势与 `GET /api/v1/dashboard/multi-month-trend`（单月友好基线零报错）及前端 `UserAccessModal.vue`、`DataCenterView` 自动调度卡片、`MultiMonthTrendPage.vue`；不改 12 表结构、不升版本号；`BOM=0 CRLF=0 NO_NL=0 CORE_PRINTS=0` |
 | **R10** | PG16 迁移验真、红队/精度封板、单 `docker-compose.yml` 容器化与完整文档 | 已完成 | `vue-tsc --noEmit && vite build` 0 错误 0 告警（6.57s）；`docker compose -f docker-compose.yml config --quiet` 校验通过（0）；`scripts/dev_env.ps1 -Action check` 静态端口与模板自检通过（0）；`bash -n install.sh deploy/ctl.sh` 与 PowerShell AST 语法校验全通过；`pytest tests/ -v` **`48 passed, 0 failed, 0 skipped`（66.14s）**；`pytest tests_pg/ -v` 3 项 PG16 专项回归在无测试库时清晰 skip 并输出启动命令；交付 `scripts/migrate_sqlite_to_pg.py`（12 表原子幂等迁移 + 序列同步 + 全量验真）、`scripts/bootstrap_admin.py`、`tests_pg/`、`tests/test_r10_redteam_and_sealing.py`、统一单 `docker-compose.yml`（PG 仅绑 `127.0.0.1:${POSTGRES_PORT:-15435}:5432`、固定 `:0.1.0` tag）、`deploy/` + `install.sh` + `scripts/dev_env.ps1` + `build_offline_bundle.ps1`、`README.md` 与 `docs/新服务器部署手册_内网Debian12.md`；不改 12 表结构；封卡时保持 `APP_VERSION=0.1.0` 冻结（已于 v1.0.0 正式发版递增）；`BOM=0 CRLF=0 NO_NL=0 CORE_PRINTS=0 INLINE_COMMENTS=[]` |
 | **发版 v1.0.0** | 正式发版封口（版本号递增与离线包构建） | 已完成（`4938e53`） | 版本号统一递增至 `1.0.0`：`backend/version.py`、`frontend/package.json`/`package-lock.json`、`docker-compose.yml`（`retailinsight-app:1.0.0` / `retailinsight-nginx:1.0.0`）、`install.sh`、`README.md`、`HANDOVER.md`、`INTERFACE.md`、`docs/新服务器部署手册_内网Debian12.md`、`docs/cards/00-全量串行任务卡总览.md`；同步纳入规则默认值升级 `9b0cd56`（EC 核心 6 类、本月生日默认 `4302` 有效休眠）；构建 `retailinsight-deploy-1.0.0.tar.gz` 离线包与 `1.0.0` 源码包并输出全套验收材料至仓外 |
-| **发版 v1.0.1** | 性能并发加固、思考模型适配与交互精修发版 | 已完成 | 汇总 `b3aa63b`、`93b3e35`、`f892870`：入库复用解析结果一次物化消除二次解析、进程内锁 + PostgreSQL 咨询锁防并发重算、`app` 默认 `mem_limit: 4g` 与 `UVICORN_WORKERS=2`（PG 咨询锁防多 Worker 重复轮询）；简报/智能视角 `max_tokens` 放宽至 `8192` / `2048`、清洗 `[Fxxx]`/`[ANMxxx]` 编号、表单弹窗禁点遮罩误关、24 表显式月份下拉、网关 `502/504` 中文提示、多月趋势页隐藏冗余单月选择器；四处版本号及文档同步递增至 `1.0.1`，构建 `retailinsight-deploy-1.0.1.tar.gz` 并同步仓外验收材料 |
+| **发版 v1.0.1** | 性能并发加固、思考模型适配与交互精修发版 | 已完成（`9bb9436`） | 汇总 `b3aa63b`、`93b3e35`、`f892870`：入库复用解析结果一次物化消除二次解析、进程内锁 + PostgreSQL 咨询锁防并发重算、`app` 默认 `mem_limit: 4g` 与 `UVICORN_WORKERS=2`（PG 咨询锁防多 Worker 重复轮询）；简报/智能视角 `max_tokens` 放宽至 `8192` / `2048`、清洗 `[Fxxx]`/`[ANMxxx]` 编号、表单弹窗禁点遮罩误关、24 表显式月份下拉、网关 `502/504` 中文提示、多月趋势页隐藏冗余单月选择器；四处版本号及文档同步递增至 `1.0.1`，构建 `retailinsight-deploy-1.0.1.tar.gz` 并同步仓外验收材料 |
+| **发版 v1.0.2** | 完整 24 表同步门禁、残缺快照护栏与草稿自动清理发版 | 已完成 | 汇总 `5268e13`：跨机拉取行者最新批次默认携带 `complete_only=true` 自动跳过上游残缺/补采中半成品批次；双重激活护栏拦截残缺快照覆盖健康 `24/24` 激活看板（非激活草稿留存 + 数据管理页黄色提醒）；同批次上游补齐 `24/24` 并激活后自动清理旧残缺草稿（含磁盘与事实表）；定时同步新增 `partial_blocked` 状态提示；手动激活缺表快照增加二次确认；四处版本号及文档同步递增至 `1.0.2`，构建 `retailinsight-deploy-1.0.2.tar.gz` 并同步仓外验收材料 |
 
 ---
 

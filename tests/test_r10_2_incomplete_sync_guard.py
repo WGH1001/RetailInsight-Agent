@@ -453,8 +453,8 @@ def test_guard_b_protects_24_active_version_and_cleans_same_job_draft_on_complet
 
 
 def test_frontend_incomplete_banner_confirm_and_frozen_version() -> None:
-    """静态核验前端数据管理页缺表黄色提醒横幅、残缺激活二次确认与 APP_VERSION=1.0.1 冻结。"""
-    assert APP_VERSION == "1.0.1"
+    """静态核验前端数据管理页缺表黄色提醒横幅、残缺激活二次确认与 APP_VERSION=1.0.2。"""
+    assert APP_VERSION == "1.0.2"
     dc_txt = (_REPO_ROOT / "frontend/src/views/DataCenterView.vue").read_text(encoding="utf-8")
     assert "partial_blocked" in dc_txt
     assert "isAutoActivateBlocked" in dc_txt
