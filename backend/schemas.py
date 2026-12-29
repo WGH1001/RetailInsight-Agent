@@ -210,3 +210,9 @@ class SnapshotDownloadZipRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     report_keys: list[str] | None = Field(default=None, max_length=64)
+
+
+class SnapshotCleanupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    dry_run: bool = True

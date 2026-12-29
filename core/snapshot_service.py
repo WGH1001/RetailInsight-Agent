@@ -42,7 +42,7 @@ from core.excel_reader import ExcelSecurityError, compute_file_sha256
 from core.parsers import parse_report_file, verify_batch_reconciliation
 from core.report_catalog import EXPECTED_REPORT_COUNT, REPORT_CATALOG, REPORT_CATALOG_MAP
 from core.settings import AppSettings
-from core.time_utils import format_cn_iso, now_cn
+from core.time_utils import format_cn_iso, now_cn, to_cn_datetime
 from core.weboperon_client import IntegrityMismatchError, WebOperonClient
 
 
@@ -135,6 +135,21 @@ def _rmtree_readonly(path: Path) -> None:
             shutil.rmtree(path, onexc=_on_error)
         else:
             shutil.rmtree(path, onerror=_on_error)
+
+
+def _calc_version_disk_bytes(ver_dir: Path, files: Sequence[DatasetFileORM]) -> int:
+    db_sum = sum(int(f.size_bytes or 0) for f in files)
+    if ver_dir.is_dir():
+        disk_sum = 0
+        try:
+            for entry in ver_dir.rglob("*"):
+                if entry.is_file():
+                    disk_sum += int(entry.stat().st_size)
+        except OSError:
+            disk_sum = 0
+        if disk_sum > 0:
+            return max(disk_sum, db_sum)
+    return db_sum
 
 
 def _new_version_id(prefix: str = "ver") -> str:
@@ -992,6 +1007,24 @@ class SnapshotService:
                     parsed_reports=parsed_ok,
                     force=False,
                 )
+
+            # 全自动保留策略静默清理（仅完整 24/24 自动采集激活后触发，异常捕获绝不影响主入库）
+            if (
+                source_type == "weboperon"
+                and effective_activate
+                and len(parsed_ok) >= EXPECTED_REPORT_COUNT
+                and self.settings.snapshot_auto_cleanup_enabled
+            ):
+                try:
+                    self.execute_retention_cleanup(
+                        dry_run=False,
+                        actor_username=actor_username,
+                        actor_role=actor_role,
+                        trigger="auto",
+                    )
+                except Exception:
+                    pass
+
             return version_dict
         finally:
             parsed_ok.clear()
@@ -1090,6 +1123,251 @@ class SnapshotService:
         if self.snapshots_root in ver_dir.parents and ver_dir.exists():
             _rmtree_readonly(ver_dir)
         return {"deleted": True, "version_id": version_id}
+
+    # ------------------------------------------------------------------
+    # 按月留锚点 + 当月滚动窗口：快照保留规划与安全清理（支持 dry_run 预览）
+    # ------------------------------------------------------------------
+    def plan_retention_cleanup(
+        self,
+        *,
+        now_dt: datetime | None = None,
+    ) -> dict[str, Any]:
+        """按「当月滚动窗口 + 历史月留锚点 + 残缺超期清理」策略规划待清理快照，绝不修改库或磁盘。
+
+        四条防误删红线：
+        1. 当前激活版本（is_active=True）绝不自动删除；
+        2. 手工上传快照（source_type != "weboperon"）默认保护不纳入自动清理；
+        3. 每个自然月最后仅存的 1 份完整 24/24 快照绝不自动删除；
+        4. 当月至少保留最新 keep_current_month 份完整版，历史月至少保留最新 keep_history_month 份完整版。
+        """
+        ref_now = to_cn_datetime(now_dt) if now_dt is not None else now_cn()
+        assert ref_now is not None
+        current_month = ref_now.strftime("%Y-%m")
+        keep_current = max(1, int(self.settings.snapshot_keep_current_month))
+        keep_history = max(1, int(self.settings.snapshot_keep_history_month))
+        incomplete_ttl_days = max(0, int(self.settings.snapshot_incomplete_ttl_days))
+
+        with Session(self.engine) as session:
+            vers = session.execute(
+                select(DatasetVersionORM).order_by(
+                    DatasetVersionORM.created_at.desc(),
+                    DatasetVersionORM.version_id.desc(),
+                )
+            ).scalars().all()
+            records: list[dict[str, Any]] = []
+            for v in vers:
+                files = session.execute(
+                    select(DatasetFileORM).where(DatasetFileORM.version_id == v.version_id)
+                ).scalars().all()
+                ok_cnt = sum(1 for f in files if f.parse_status == "ok")
+                created_cn = to_cn_datetime(v.created_at) or ref_now
+                month_key = (
+                    (v.target_month or "").strip()[:7]
+                    or (v.period_start or "").strip()[:7]
+                    or created_cn.strftime("%Y-%m")
+                )
+                ver_dir = (self.snapshots_root / v.version_id).resolve()
+                size_bytes = _calc_version_disk_bytes(ver_dir, files)
+                records.append(
+                    {
+                        "version_id": v.version_id,
+                        "title": v.title or v.version_id,
+                        "source_type": v.source_type,
+                        "target_month": month_key,
+                        "status": v.status,
+                        "is_active": bool(v.is_active),
+                        "parsed_ok_count": ok_cnt,
+                        "file_count": len(files),
+                        "is_complete": v.status == "ready" and ok_cnt >= EXPECTED_REPORT_COUNT,
+                        "created_cn": created_cn,
+                        "created_at": format_cn_iso(created_cn),
+                        "size_bytes": size_bytes,
+                    }
+                )
+
+        # 按创建时间降序（同时间按 version_id 降序）稳定排序，确保保留“最新”快照
+        records.sort(key=lambda r: (r["created_cn"], r["version_id"]), reverse=True)
+
+        # 按自然月收集全部完整 24/24 快照（含手工与自动，用于红线③守底）与自动采集完整快照（用于红线④配额）
+        complete_all_by_month: dict[str, list[str]] = {}
+        complete_weboperon_by_month: dict[str, list[str]] = {}
+        for r in records:
+            if r["is_complete"]:
+                complete_all_by_month.setdefault(r["target_month"], []).append(r["version_id"])
+                if r["source_type"] == "weboperon":
+                    complete_weboperon_by_month.setdefault(r["target_month"], []).append(r["version_id"])
+
+        # 计算每个自然月受配额保护的自动采集完整版本集合（红线④：当月留最新 keep_current，历史月留最新 keep_history）
+        retained_anchor_ids: set[str] = set()
+        for month_key, vids in complete_weboperon_by_month.items():
+            quota = keep_current if month_key == current_month else keep_history
+            for vid in vids[: max(1, quota)]:
+                retained_anchor_ids.add(vid)
+
+        # 红线③：每个自然月至少保留 1 份完整 24/24 快照
+        remaining_complete_count: dict[str, int] = {m: len(vids) for m, vids in complete_all_by_month.items()}
+
+        candidates: list[dict[str, Any]] = []
+        active_count = 0
+        manual_upload_count = 0
+        month_anchor_count = 0
+        recent_incomplete_count = 0
+
+        for r in records:
+            vid = r["version_id"]
+            month_key = r["target_month"]
+            # 红线①：当前激活版本绝不删除
+            if r["is_active"]:
+                active_count += 1
+                continue
+            # 红线②：手工上传快照绝不自动删除
+            if r["source_type"] != "weboperon":
+                manual_upload_count += 1
+                continue
+
+            if r["is_complete"]:
+                if vid in retained_anchor_ids:
+                    month_anchor_count += 1
+                    continue
+                # 红线③二次守底：绝不删掉某自然月最后仅存的 1 份完整快照
+                if remaining_complete_count.get(month_key, 0) <= 1:
+                    month_anchor_count += 1
+                    continue
+                remaining_complete_count[month_key] = remaining_complete_count.get(month_key, 1) - 1
+                if month_key == current_month:
+                    reason = f"当月完整快照超出滚动保留窗口（保留最新 {keep_current} 份）"
+                else:
+                    reason = f"历史月完整快照超出锚点保留数（每月保留最新 {keep_history} 份）"
+                candidates.append(
+                    {
+                        "version_id": vid,
+                        "title": r["title"],
+                        "target_month": month_key,
+                        "source_type": r["source_type"],
+                        "parsed_ok_count": r["parsed_ok_count"],
+                        "file_count": r["file_count"],
+                        "size_bytes": r["size_bytes"],
+                        "created_at": r["created_at"],
+                        "reason": reason,
+                    }
+                )
+            else:
+                age_delta = ref_now - r["created_cn"]
+                if age_delta >= timedelta(days=incomplete_ttl_days):
+                    candidates.append(
+                        {
+                            "version_id": vid,
+                            "title": r["title"],
+                            "target_month": month_key,
+                            "source_type": r["source_type"],
+                            "parsed_ok_count": r["parsed_ok_count"],
+                            "file_count": r["file_count"],
+                            "size_bytes": r["size_bytes"],
+                            "created_at": r["created_at"],
+                            "reason": (
+                                f"非激活残缺/失败快照已超保留期（超过 {incomplete_ttl_days} 天，"
+                                f"仅 {r['parsed_ok_count']}/{EXPECTED_REPORT_COUNT} 表）"
+                            ),
+                        }
+                    )
+                else:
+                    recent_incomplete_count += 1
+
+        reclaimable_bytes = sum(int(c["size_bytes"]) for c in candidates)
+        return {
+            "dry_run": True,
+            "current_month": current_month,
+            "policy": {
+                "auto_cleanup_enabled": bool(self.settings.snapshot_auto_cleanup_enabled),
+                "keep_current_month": keep_current,
+                "keep_history_month": keep_history,
+                "incomplete_ttl_days": incomplete_ttl_days,
+            },
+            "total_snapshots": len(records),
+            "delete_count": len(candidates),
+            "deleted_count": 0,
+            "keep_count": len(records) - len(candidates),
+            "reclaimable_bytes": reclaimable_bytes,
+            "reclaimed_bytes": 0,
+            "protected_summary": {
+                "active_count": active_count,
+                "manual_upload_count": manual_upload_count,
+                "month_anchor_count": month_anchor_count,
+                "recent_incomplete_count": recent_incomplete_count,
+            },
+            "candidates": candidates,
+            "deleted_version_ids": [],
+        }
+
+    def execute_retention_cleanup(
+        self,
+        *,
+        dry_run: bool = True,
+        actor_username: str = "system",
+        actor_role: str = "ADMIN",
+        now_dt: datetime | None = None,
+        trigger: str = "manual",
+    ) -> dict[str, Any]:
+        """执行（或 dry_run 预览）快照保留策略清理，同步安全清理 4 张事实表、文件清单、版本记录与磁盘目录并落审计。"""
+        plan = self.plan_retention_cleanup(now_dt=now_dt)
+        if dry_run:
+            return plan
+
+        candidates = list(plan["candidates"])
+        deleted_ids: list[str] = []
+        reclaimed_bytes = 0
+        dirs_to_cleanup: list[Path] = []
+
+        if candidates:
+            with Session(self.engine) as session:
+                for cand in candidates:
+                    vid = str(cand["version_id"])
+                    ver = session.execute(
+                        select(DatasetVersionORM).where(DatasetVersionORM.version_id == vid)
+                    ).scalar_one_or_none()
+                    # 执行前二次防误删校验：绝不删激活版或手工上传包
+                    if ver is None or ver.is_active or ver.source_type != "weboperon":
+                        continue
+                    session.execute(delete(DimStoreORM).where(DimStoreORM.version_id == vid))
+                    session.execute(delete(FactStoreMonthlyORM).where(FactStoreMonthlyORM.version_id == vid))
+                    session.execute(delete(FactStoreDailySalesORM).where(FactStoreDailySalesORM.version_id == vid))
+                    session.execute(delete(FactMemberSegmentORM).where(FactMemberSegmentORM.version_id == vid))
+                    session.execute(delete(DatasetFileORM).where(DatasetFileORM.version_id == vid))
+                    session.delete(ver)
+                    deleted_ids.append(vid)
+                    reclaimed_bytes += int(cand["size_bytes"])
+                    dirs_to_cleanup.append((self.snapshots_root / vid).resolve())
+
+                if deleted_ids:
+                    self._audit(
+                        session,
+                        actor_username=actor_username,
+                        actor_role=actor_role,
+                        action="SNAPSHOT_RETENTION_CLEANUP",
+                        target_type="dataset_version",
+                        target_id=f"batch:{len(deleted_ids)}",
+                        detail={
+                            "trigger": trigger,
+                            "current_month": plan["current_month"],
+                            "policy": plan["policy"],
+                            "deleted_count": len(deleted_ids),
+                            "deleted_version_ids": deleted_ids,
+                            "reclaimed_bytes": reclaimed_bytes,
+                        },
+                    )
+                session.commit()
+
+            for ver_dir in dirs_to_cleanup:
+                if self.snapshots_root in ver_dir.parents and ver_dir.exists():
+                    _rmtree_readonly(ver_dir)
+
+        return {
+            **plan,
+            "dry_run": False,
+            "deleted_count": len(deleted_ids),
+            "reclaimed_bytes": reclaimed_bytes,
+            "deleted_version_ids": deleted_ids,
+        }
 
     def resolve_snapshot_file(self, version_id: str, report_key: str) -> tuple[str, Path]:
         with Session(self.engine) as session:

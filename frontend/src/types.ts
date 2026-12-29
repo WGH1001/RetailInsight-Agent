@@ -113,6 +113,43 @@ export interface SnapshotVersion {
   files: SnapshotFileItem[];
 }
 
+export interface SnapshotCleanupCandidate {
+  version_id: string;
+  title: string;
+  target_month: string;
+  source_type: string;
+  parsed_ok_count: number;
+  file_count: number;
+  size_bytes: number;
+  created_at: string;
+  reason: string;
+}
+
+export interface SnapshotCleanupResponse {
+  dry_run: boolean;
+  current_month: string;
+  policy: {
+    auto_cleanup_enabled: boolean;
+    keep_current_month: number;
+    keep_history_month: number;
+    incomplete_ttl_days: number;
+  };
+  total_snapshots: number;
+  delete_count: number;
+  deleted_count: number;
+  keep_count: number;
+  reclaimable_bytes: number;
+  reclaimed_bytes: number;
+  protected_summary: {
+    active_count: number;
+    manual_upload_count: number;
+    month_anchor_count: number;
+    recent_incomplete_count: number;
+  };
+  candidates: SnapshotCleanupCandidate[];
+  deleted_version_ids: string[];
+}
+
 export interface FilterState {
   version_id: string;
   line: string;

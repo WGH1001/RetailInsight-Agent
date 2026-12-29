@@ -19,6 +19,16 @@ def _parse_bool(raw: str | None, default: bool) -> bool:
     return default
 
 
+def _parse_clamped_int(raw: str | None, default: int, lo: int, hi: int) -> int:
+    if raw is None or not raw.strip():
+        return default
+    try:
+        val = int(raw.strip())
+    except ValueError:
+        return default
+    return max(lo, min(val, hi))
+
+
 class AppSettings(BaseModel):
     model_env: str = "demo"
     strict_inner_model_only: bool = False
@@ -49,6 +59,10 @@ class AppSettings(BaseModel):
     inner_llm_host_whitelist: str = ""
     llm_timeout_sec: float = Field(default=60.0, gt=1.0, le=300.0)
     auto_sync_background_enabled: bool = False
+    snapshot_auto_cleanup_enabled: bool = False
+    snapshot_keep_current_month: int = Field(default=5, ge=1, le=30)
+    snapshot_keep_history_month: int = Field(default=1, ge=1, le=12)
+    snapshot_incomplete_ttl_days: int = Field(default=3, ge=0, le=90)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "AppSettings":
@@ -89,4 +103,8 @@ class AppSettings(BaseModel):
             inner_llm_host_whitelist=src.get("INNER_LLM_HOST_WHITELIST", "").strip(),
             llm_timeout_sec=max(5.0, min(timeout_val, 300.0)),
             auto_sync_background_enabled=_parse_bool(src.get("AUTO_SYNC_BACKGROUND_ENABLED"), False),
+            snapshot_auto_cleanup_enabled=_parse_bool(src.get("SNAPSHOT_AUTO_CLEANUP_ENABLED"), False),
+            snapshot_keep_current_month=_parse_clamped_int(src.get("SNAPSHOT_KEEP_CURRENT_MONTH"), 5, 1, 30),
+            snapshot_keep_history_month=_parse_clamped_int(src.get("SNAPSHOT_KEEP_HISTORY_MONTH"), 1, 1, 12),
+            snapshot_incomplete_ttl_days=_parse_clamped_int(src.get("SNAPSHOT_INCOMPLETE_TTL_DAYS"), 3, 0, 90),
         )

@@ -27,7 +27,7 @@
   - `default_area_code: str = "QY1201"`
   - `default_region_name: str = "东北区域"`
   - `live_batch_dir: str = ""`（`RETAILINSIGHT_LIVE_BATCH_DIR`，仅用于本机/验收只读挂载）
-  - R06/R06.1/R08.1/R09 扩展配置：`llm_config_path`（默认 `config/models.yaml`）、`llm_model`、`llm_base_url`、`llm_api_key: SecretStr`、`zhipu_api_key: SecretStr`、`zhipu_base_url`、`siliconflow_api_key: SecretStr`、`siliconflow_base_url`、`private_api_key: SecretStr`、`private_base_url`、`inner_llm_host_whitelist`、`llm_timeout_sec`（默认 `60.0`）、`auto_sync_background_enabled: bool = False`（`AUTO_SYNC_BACKGROUND_ENABLED`，测试环境默认关闭防污染 pytest，`backend/main.py` 生产运行默认开启）；全部密钥字段以 Pydantic `SecretStr` 屏蔽 `repr`/`str`/日志明文回显
+  - R06/R06.1/R08.1/R09/R10.3 扩展配置：`llm_config_path`（默认 `config/models.yaml`）、`llm_model`、`llm_base_url`、`llm_api_key: SecretStr`、`zhipu_api_key: SecretStr`、`zhipu_base_url`、`siliconflow_api_key: SecretStr`、`siliconflow_base_url`、`private_api_key: SecretStr`、`private_base_url`、`inner_llm_host_whitelist`、`llm_timeout_sec`（默认 `60.0`）、`auto_sync_background_enabled: bool = False`（`AUTO_SYNC_BACKGROUND_ENABLED`）、`snapshot_auto_cleanup_enabled: bool = False`（`SNAPSHOT_AUTO_CLEANUP_ENABLED`，代码默认关闭保单测确定性，Compose/.env 生产模板默认 `1`）、`snapshot_keep_current_month: int = 5`（1～30）、`snapshot_keep_history_month: int = 1`（1～12）、`snapshot_incomplete_ttl_days: int = 3`（0～90）；全部密钥字段以 Pydantic `SecretStr` 屏蔽 `repr`/`str`/日志明文回显
   - `@classmethod def from_env(cls, env: Mapping[str, str] | None = None) -> "AppSettings"`
 
 ## 3. `core/pii.py`（R01）
@@ -147,6 +147,8 @@
   - `get_version(version_id: str) -> dict[str, Any]`
   - `activate_version(version_id: str, *, actor_username="system", actor_role="ANALYST") -> dict[str, Any]`
   - `delete_version(version_id: str, *, actor_username="system", actor_role="ANALYST") -> dict[str, Any]`（禁止删除当前激活版本，抛 `SnapshotConflictError`）
+  - `plan_retention_cleanup(*, now_dt=None) -> dict[str, Any]`（按「当月滚动窗口 + 历史月锚点 + 残缺超期」规划待清理冗余快照，4 条防误删红线：激活版不删、手工上传不删、每自然月最后 1 份完整 24/24 不删、保留当月最新 N 份与历史月最新 M 份）
+  - `execute_retention_cleanup(*, dry_run=True, actor_username="system", actor_role="ADMIN", now_dt=None, trigger="manual") -> dict[str, Any]`（`dry_run=True` 仅预览，`dry_run=False` 同步清理 4 张事实表、文件清单、版本记录与磁盘目录并写 `SNAPSHOT_RETENTION_CLEANUP` 审计日志；完整 24/24 自动采集激活且 `snapshot_auto_cleanup_enabled=True` 时于物化后静默自动触发）
   - `resolve_snapshot_file(version_id: str, report_key: str) -> tuple[str, Path]`
   - `build_snapshot_zip(version_id: str, *, report_keys=None, actor_username="system", actor_role="VIEWER") -> tuple[str, bytes]`（将快照全量或选中标准表原件按标准中文名打包为 `.zip`，忽略不存在的 key，全空抛 `SnapshotError`，写 `SNAPSHOT_ZIP_DOWNLOADED` 审计日志，原件永不改写）
   - `list_audit_logs(*, limit: int = 50) -> list[dict[str, Any]]`
@@ -164,7 +166,7 @@
   - `POST /api/v1/auth/login`、`GET /api/v1/auth/me`
   - `GET /api/v1/catalog/reports`（返回 24 份标准报表目录）
   - `GET /api/v1/upstream/connections`（`ADMIN`/`ANALYST`）、`PUT /api/v1/upstream/connections`（仅 `ADMIN`）、`POST /api/v1/upstream/connections/probe`（`ADMIN`/`ANALYST`）
-  - `POST /api/v1/snapshots/sync`、`POST /api/v1/snapshots/upload-zip`、`POST /api/v1/snapshots/upload-files`（`ADMIN`/`ANALYST`）
+  - `POST /api/v1/snapshots/sync`、`POST /api/v1/snapshots/upload-zip`、`POST /api/v1/snapshots/upload-files`、`POST /api/v1/snapshots/cleanup`（`ADMIN`/`ANALYST`，`SnapshotCleanupRequest(extra="forbid")`，支持 `dry_run: true|false` 预览与一键清理冗余快照）
   - `GET /api/v1/snapshots`、`GET /api/v1/snapshots/{version_id}`、`GET /api/v1/snapshots/{version_id}/files/{report_key}`（全角色）、`POST /api/v1/snapshots/{version_id}/download-zip`（`SnapshotDownloadZipRequest(extra="forbid")`，支持全量或勾选多表原件打包 `.zip`；受限运营负责人账号 `scope_supervisors` 非空严格返回 `403` 防全区原件越权）
   - `POST /api/v1/snapshots/{version_id}/activate`、`DELETE /api/v1/snapshots/{version_id}`（`ADMIN`/`ANALYST`）
   - `GET /api/v1/audit/logs`（`ADMIN`/`ANALYST`）

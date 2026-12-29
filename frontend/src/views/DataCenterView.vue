@@ -4,6 +4,7 @@ import { api, ApiError } from "../api";
 import type {
   AutoSyncStatusResponse,
   ReportCatalogItem,
+  SnapshotCleanupResponse,
   SnapshotVersion,
   UpstreamConnection,
   UserProfile
@@ -31,6 +32,9 @@ const busyAction = ref("");
 const notice = ref<{ kind: "ok" | "warn" | "err"; text: string } | null>(null);
 const connModalOpen = ref(false);
 const reconcileModalVersionId = ref<string | null>(null);
+const cleanupModalOpen = ref(false);
+const cleanupPreview = ref<SnapshotCleanupResponse | null>(null);
+const cleanupModalErr = ref("");
 const syncMonth = ref("");
 const zipInputRef = ref<HTMLInputElement | null>(null);
 const filesInputRef = ref<HTMLInputElement | null>(null);
@@ -460,8 +464,11 @@ async function handleRunAutoSyncNow(): Promise<void> {
 }
 
 function onDocKeydown(ev: KeyboardEvent): void {
-  if (ev.key === "Escape" && reconcileModalVersionId.value) {
+  if (ev.key !== "Escape") return;
+  if (reconcileModalVersionId.value) {
     reconcileModalVersionId.value = null;
+  } else if (cleanupModalOpen.value && busyAction.value !== "cleanup_exec") {
+    cleanupModalOpen.value = false;
   }
 }
 
@@ -639,6 +646,47 @@ async function handleDelete(versionId: string): Promise<void> {
     emit("refresh-all");
   } catch (err) {
     showErr(err, "删除版本失败");
+  } finally {
+    busyAction.value = "";
+  }
+}
+
+async function handleOpenCleanupPreview(): Promise<void> {
+  if (!canWrite.value) return;
+  busyAction.value = "cleanup_preview";
+  cleanupModalErr.value = "";
+  cleanupPreview.value = null;
+  notice.value = null;
+  try {
+    const res = await api.cleanupSnapshots(true);
+    cleanupPreview.value = res;
+    cleanupModalOpen.value = true;
+  } catch (err) {
+    showErr(err, "预览待清理冗余快照失败");
+  } finally {
+    busyAction.value = "";
+  }
+}
+
+async function handleConfirmCleanup(): Promise<void> {
+  if (!canWrite.value || !cleanupPreview.value || cleanupPreview.value.delete_count === 0) return;
+  busyAction.value = "cleanup_exec";
+  cleanupModalErr.value = "";
+  try {
+    const res = await api.cleanupSnapshots(false);
+    cleanupModalOpen.value = false;
+    cleanupPreview.value = null;
+    if (inspectedVersionId.value && res.deleted_version_ids.includes(inspectedVersionId.value)) {
+      inspectedVersionId.value = "";
+    }
+    showOk(
+      res.deleted_count > 0
+        ? `已完成冗余快照清理：共删除 ${res.deleted_count} 份，预计释放 ${fmtSize(res.reclaimed_bytes)}（当前激活版、月度锚点与手工上传包均已完整保留）。`
+        : "未执行删除：所有快照均受保留策略保护。"
+    );
+    emit("refresh-all");
+  } catch (err) {
+    cleanupModalErr.value = err instanceof ApiError ? err.message : "执行冗余快照清理失败";
   } finally {
     busyAction.value = "";
   }
@@ -926,7 +974,19 @@ function onConnSaved(msg: string): void {
       <div class="box">
         <div class="card-h">
           <h2>历史版本快照管理 <span class="pill">{{ props.snapshots.length }} 个</span></h2>
-          <small>点击行可下方查看该版本 24 表清单</small>
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+            <small>点击行可下方查看该版本 24 表清单</small>
+            <button
+              v-if="canWrite"
+              type="button"
+              class="btn"
+              style="height: 28px; padding: 0 10px; font-size: 12px"
+              :disabled="!!busyAction || props.snapshots.length === 0"
+              @click="handleOpenCleanupPreview"
+            >
+              {{ busyAction === "cleanup_preview" ? "扫描中..." : "清理冗余快照" }}
+            </button>
+          </div>
         </div>
         <div class="scroll" style="max-height: 280px">
           <table>
@@ -1266,6 +1326,110 @@ function onConnSaved(msg: string): void {
       </div>
     </div>
 
+    <!-- 冗余快照清理预览弹窗（禁用点击外部遮罩误关） -->
+    <div v-if="cleanupModalOpen && cleanupPreview" class="modal-mask">
+      <div class="modal-card" style="max-width: 780px">
+        <div class="dlg-h">
+          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
+            <h3 style="margin: 0">清理冗余快照预览</h3>
+            <span class="pill" :class="cleanupPreview.delete_count > 0 ? 'warn' : 'ok'">
+              {{
+                cleanupPreview.delete_count > 0
+                  ? `拟清理 ${cleanupPreview.delete_count} 份 · 预计释放 ${fmtSize(cleanupPreview.reclaimable_bytes)}`
+                  : "暂无可清理项"
+              }}
+            </span>
+          </div>
+          <button
+            type="button"
+            class="btn"
+            :disabled="busyAction === 'cleanup_exec'"
+            @click="cleanupModalOpen = false"
+          >
+            关闭
+          </button>
+        </div>
+
+        <div class="dlg-b">
+          <div v-if="cleanupModalErr" class="banner err">{{ cleanupModalErr }}</div>
+
+          <div class="sec-note" style="margin-bottom: 12px">
+            <b>当前保留策略（{{ cleanupPreview.current_month }}）：</b>
+            当月保留最新 <b>{{ cleanupPreview.policy.keep_current_month }}</b> 份完整 24/24 自动采集快照，
+            历史自然月各保留最新 <b>{{ cleanupPreview.policy.keep_history_month }}</b> 份完整锚点，
+            非激活残缺/失败自动采集快照超过 <b>{{ cleanupPreview.policy.incomplete_ttl_days }}</b> 天可清理。
+            <div style="margin-top: 5px">
+              <b>已受防误删保护（共保留 {{ cleanupPreview.keep_count }} 份）：</b>
+              当前激活版 <b>{{ cleanupPreview.protected_summary.active_count }}</b> 份 ·
+              月度锚点/滚动窗口 <b>{{ cleanupPreview.protected_summary.month_anchor_count }}</b> 份 ·
+              手工上传包 <b>{{ cleanupPreview.protected_summary.manual_upload_count }}</b> 份 ·
+              近期残缺草稿 <b>{{ cleanupPreview.protected_summary.recent_incomplete_count }}</b> 份
+              （以上均绝不自动删除）。
+            </div>
+          </div>
+
+          <div v-if="cleanupPreview.candidates.length === 0" class="banner ok" style="margin-bottom: 0">
+            当前暂无可清理的冗余快照，现有 {{ cleanupPreview.total_snapshots }} 份快照均处于保留策略保护范围内。
+          </div>
+
+          <template v-else>
+            <div class="scroll" style="max-height: 300px; border: 1px solid var(--line); border-radius: 8px">
+              <table>
+                <thead>
+                  <tr>
+                    <th style="text-align: left">快照名称</th>
+                    <th>月份</th>
+                    <th>表数</th>
+                    <th>预计释放</th>
+                    <th style="text-align: left">清理原因</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="item in cleanupPreview.candidates"
+                    :key="item.version_id"
+                    :title="`版本编号：${item.version_id} · 入库时间：${fmtDateTimeCn(item.created_at)}`"
+                  >
+                    <td style="text-align: left; font-weight: 600">{{ item.title }}</td>
+                    <td>{{ item.target_month || "—" }}</td>
+                    <td><b>{{ item.parsed_ok_count }}</b> / {{ item.file_count }}</td>
+                    <td>{{ fmtSize(item.size_bytes) }}</td>
+                    <td style="text-align: left; white-space: normal; font-size: 12px; color: var(--muted)">
+                      {{ item.reason }}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </template>
+
+          <div class="cleanup-actions">
+            <button
+              type="button"
+              class="btn"
+              :disabled="busyAction === 'cleanup_exec'"
+              @click="cleanupModalOpen = false"
+            >
+              取消
+            </button>
+            <button
+              v-if="cleanupPreview.candidates.length > 0"
+              type="button"
+              class="btn danger"
+              :disabled="busyAction === 'cleanup_exec'"
+              @click="handleConfirmCleanup"
+            >
+              {{
+                busyAction === "cleanup_exec"
+                  ? "正在清理数据库与原件目录..."
+                  : `确认清理（${cleanupPreview.delete_count} 份 · 释放 ${fmtSize(cleanupPreview.reclaimable_bytes)}）`
+              }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <UpstreamConnModal
       :visible="connModalOpen"
       :existing="defaultConn"
@@ -1504,5 +1668,14 @@ tr.row-selected {
 .dm-ver-select:focus {
   border-color: var(--accent);
   outline: none;
+}
+
+.cleanup-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
 }
 </style>

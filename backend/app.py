@@ -51,6 +51,7 @@ from backend.schemas import (
     SavedViewCreateRequest,
     SavedViewUpdateRequest,
     SharedDerivedUpdateRequest,
+    SnapshotCleanupRequest,
     SnapshotDownloadZipRequest,
     SyncSnapshotResponse,
     TokenResponse,
@@ -559,6 +560,19 @@ def create_backend_app(
             return {"version": ver}
         except (ExcelSecurityError, SnapshotError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    @app.post("/api/v1/snapshots/cleanup")
+    def cleanup_redundant_snapshots(
+        payload: SnapshotCleanupRequest = Body(default_factory=SnapshotCleanupRequest),
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_WRITE)
+        return snap_service.execute_retention_cleanup(
+            dry_run=payload.dry_run,
+            actor_username=user.username,
+            actor_role=user.role,
+            trigger="manual",
+        )
 
     @app.get("/api/v1/snapshots")
     def list_snapshots(

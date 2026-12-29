@@ -32,6 +32,7 @@ import type {
   RuleStoresResponse,
   SavedViewRecord,
   SavedViewSpec,
+  SnapshotCleanupResponse,
   SnapshotVersion,
   StoreDetailResponse,
   TokenResponse,
@@ -290,6 +291,12 @@ export const api = {
   deleteSnapshot: (versionId: string) =>
     requestJson<{ deleted: boolean; version_id: string }>(`/api/v1/snapshots/${encodeURIComponent(versionId)}`, {
       method: "DELETE"
+    }),
+
+  cleanupSnapshots: (dryRun = true) =>
+    requestJson<SnapshotCleanupResponse>("/api/v1/snapshots/cleanup", {
+      method: "POST",
+      body: JSON.stringify({ dry_run: dryRun })
     }),
 
   recomputeSnapshot: (versionId: string) =>
