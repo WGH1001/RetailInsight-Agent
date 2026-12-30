@@ -458,8 +458,8 @@ console.log("API_HTML_ERROR_OK");
     assert 'name: "万元"' in ma_txt
     assert "min: xMin" in ma_txt
 
-    # 3. 容器 4g 内存与 UVICORN_WORKERS 默认 2 配置 + APP_VERSION=1.0.2
-    assert APP_VERSION == "1.0.2"
+    # 3. 容器 4g 内存与 UVICORN_WORKERS 默认 2 配置 + APP_VERSION=1.0.3
+    assert APP_VERSION == "1.0.3"
     compose_txt = (_REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     assert "mem_limit: 4g" in compose_txt
     assert "UVICORN_WORKERS: ${UVICORN_WORKERS:-2}" in compose_txt

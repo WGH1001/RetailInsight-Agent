@@ -1,16 +1,21 @@
-# 新服务器部署手册（Debian 12 · 公司内网 · RetailInsight-Agent V1.0.2）
+# 新服务器部署手册（Debian 12 · 公司内网 · RetailInsight-Agent V1.0.3）
 
-> 当前发版版本：**1.0.2**（`APP_VERSION="1.0.2"`；离线包 `retailinsight-deploy-1.0.2.tar.gz`，镜像 `retailinsight-app:1.0.2`、`retailinsight-nginx:1.0.2` + `postgres:16.8-alpine`）。
+> 当前发版版本：**1.0.3**（`APP_VERSION="1.0.3"`；离线包 `retailinsight-deploy-1.0.3.tar.gz`，镜像 `retailinsight-app:1.0.3`、`retailinsight-nginx:1.0.3` + `postgres:16.8-alpine`）。
 >
 > 适用场景：公司分配一台全新 IP 的最小化 Debian 12（x86_64）虚拟机/物理机，离线部署 **RetailInsight-Agent（零售经营数据分析智能体）** 三容器应用（`postgres` + `app` + `nginx`）；同时涵盖跨机对接上游行者 `WebOperon V1.1.1+`、换目录带数据无损升级、SQLite 迁入 PostgreSQL 16、日常备份恢复与 3 分钟快速回退 SOP。
 >
 > 端口与单编排口径：本项目全环境统一使用**单个 `docker-compose.yml` + `.env`**（不拆分 `docker-compose.prod.yml`）。独立内网服务器运行 `./install.sh` 时自动将入口端口 `NGINX_HTTP_PORT` 写为 **80**（支持 `--port <端口>` 调整）；PostgreSQL 始终仅绑定 **`127.0.0.1:${POSTGRES_PORT:-15435}:5432`**（严禁暴露 `0.0.0.0`）；全局严禁分配禁用端口 **8081**（VMware NAT）。Debian 12 默认在 `root` 会话下直接执行 `./install.sh` / `./ctl.sh`，**无需加 `sudo`**。
 >
-> 本版能力要点（V1.0.2）：
+> 本版能力要点（V1.0.3）：
 > - **基础与口径**：统一单个 `docker-compose.yml` 三容器编排（本机开发默认 Nginx `8085` / PG `15435`，服务器 `./install.sh` 默认入口 `80`）；前端 **「模型配置」** 弹窗加密维护运行时大模型通道与单价；规则工作台 **EC 邀约默认核心 6 类**（金卡/黑金卡常规与 30 天降级 + 即将升级准黑金卡 + 有效休眠生日维护，可自由勾选全部 13 类）；**本月生日顾客默认口径 `4302` 有效休眠**（可切 `4104` 全量）；上游对接 **WebOperon V1.1.1+ 只读 `X-API-Key`** 并支持 **定时自动轮询联动**（SHA-256 幂等去重、新批次自动入库物化激活）。
 > - **性能与并发稳定性（V1.0.1）**：入库即复用解析结果完成一次物化（消除二次解析）；按版本进程内锁 + PostgreSQL 咨询锁防并发重算；`app` 容器默认 `mem_limit: 4g`；uvicorn 支持 `UVICORN_WORKERS`（默认 `2`，定时自动同步通过 PG 咨询锁防多 Worker 重复轮询）。
-> - **大模型与交互精修（V1.0.1）**：简报 / 智能视角 `max_tokens` 放宽至 `8192` / `2048` 适配带思考链内网模型；彻底清洗简报正文 `[Fxxx]` / `[ANMxxx]` 内部编号；表单编辑弹窗禁点遮罩误关；24 表清单支持显式月份下拉切换；网关 `502/504` 中文友好提示；多月趋势页隐藏冗余单月选择器。
-> - **残缺批次防护与草稿清理（V1.0.2 新增）**：跨机拉取行者最新批次默认携带 `complete_only=true`，自动跳过上游残缺或补采中的半成品批次；双重激活护栏——遇到上游半成品/缺表批次或数据库已存在健康 `24/24` 激活版本时，严禁残缺快照自动覆盖看板，统一按非激活草稿留存并在数据管理页弹出黄色提醒；同批次上游补齐 `24/24` 并激活后自动清理旧残缺草稿（含磁盘与事实表）；定时同步调度新增 `partial_blocked` 明确状态提示；手动激活缺表快照增加二次确认。
+> - **大模型与交互精修（V1.0.1）**：简报 / 智能视角 `max_tokens` 放宽至 `8192` / `2048` 适配带思考链内网模型；彻底清洗简报正文 `[Fxxx]` / `[ANMxxx]` 内部编号；表单编辑弹窗禁点遮罩误关；报表清单支持显式月份下拉切换；网关 `502/504` 中文友好提示；多月趋势页隐藏冗余单月选择器。
+> - **残缺批次防护与草稿清理（V1.0.2）**：跨机拉取行者最新批次默认携带 `complete_only=true`，自动跳过上游残缺或补采中的半成品批次；双重激活护栏——遇到上游半成品/缺表批次或数据库已存在健康完整激活版本时，严禁残缺快照自动覆盖看板，统一按非激活草稿留存并在数据管理页弹出黄色提醒；同批次上游补齐并激活后自动清理旧残缺草稿（含磁盘与事实表）；定时同步调度新增 `partial_blocked` 明确状态提示；手动激活缺表快照增加二次确认。
+> - **资产洞察、快照治理与红队加固（V1.0.3 / R10.3～R10.6 新增）**：
+>   - **会员资产年度累计与 `4409` 券发放效率**：新增**年度累计（YTD）储值充值与提货消费金额**，并新增常驻核心模块 **「券发放与核销效率（4409）」**（兼容老 24 表历史快照并优雅提示空态，自动识别 25 表新批次）。
+>   - **快照留存策略与自动/手动预览清理**：数据管理页新增**按月留锚点 + 当月滚动窗口自动与手动预览清理**（生产编排默认开启 `SNAPSHOT_AUTO_CLEANUP_ENABLED=1`，当月留 `5` 份、历史月留 `1` 份、残缺草稿 TTL `3` 天，沿用旧 `.env` 自动生效）。
+>   - **快照检索体验与批量同步历史月**：数据管理页新增**快照激活置顶、按年筛选与多维排序**，以及 **「批量同步历史月」** 弹窗（支持保持当前激活版不变、同批次 `24→25` 表升版自动清理旧副本）。
+>   - **红队安全与并发加固及新功能**：补齐单表下载 / 规则预览 / 汇总脱敏行级隔离、跨进程 PG 写锁与先物化再原子激活、防模型密钥挟持、版本删除彻底清孤儿；新增**多月趋势导出 Excel**、**全角色自助修改密码**与**月度序时时间进度**口径。
 >
 > 核心思路：**公司内网外网受限，系统软件源与 Docker 安装走国内镜像；应用镜像通过离线部署包带走，不在服务器上联网拉取或构建。**
 
@@ -102,12 +107,12 @@ docker --version && docker compose version
 
 ### 2.1 离线部署包目录结构
 
-在开发机执行 `deploy/scripts/build_offline_bundle.ps1` 生成 `dist/retailinsight-deploy-1.0.2.tar.gz` 后上传服务器并解压，顶层目录结构如下：
+在开发机执行 `deploy/scripts/build_offline_bundle.ps1` 生成 `dist/retailinsight-deploy-1.0.3.tar.gz` 后上传服务器并解压，顶层目录结构如下：
 
 ```text
-retailinsight-deploy-1.0.2/
-├── retailinsight-app.tar          # FastAPI 后端镜像（retailinsight-app:1.0.2）
-├── retailinsight-infra.tar        # 基础设施镜像（retailinsight-nginx:1.0.2 + postgres:16.8-alpine）
+retailinsight-deploy-1.0.3/
+├── retailinsight-app.tar          # FastAPI 后端镜像（retailinsight-app:1.0.3）
+├── retailinsight-infra.tar        # 基础设施镜像（retailinsight-nginx:1.0.3 + postgres:16.8-alpine）
 ├── docker-compose.yml             # 统一单编排（固定 name: retailinsight、固定镜像 tag、全绑定目录挂载）
 ├── install.sh                     # 一键安装：生成/核验 .env → 校验 SHA256SUMS → docker load → 启动 → 探活 → 初始化管理员
 ├── ctl.sh                         # 日常运维：status/health/logs/restart/recreate/up/down/backup
@@ -135,13 +140,13 @@ retailinsight-deploy-1.0.2/
 
 ```bash
 # 本地上传部署包至目标服务器（scp 或 MobaXterm 拖拽）
-scp dist/retailinsight-deploy-1.0.2.tar.gz root@<服务器IP>:/opt/retailinsight/
+scp dist/retailinsight-deploy-1.0.3.tar.gz root@<服务器IP>:/opt/retailinsight/
 
 # 服务器解压并一键安装（Debian 12 root 下直接运行，无需 sudo）
 mkdir -p /opt/retailinsight
 cd /opt/retailinsight
-tar -xzf retailinsight-deploy-1.0.2.tar.gz
-cd retailinsight-deploy-1.0.2
+tar -xzf retailinsight-deploy-1.0.3.tar.gz
+cd retailinsight-deploy-1.0.3
 chmod +x install.sh ctl.sh
 
 ./install.sh                  # 默认入口端口 80
@@ -171,7 +176,8 @@ chmod +x install.sh ctl.sh
 | `PII_HASH_SALT` | 顾客 PII 不可逆 HMAC-SHA256 哈希盐值 | 首次入库后保持固定，确保跨批次匿名去重一致 |
 | `NGINX_HTTP_PORT` | Web 入口端口（服务器默认 `80`） | 修改后需同步更新 `CORS_ALLOWED_ORIGINS` 并 `./ctl.sh recreate nginx app` |
 | `CORS_ALLOWED_ORIGINS` | 浏览器访问 Origin 白名单（如 `http://<服务器IP>`） | 必须与实际访问地址一致，否则接口被 CORS 拒绝 |
-| `UVICORN_WORKERS` | 后端 uvicorn 工作进程数（默认 `2`） | 从 `1.0.0` 无损升级沿用旧 `.env` 时自动取默认值 `2`，无需手改；定时自动同步通过 PostgreSQL 咨询锁避免多 Worker 重复轮询；`app` 容器默认 `mem_limit: 4g` |
+| `UVICORN_WORKERS` | 后端 uvicorn 工作进程数（默认 `2`） | 从旧版本无损升级沿用旧 `.env` 时会完整保留既有调优值（如 `3`）；定时自动同步与写入操作通过 PostgreSQL 咨询锁防多 Worker 并发冲突；`app` 容器默认 `mem_limit: 4g` |
+| `SNAPSHOT_AUTO_CLEANUP_ENABLED` / `SNAPSHOT_KEEP_*` / `SNAPSHOT_INCOMPLETE_TTL_DAYS` | 快照按月留锚点与当月滚动窗口自动清理 | 生产编排默认开启（`1` / 当月留 `5` 份 / 历史月留 `1` 份 / 残缺草稿 TTL `3` 天），沿用旧 `.env` 自动生效；绝不删除激活版与手工上传包 |
 | `MODEL_ENV` / `PRIVATE_API_KEY` | 大模型默认通道（内网生产为 `prod`）与企业内网网关密钥 | 留空不影响启动（自动降级确定性简报）；亦可登录后直接在网页 **「模型配置」** 弹窗加密维护 |
 | `STRICT_INNER_MODEL_ONLY` / `INNER_LLM_HOST_WHITELIST` | 严格内网模型隔离（服务器生产默认 `true`）与自定义域名白名单 | 为 `true` 时硬拦截非内网模型端点；如需放行经审批的自定义公网模型域名，可将域名填入 `INNER_LLM_HOST_WHITELIST`（逗号分隔）或将 `STRICT_INNER_MODEL_ONLY` 设为 `false`，改后执行 `./ctl.sh recreate app` |
 
@@ -198,7 +204,7 @@ chmod 600 /opt/backup/retailinsight-env-$(date +%F).bak
 ### 2.6 上线验收五连
 
 ```bash
-cd /opt/retailinsight/retailinsight-deploy-1.0.2
+cd /opt/retailinsight/retailinsight-deploy-1.0.3
 
 # ① 三容器均 Up / healthy，且镜像 tag 与发版版本一致
 ./ctl.sh status
@@ -246,12 +252,12 @@ chmod 600 /opt/backup/retailinsight-full-$(date +%F).tgz
 
 ### 3.2 换目录带数据无损升级（保留旧目录用于随时回退）
 
-以下以从 **`retailinsight-deploy-1.0.1`** 无损升级到 **`retailinsight-deploy-1.0.2`** 为例（沿用旧 `.env` 时会完整保留已调优的 `UVICORN_WORKERS=3` 等生产配置，无需手动改写 `.env`）：
+以下以从 **`retailinsight-deploy-1.0.2`** 无损升级到 **`retailinsight-deploy-1.0.3`** 为例（沿用旧 `.env` 时会完整保留已调优的 `UVICORN_WORKERS` 等生产配置，新增的 `SNAPSHOT_AUTO_CLEANUP_ENABLED=1`、`SNAPSHOT_KEEP_CURRENT_MONTH=5`、`SNAPSHOT_KEEP_HISTORY_MONTH=1`、`SNAPSHOT_INCOMPLETE_TTL_DAYS=3` 由单 `docker-compose.yml` 默认值自动生效，无需手改 `.env`）：
 
 ```bash
-OLD_DIR="/opt/retailinsight/retailinsight-deploy-1.0.1"
-NEW_TAR="/opt/retailinsight/retailinsight-deploy-1.0.2.tar.gz"
-NEW_DIR="/opt/retailinsight/retailinsight-deploy-1.0.2"
+OLD_DIR="/opt/retailinsight/retailinsight-deploy-1.0.2"
+NEW_TAR="/opt/retailinsight/retailinsight-deploy-1.0.3.tar.gz"
+NEW_DIR="/opt/retailinsight/retailinsight-deploy-1.0.3"
 
 # 1. 在旧目录做一次 SQL 逻辑备份并优雅停机（严禁运行中直接拷贝 PG 物理文件）
 cd "${OLD_DIR}"

@@ -49,7 +49,7 @@ const PAGE_TITLES: Record<DashboardPageKey | "ai_brief" | "multi_month", string>
   ai_brief: "经营简报与重点关注清单"
 };
 
-const appVersion = ref("1.0.2");
+const appVersion = ref("1.0.3");
 const themeId = ref<ThemeId>(loadSavedTheme());
 const themePreset = computed(() => getThemePreset(themeId.value));
 applyThemeToDom(themeId.value);

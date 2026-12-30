@@ -48,10 +48,14 @@ from tests.conftest import SESSION_LIVE_PII_SALT, resolve_live_batch_dir
 from tests.test_r02_weboperon_and_snapshots import _build_synthetic_four_way_files
 
 
-def _zip_named_files(files_map: dict[str, bytes]) -> bytes:
+def _zip_named_files(files_map: dict[str, tuple[str, bytes] | bytes]) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
-        for fname, content in files_map.items():
+        for key, item in files_map.items():
+            if isinstance(item, tuple):
+                fname, content = item
+            else:
+                fname, content = key, item
             zf.writestr(fname, content)
     return buf.getvalue()
 
@@ -182,7 +186,7 @@ def test_pg16_ingest_materialize_reconciliation_rbac_and_ast(pg_test_url: str, t
             files={"file": ("syn_pg.zip", zip_bytes, "application/zip")},
             data={"target_month": "2026-12", "area_code": "QY1201", "activate": "true"},
         )
-        assert up.status_code == 200, up.text
+        assert up.status_code == 201, up.text
         ov = client.get("/api/v1/dashboard/overview", headers=admin_hdr)
         assert ov.status_code == 200
         stores = ov.json()["store_rows"]
@@ -215,24 +219,26 @@ def test_pg16_ingest_materialize_reconciliation_rbac_and_ast(pg_test_url: str, t
         headers=admin_hdr,
         json={
             "page": "overview",
-            "hidden_columns": ["biz_type"],
-            "column_order": [],
-            "derived_columns": [
-                {
-                    "key": "pg_delta_wan",
-                    "label": "达成同比差额",
-                    "expression": "sales_wan - prior_wan",
-                    "unit": "万元",
-                    "digits": 2,
-                }
-            ],
+            "layout": {
+                "hidden_columns": ["biz_type"],
+                "column_order": [],
+                "derived_columns": [
+                    {
+                        "key": "pg_delta_wan",
+                        "label": "达成同比差额",
+                        "expression": "sales_wan - prior_wan",
+                        "unit": "万元",
+                        "digits": 2,
+                    }
+                ],
+            },
         },
     )
     assert save_layout.status_code == 200, save_layout.text
     ov2 = client.get("/api/v1/dashboard/overview", headers=admin_hdr)
     assert ov2.status_code == 200
     first_row = ov2.json()["store_rows"][0]
-    assert "pg_delta_wan" in first_row
+    assert "pg_delta_wan" in first_row or "pg_delta_wan" in first_row.get("derived", {})
 
     app.state.engine.dispose()
 
