@@ -532,6 +532,27 @@ def create_backend_app(
         except WebOperonClientError as exc:
             raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from None
 
+    @app.get("/api/v1/upstream/available-months")
+    def list_upstream_available_months(
+        connection_name: str | None = Query(default=None),
+        area_code: str | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=500),
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_WRITE)
+        try:
+            return snap_service.list_upstream_available_months(
+                connection_name=connection_name,
+                area_code=area_code,
+                limit=limit,
+            )
+        except SnapshotNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+        except WebOperonAuthError as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from None
+        except WebOperonClientError as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from None
+
     # ------------------------------------------------------------------
     # R09 · 上游自动轮询拉数调度配置与手动立即触发
     # ------------------------------------------------------------------

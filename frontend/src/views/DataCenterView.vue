@@ -6,6 +6,7 @@ import type {
   ReportCatalogItem,
   SnapshotCleanupResponse,
   SnapshotVersion,
+  UpstreamAvailableMonthItem,
   UpstreamConnection,
   UserProfile
 } from "../types";
@@ -40,6 +41,23 @@ const cleanupModalErr = ref("");
 const syncMonth = ref("");
 const zipInputRef = ref<HTMLInputElement | null>(null);
 const filesInputRef = ref<HTMLInputElement | null>(null);
+
+// R10.6: 历史版本快照年份筛选与多维排序（当前激活版永远置顶）
+type SnapshotSortMode = "month_desc" | "created_desc" | "month_asc";
+const snapshotYearFilter = ref<string>("ALL");
+const snapshotSortMode = ref<SnapshotSortMode>("month_desc");
+
+// R10.6: 批量同步上游历史月弹窗状态
+const batchModalOpen = ref(false);
+const batchLoading = ref(false);
+const batchRunning = ref(false);
+const batchModalErr = ref("");
+const batchKeepActive = ref(true);
+const batchMonths = ref<UpstreamAvailableMonthItem[]>([]);
+const batchSelectedJobIds = ref<string[]>([]);
+const batchProgressText = ref("");
+const batchSummaryText = ref("");
+const batchRowStatus = ref<Record<string, { kind: "strip" | "ok" | "warn" | "err"; text: string }>>({});
 
 // R09: 自动同步调度状态与配置草稿
 const autoSyncStatus = ref<AutoSyncStatusResponse | null>(null);
@@ -108,6 +126,66 @@ function systemLabel(sys: string): string {
   if (sys === "ec") return "企微 EC";
   return sys;
 }
+
+function expectedTotalForVersion(v: SnapshotVersion | null | undefined): number {
+  if (!v) return catalog.value.length || 24;
+  return Math.max(24, Number(v.file_count || 0), Number(v.parsed_ok_count || 0));
+}
+
+function versionMonthKey(v: SnapshotVersion): string {
+  return (v.target_month || (v.period_start ? v.period_start.slice(0, 7) : "") || "").trim();
+}
+
+function versionYearKey(v: SnapshotVersion): string {
+  const m = versionMonthKey(v);
+  return /^\d{4}/.test(m) ? m.slice(0, 4) : "";
+}
+
+const availableSnapshotYears = computed<string[]>(() => {
+  const set = new Set<string>();
+  for (const v of props.snapshots) {
+    const y = versionYearKey(v);
+    if (y) set.add(y);
+  }
+  return Array.from(set).sort((a, b) => b.localeCompare(a));
+});
+
+watch(availableSnapshotYears, (years) => {
+  if (snapshotYearFilter.value !== "ALL" && !years.includes(snapshotYearFilter.value)) {
+    snapshotYearFilter.value = "ALL";
+  }
+});
+
+const displayedSnapshots = computed<SnapshotVersion[]>(() => {
+  const yr = snapshotYearFilter.value;
+  const list = yr === "ALL" ? [...props.snapshots] : props.snapshots.filter((v) => versionYearKey(v) === yr);
+  const mode = snapshotSortMode.value;
+  return list.sort((a, b) => {
+    // 当前激活版本永远置顶
+    const actDiff = (b.is_active ? 1 : 0) - (a.is_active ? 1 : 0);
+    if (actDiff !== 0) return actDiff;
+    const ma = versionMonthKey(a);
+    const mb = versionMonthKey(b);
+    const ca = a.created_at || "";
+    const cb = b.created_at || "";
+    if (mode === "created_desc") {
+      const cDiff = cb.localeCompare(ca);
+      if (cDiff !== 0) return cDiff;
+      return mb.localeCompare(ma);
+    }
+    if (mode === "month_asc") {
+      const mDiff = ma.localeCompare(mb);
+      if (mDiff !== 0) return mDiff;
+      return cb.localeCompare(ca);
+    }
+    // 默认：月份倒序（激活置顶）
+    const mDiff = mb.localeCompare(ma);
+    if (mDiff !== 0) return mDiff;
+    const cDiff = cb.localeCompare(ca);
+    if (cDiff !== 0) return cDiff;
+    return (b.version_id || "").localeCompare(a.version_id || "");
+  });
+});
 
 function getReconcileStatus(v: SnapshotVersion | null): ReconcileBadge {
   if (!v) return { label: "暂无数据", short: "无数据", kind: "muted" };
@@ -507,6 +585,8 @@ function onDocKeydown(ev: KeyboardEvent): void {
     reconcileModalVersionId.value = null;
   } else if (cleanupModalOpen.value && busyAction.value !== "cleanup_exec") {
     cleanupModalOpen.value = false;
+  } else if (batchModalOpen.value && !batchRunning.value) {
+    batchModalOpen.value = false;
   }
 }
 
@@ -566,7 +646,7 @@ async function handleSync(): Promise<void> {
       const reused = res.idempotent_reused ? "（同批次文件校验一致，已直接复用）" : "";
       const fb = res.fallback_keys.length ? `，自动单表补拉 ${res.fallback_keys.length} 表` : "";
       showOk(
-        `行者采集同步完成：${formatFriendlyVersionLabel(res.version)}（${res.version.parsed_ok_count}/24 表已就绪${fb}）${reused}`
+        `行者采集同步完成：${formatFriendlyVersionLabel(res.version)}（${res.version.parsed_ok_count}/${expectedTotalForVersion(res.version)} 表已就绪${fb}）${reused}`
       );
     }
     inspectedVersionId.value = res.version.version_id;
@@ -574,6 +654,148 @@ async function handleSync(): Promise<void> {
   } catch (err) {
     showErr(err, "行者采集跨机拉数失败");
   } finally {
+    busyAction.value = "";
+  }
+}
+
+function batchSyncStateBadge(item: UpstreamAvailableMonthItem): { text: string; kind: "ok" | "warn" | "strip" } {
+  if (item.sync_state === "new") return { text: "待拉取", kind: "warn" };
+  if (item.sync_state === "upgradable") {
+    if (item.upstream_report_count >= 25 && item.local_parsed_ok_count < item.upstream_report_count) {
+      return { text: `可升级${item.upstream_report_count}表`, kind: "warn" };
+    }
+    return { text: "可更新批次", kind: "warn" };
+  }
+  return { text: "已同步", kind: "ok" };
+}
+
+const batchPendingStats = computed(() => {
+  let newCnt = 0;
+  let upgCnt = 0;
+  let syncedCnt = 0;
+  for (const m of batchMonths.value) {
+    if (m.sync_state === "new") newCnt += 1;
+    else if (m.sync_state === "upgradable") upgCnt += 1;
+    else syncedCnt += 1;
+  }
+  return { newCnt, upgCnt, syncedCnt };
+});
+
+function toggleBatchJob(jobId: string): void {
+  if (batchRunning.value) return;
+  if (batchSelectedJobIds.value.includes(jobId)) {
+    batchSelectedJobIds.value = batchSelectedJobIds.value.filter((x) => x !== jobId);
+  } else {
+    batchSelectedJobIds.value = [...batchSelectedJobIds.value, jobId];
+  }
+}
+
+function selectBatchPendingOrUpgradable(): void {
+  if (batchRunning.value) return;
+  batchSelectedJobIds.value = batchMonths.value
+    .filter((m) => m.sync_state === "new" || m.sync_state === "upgradable")
+    .map((m) => m.job_id);
+}
+
+function clearBatchSelection(): void {
+  if (batchRunning.value) return;
+  batchSelectedJobIds.value = [];
+}
+
+async function loadUpstreamAvailableMonths(autoSelectPending = false): Promise<void> {
+  batchLoading.value = true;
+  batchModalErr.value = "";
+  try {
+    const res = await api.listUpstreamAvailableMonths({ limit: 100 });
+    batchMonths.value = res.months || [];
+    if (autoSelectPending) {
+      batchSelectedJobIds.value = batchMonths.value
+        .filter((m) => m.sync_state === "new" || m.sync_state === "upgradable")
+        .map((m) => m.job_id);
+    } else {
+      const validIds = new Set(batchMonths.value.map((m) => m.job_id));
+      batchSelectedJobIds.value = batchSelectedJobIds.value.filter((id) => validIds.has(id));
+    }
+  } catch (err) {
+    batchModalErr.value = err instanceof ApiError ? err.message : "查询上游可同步月份失败";
+  } finally {
+    batchLoading.value = false;
+  }
+}
+
+async function handleOpenBatchSyncModal(): Promise<void> {
+  batchModalOpen.value = true;
+  batchKeepActive.value = true;
+  batchProgressText.value = "";
+  batchSummaryText.value = "";
+  batchRowStatus.value = {};
+  await loadUpstreamAvailableMonths(true);
+}
+
+async function handleStartBatchSync(): Promise<void> {
+  const chosen = batchMonths.value.filter((m) => batchSelectedJobIds.value.includes(m.job_id));
+  if (!chosen.length || batchRunning.value) return;
+  batchRunning.value = true;
+  busyAction.value = "batch_sync";
+  batchModalErr.value = "";
+  batchSummaryText.value = "";
+  batchRowStatus.value = {};
+
+  let okNew = 0;
+  let okReused = 0;
+  let failCnt = 0;
+
+  try {
+    for (let i = 0; i < chosen.length; i++) {
+      const item = chosen[i];
+      batchProgressText.value = `正在同步 ${i + 1}/${chosen.length}：${item.target_month}（${item.upstream_report_count} 表）...`;
+      batchRowStatus.value = {
+        ...batchRowStatus.value,
+        [item.job_id]: { kind: "strip", text: "同步中..." }
+      };
+      try {
+        const res = await api.syncWebOperon({
+          job_id: item.job_id,
+          target_month: item.target_month,
+          area_code: item.area_code || null,
+          activate: !batchKeepActive.value
+        });
+        const totalShow = expectedTotalForVersion(res.version);
+        if (res.idempotent_reused) {
+          okReused += 1;
+          batchRowStatus.value = {
+            ...batchRowStatus.value,
+            [item.job_id]: { kind: "ok", text: `已是最新（${res.version.parsed_ok_count}/${totalShow} 表）` }
+          };
+        } else {
+          okNew += 1;
+          const actTag = res.version.is_active ? " · 已激活" : "";
+          batchRowStatus.value = {
+            ...batchRowStatus.value,
+            [item.job_id]: { kind: "ok", text: `已入库（${res.version.parsed_ok_count}/${totalShow} 表${actTag}）` }
+          };
+        }
+      } catch (err) {
+        failCnt += 1;
+        const msg = err instanceof ApiError ? err.message : "同步失败";
+        batchRowStatus.value = {
+          ...batchRowStatus.value,
+          [item.job_id]: { kind: "err", text: msg.length > 48 ? `${msg.slice(0, 48)}...` : msg }
+        };
+      }
+    }
+    const keepTip = batchKeepActive.value ? "（当前激活版本保持不变；若所选月份恰为激活版原地升表则自动无缝升级）" : "";
+    batchProgressText.value = "";
+    batchSummaryText.value = `批量同步完成：新入库/升级 ${okNew} 个月，复用 ${okReused} 个月，失败 ${failCnt} 个月${keepTip}。`;
+    if (failCnt === 0) {
+      showOk(batchSummaryText.value);
+    } else {
+      showWarn(batchSummaryText.value);
+    }
+    emit("refresh-all");
+    await loadUpstreamAvailableMonths(false);
+  } finally {
+    batchRunning.value = false;
     busyAction.value = "";
   }
 }
@@ -806,8 +1028,10 @@ function onConnSaved(msg: string): void {
 
       <div class="box kpi">
         <div class="k-lbl">
-          <span>24 表用数与完整性</span>
-          <span class="pill">{{ inspectedVersion?.parsed_ok_count || 0 }} / 24 成功</span>
+          <span>标准表用数与完整性</span>
+          <span class="pill">
+            {{ inspectedVersion?.parsed_ok_count || 0 }} / {{ expectedTotalForVersion(inspectedVersion) }} 成功
+          </span>
         </div>
         <div class="k-val">{{ fmtNum(inspectedStats.totalRows) }}<span class="k-unit">行</span></div>
         <div class="k-sub">
@@ -854,7 +1078,9 @@ function onConnSaved(msg: string): void {
           <span>隐私安全与客资脱敏</span>
           <span class="pill">零明文隐私</span>
         </div>
-        <div class="k-val">{{ inspectedStats.piiCount }} / 24<span class="k-unit">表自动脱敏</span></div>
+        <div class="k-val">
+          {{ inspectedStats.piiCount }} / {{ inspectedVersion ? expectedTotalForVersion(inspectedVersion) : (catalog.length || 24) }}<span class="k-unit">表自动脱敏</span>
+        </div>
         <div class="k-sub"><span>隐私加密脱敏 · 汇总行自动剔除</span></div>
       </div>
     </div>
@@ -908,7 +1134,15 @@ function onConnSaved(msg: string): void {
               :disabled="!canWrite || !defaultConn || !!busyAction"
               @click="handleSync"
             >
-              {{ busyAction === "sync" ? "正在拉取并校验文件完整性..." : "一键拉取行者采集 24 表" }}
+              {{ busyAction === "sync" ? "正在拉取并校验文件完整性..." : "一键拉取行者采集" }}
+            </button>
+            <button
+              type="button"
+              class="btn"
+              :disabled="!canWrite || !defaultConn || !!busyAction"
+              @click="handleOpenBatchSyncModal"
+            >
+              批量同步历史月
             </button>
             <button
               type="button"
@@ -1045,9 +1279,36 @@ function onConnSaved(msg: string): void {
 
       <div class="box">
         <div class="card-h">
-          <h2>历史版本快照管理 <span class="pill">{{ props.snapshots.length }} 个</span></h2>
-          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
-            <small>点击行可下方查看该版本 24 表清单</small>
+          <h2>
+            历史版本快照管理
+            <span class="pill">
+              {{
+                snapshotYearFilter === "ALL"
+                  ? `${props.snapshots.length} 个`
+                  : `${displayedSnapshots.length} / ${props.snapshots.length} 个`
+              }}
+            </span>
+          </h2>
+          <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
+            <select
+              v-model="snapshotYearFilter"
+              class="as-input"
+              aria-label="按年份筛选历史快照"
+              title="按年份筛选历史版本快照"
+            >
+              <option value="ALL">全部年份</option>
+              <option v-for="yr in availableSnapshotYears" :key="yr" :value="yr">{{ yr }} 年</option>
+            </select>
+            <select
+              v-model="snapshotSortMode"
+              class="as-input"
+              aria-label="历史快照排序方式"
+              title="排序方式（当前激活版本始终置顶）"
+            >
+              <option value="month_desc">月份倒序（激活置顶）</option>
+              <option value="created_desc">入库时间倒序（激活置顶）</option>
+              <option value="month_asc">月份正序（激活置顶）</option>
+            </select>
             <button
               v-if="canWrite"
               type="button"
@@ -1074,7 +1335,7 @@ function onConnSaved(msg: string): void {
             </thead>
             <tbody>
               <tr
-                v-for="v in props.snapshots"
+                v-for="v in displayedSnapshots"
                 :key="v.version_id"
                 :style="{
                   background: inspectedVersion?.version_id === v.version_id ? 'var(--tint)' : '',
@@ -1137,9 +1398,13 @@ function onConnSaved(msg: string): void {
                   </button>
                 </td>
               </tr>
-              <tr v-if="props.snapshots.length === 0">
+              <tr v-if="displayedSnapshots.length === 0">
                 <td colspan="6" style="text-align: center; padding: 24px; color: var(--muted)">
-                  暂无数据快照，请先点击左侧一键拉取行者采集或上传 ZIP/Excel
+                  {{
+                    props.snapshots.length === 0
+                      ? "暂无数据快照，请先点击左侧一键拉取行者采集或上传 ZIP/Excel"
+                      : `当前年份（${snapshotYearFilter} 年）暂无快照记录`
+                  }}
                 </td>
               </tr>
             </tbody>
@@ -1148,11 +1413,11 @@ function onConnSaved(msg: string): void {
       </div>
     </div>
 
-    <!-- 底部：选中版本的 24 表标准清单 -->
+    <!-- 底部：选中版本的标准数据源清单 -->
     <div class="box tbl-box">
       <div class="card-h">
         <div class="dm-list-title">
-          <h2>24 表标准数据源清单</h2>
+          <h2>标准数据源清单（{{ inspectedVersion ? expectedTotalForVersion(inspectedVersion) : (catalog.length || 24) }} 表）</h2>
           <select
             v-if="props.snapshots.length > 0"
             class="dm-ver-select"
@@ -1165,7 +1430,7 @@ function onConnSaved(msg: string): void {
             "
             @change="inspectedVersionId = ($event.target as HTMLSelectElement).value"
           >
-            <option v-for="v in props.snapshots" :key="v.version_id" :value="v.version_id">
+            <option v-for="v in displayedSnapshots" :key="v.version_id" :value="v.version_id">
               {{ formatVersionSelectOption(v) }}
             </option>
           </select>
@@ -1333,7 +1598,7 @@ function onConnSaved(msg: string): void {
             <template v-if="reconcileDetail.version.upstream_job_id">
               · 上游批次 <code>{{ reconcileDetail.version.upstream_job_id }}</code>
             </template>
-            · 已成功解析 <b>{{ reconcileDetail.version.parsed_ok_count }} / 24</b> 表）
+            · 已成功解析 <b>{{ reconcileDetail.version.parsed_ok_count }} / {{ expectedTotalForVersion(reconcileDetail.version) }}</b> 表）
           </p>
 
           <h4 class="rec-sec-title">一、核心四方销售核对（高精度 6 位小数）</h4>
@@ -1390,7 +1655,7 @@ function onConnSaved(msg: string): void {
           </table>
           <div v-if="reconcileDetail.ref4406Match === false" class="sec-note" style="margin-top: 8px">
             <b>差额说明：</b>4406 礼品核销门店表附带的「门店总销售额」列受 BI 主题表底层定时刷新时差影响，可能与 2106/4203/2101 等核心销售表存在差异；
-            系统仅将其作为参考交叉提示，不影响 24 表核心经营核算与销售总达成精度。
+            系统仅将其作为参考交叉提示，不影响核心 24 表经营核算与销售总达成精度。
           </div>
 
           <h4 class="rec-sec-title">三、自带汇总行剥离自检</h4>
@@ -1445,7 +1710,7 @@ function onConnSaved(msg: string): void {
 
           <div class="sec-note" style="margin-bottom: 12px">
             <b>当前保留策略（{{ cleanupPreview.current_month }}）：</b>
-            当月保留最新 <b>{{ cleanupPreview.policy.keep_current_month }}</b> 份完整 24/24 自动采集快照，
+            当月保留最新 <b>{{ cleanupPreview.policy.keep_current_month }}</b> 份完整自动采集快照（≥24 核心表），
             历史自然月各保留最新 <b>{{ cleanupPreview.policy.keep_history_month }}</b> 份完整锚点，
             非激活残缺/失败自动采集快照超过 <b>{{ cleanupPreview.policy.incomplete_ttl_days }}</b> 天可清理。
             <div style="margin-top: 5px">
@@ -1513,6 +1778,151 @@ function onConnSaved(msg: string): void {
                 busyAction === "cleanup_exec"
                   ? "正在清理数据库与原件目录..."
                   : `确认清理（${cleanupPreview.delete_count} 份 · 释放 ${fmtSize(cleanupPreview.reclaimable_bytes)}）`
+              }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- R10.6 批量同步上游历史月弹窗（禁用点击外部遮罩误关） -->
+    <div v-if="batchModalOpen" class="modal-mask">
+      <div class="modal-card" style="max-width: 820px">
+        <div class="dlg-h">
+          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
+            <h3 style="margin: 0">批量同步上游历史月</h3>
+            <span v-if="!batchLoading" class="pill">
+              共 {{ batchMonths.length }} 个月 · 待拉取 {{ batchPendingStats.newCnt }} · 可升级 {{ batchPendingStats.upgCnt }} · 已同步 {{ batchPendingStats.syncedCnt }}
+            </span>
+          </div>
+          <button
+            type="button"
+            class="btn"
+            :disabled="batchRunning"
+            @click="batchModalOpen = false"
+          >
+            关闭
+          </button>
+        </div>
+
+        <div class="dlg-b">
+          <div v-if="batchModalErr" class="banner err">{{ batchModalErr }}</div>
+          <div v-if="batchProgressText" class="banner">{{ batchProgressText }}</div>
+          <div v-if="batchSummaryText" class="banner ok">{{ batchSummaryText }}</div>
+
+          <div class="batch-toolbar">
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+              <button
+                type="button"
+                class="btn"
+                style="height: 28px; padding: 0 10px; font-size: 12px"
+                :disabled="batchLoading || batchRunning || batchMonths.length === 0"
+                @click="selectBatchPendingOrUpgradable"
+              >
+                全选待拉取 / 可升级
+              </button>
+              <button
+                type="button"
+                class="btn"
+                style="height: 28px; padding: 0 10px; font-size: 12px"
+                :disabled="batchLoading || batchRunning || batchSelectedJobIds.length === 0"
+                @click="clearBatchSelection"
+              >
+                取消全选
+              </button>
+              <button
+                type="button"
+                class="btn"
+                style="height: 28px; padding: 0 10px; font-size: 12px"
+                :disabled="batchLoading || batchRunning"
+                @click="loadUpstreamAvailableMonths(false)"
+              >
+                刷新上游清单
+              </button>
+            </div>
+            <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600">
+              <input v-model="batchKeepActive" type="checkbox" :disabled="batchRunning" />
+              保持当前激活版本不变（仅入库历史月）
+            </label>
+          </div>
+
+          <div v-if="batchLoading" style="padding: 28px; text-align: center; color: var(--muted)">
+            正在查询上游行者采集可同步月份清单...
+          </div>
+
+          <div v-else-if="batchMonths.length === 0" class="sec-note">
+            上游暂未查询到完整终态采集批次，请先确认上游采集任务已完成。
+          </div>
+
+          <div v-else class="scroll" style="max-height: 340px; border: 1px solid var(--line); border-radius: 8px">
+            <table>
+              <thead>
+                <tr>
+                  <th class="chk-col">选</th>
+                  <th>月份</th>
+                  <th>区域</th>
+                  <th>上游表数</th>
+                  <th>本机状态</th>
+                  <th>上游完成时间</th>
+                  <th>本次同步结果</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="m in batchMonths"
+                  :key="m.job_id"
+                  :class="{ 'row-selected': batchSelectedJobIds.includes(m.job_id) }"
+                  :style="{ cursor: batchRunning ? 'default' : 'pointer' }"
+                  :title="`上游批次：${m.job_id}${m.local_parsed_ok_count ? ` · 本机现有 ${m.local_parsed_ok_count} 表` : ''}`"
+                  @click="toggleBatchJob(m.job_id)"
+                >
+                  <td class="chk-col" @click.stop>
+                    <input
+                      type="checkbox"
+                      :checked="batchSelectedJobIds.includes(m.job_id)"
+                      :disabled="batchRunning"
+                      :aria-label="`勾选 ${m.target_month}`"
+                      @change="toggleBatchJob(m.job_id)"
+                    />
+                  </td>
+                  <td><b>{{ m.target_month }}</b></td>
+                  <td>{{ m.area_code || "—" }}</td>
+                  <td><b>{{ m.upstream_report_count }}</b> 表</td>
+                  <td>
+                    <span class="tag" :class="batchSyncStateBadge(m).kind">{{ batchSyncStateBadge(m).text }}</span>
+                    <span v-if="m.local_is_active" class="tag strip" style="margin-left: 4px">当前激活</span>
+                  </td>
+                  <td>{{ m.created_at ? fmtShortTimeCn(m.created_at) : "—" }}</td>
+                  <td>
+                    <span v-if="batchRowStatus[m.job_id]" class="tag" :class="batchRowStatus[m.job_id].kind">
+                      {{ batchRowStatus[m.job_id].text }}
+                    </span>
+                    <span v-else style="color: var(--muted)">—</span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="cleanup-actions">
+            <button
+              type="button"
+              class="btn"
+              :disabled="batchRunning"
+              @click="batchModalOpen = false"
+            >
+              关闭
+            </button>
+            <button
+              type="button"
+              class="btn primary"
+              :disabled="batchLoading || batchRunning || batchSelectedJobIds.length === 0"
+              @click="handleStartBatchSync"
+            >
+              {{
+                batchRunning
+                  ? "正在逐月同步入库..."
+                  : `开始批量同步（已选 ${batchSelectedJobIds.length} 个月）`
               }}
             </button>
           </div>
@@ -1767,5 +2177,18 @@ tr.row-selected {
   margin-top: 14px;
   padding-top: 12px;
   border-top: 1px solid var(--line);
+}
+
+.batch-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--soft);
+  border: 1px solid var(--line);
 }
 </style>

@@ -592,6 +592,180 @@ class SnapshotService:
             "latest_job_id": jobs[0].get("job_id") if jobs else None,
         }
 
+    def list_upstream_available_months(
+        self,
+        *,
+        connection_name: str | None = None,
+        area_code: str | None = None,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        """R10.6 · 查询上游 WebOperon 完整终态批次并按 (target_month, area_code) 去重比对本机同步状态。"""
+        with Session(self.engine) as session:
+            if connection_name:
+                conn_row = session.execute(
+                    select(UpstreamConnectionORM).where(UpstreamConnectionORM.name == connection_name)
+                ).scalar_one_or_none()
+            else:
+                conn_row = session.execute(
+                    select(UpstreamConnectionORM)
+                    .where(UpstreamConnectionORM.is_enabled.is_(True))
+                    .order_by(UpstreamConnectionORM.is_default.desc(), UpstreamConnectionORM.id.asc())
+                ).scalars().first()
+            resolved_conn_name = conn_row.name if conn_row is not None else (connection_name or "")
+
+        client, default_area = self._build_client_for_connection(connection_name)
+        with client:
+            if client.auth_mode != "api_key":
+                client.login()
+            jobs = client.list_jobs(limit=max(1, min(int(limit), 500)))
+
+        def _as_int(val: Any) -> int:
+            try:
+                return int(val)
+            except (TypeError, ValueError):
+                return 0
+
+        area_filter = (area_code or "").strip()
+
+        # 1. 筛选 status == "completed" 且 success == total > 0 的完整终态批次，按 (target_month, area_code) 取最新 1 份
+        candidates: list[dict[str, Any]] = []
+        for j in jobs:
+            if not isinstance(j, Mapping):
+                continue
+            st = str(j.get("status") or "").strip().lower()
+            if st != "completed":
+                continue
+            summary = j.get("summary") if isinstance(j.get("summary"), Mapping) else {}
+            total = _as_int(j.get("total")) or _as_int(j.get("total_count")) or _as_int(summary.get("total"))
+            success = _as_int(j.get("success")) or _as_int(j.get("success_count")) or _as_int(summary.get("success"))
+            if total <= 0 or success != total:
+                continue
+            jid = str(j.get("job_id") or "").strip()
+            t_month = str(j.get("target_month") or "").strip()[:7]
+            j_area = str(j.get("area_code") or "").strip()
+            if not jid or not t_month:
+                continue
+            if area_filter and j_area and j_area != area_filter:
+                continue
+            ts = str(j.get("finished_at") or j.get("completed_at") or j.get("created_at") or "").strip()
+            candidates.append(
+                {
+                    "target_month": t_month,
+                    "area_code": j_area,
+                    "job_id": jid,
+                    "upstream_report_count": total,
+                    "created_at": ts,
+                }
+            )
+
+        candidates.sort(key=lambda x: (x["created_at"], x["job_id"]), reverse=True)
+        deduped: dict[tuple[str, str], dict[str, Any]] = {}
+        for item in candidates:
+            key = (item["target_month"], item["area_code"])
+            if key not in deduped:
+                deduped[key] = item
+
+        # 2. 读取本地 ready 快照与文件状态（含 parsed_ok_count / file_count / has_4409）
+        with Session(self.engine) as session:
+            local_vers = session.execute(
+                select(DatasetVersionORM)
+                .where(DatasetVersionORM.status == "ready")
+                .order_by(DatasetVersionORM.created_at.desc(), DatasetVersionORM.version_id.desc())
+            ).scalars().all()
+            local_files = session.execute(select(DatasetFileORM)).scalars().all()
+
+        files_by_ver: dict[str, list[DatasetFileORM]] = {}
+        for f in local_files:
+            files_by_ver.setdefault(f.version_id, []).append(f)
+
+        local_infos: list[dict[str, Any]] = []
+        for v in local_vers:
+            flist = files_by_ver.get(v.version_id, [])
+            ok_cnt = sum(1 for f in flist if f.parse_status == "ok")
+            has_4409 = any(f.report_key == "bi_4409_current" and f.parse_status == "ok" for f in flist)
+            mkey = (v.target_month or (v.period_start[:7] if v.period_start else "")).strip()[:7]
+            local_infos.append(
+                {
+                    "version_id": v.version_id,
+                    "target_month": mkey,
+                    "area_code": (v.area_code or "").strip(),
+                    "upstream_job_id": (v.upstream_job_id or "").strip(),
+                    "parsed_ok_count": ok_cnt,
+                    "file_count": len(flist),
+                    "has_4409": has_4409,
+                    "is_active": bool(v.is_active),
+                    "created_at": format_cn_iso(v.created_at),
+                }
+            )
+
+        # 3. 逐月比对判定 sync_state: new | upgradable | synced
+        months_out: list[dict[str, Any]] = []
+        for item in sorted(deduped.values(), key=lambda x: (x["target_month"], x["area_code"]), reverse=True):
+            t_m = item["target_month"]
+            j_area = item["area_code"]
+            jid = item["job_id"]
+            up_cnt = int(item["upstream_report_count"])
+
+            matched_locals = [
+                lv
+                for lv in local_infos
+                if lv["target_month"] == t_m and (not j_area or not lv["area_code"] or lv["area_code"] == j_area)
+            ]
+            if not matched_locals:
+                months_out.append(
+                    {
+                        **item,
+                        "sync_state": "new",
+                        "local_version_id": None,
+                        "local_job_id": None,
+                        "local_parsed_ok_count": 0,
+                        "local_file_count": 0,
+                        "local_has_4409": False,
+                        "local_is_active": False,
+                    }
+                )
+                continue
+
+            # 优先同 job_id 且表数最多、其次表数最多/激活态/最新
+            matched_locals.sort(
+                key=lambda lv: (
+                    1 if lv["upstream_job_id"] == jid else 0,
+                    lv["parsed_ok_count"],
+                    1 if lv["has_4409"] else 0,
+                    1 if lv["is_active"] else 0,
+                    lv["created_at"],
+                ),
+                reverse=True,
+            )
+            best = matched_locals[0]
+            same_job_synced = any(
+                lv["upstream_job_id"] == jid
+                and lv["parsed_ok_count"] >= up_cnt
+                and (up_cnt <= EXPECTED_REPORT_COUNT or lv["has_4409"] or lv["parsed_ok_count"] >= up_cnt)
+                for lv in matched_locals
+            )
+            sync_state = "synced" if same_job_synced else "upgradable"
+            months_out.append(
+                {
+                    **item,
+                    "sync_state": sync_state,
+                    "local_version_id": best["version_id"],
+                    "local_job_id": best["upstream_job_id"] or None,
+                    "local_parsed_ok_count": best["parsed_ok_count"],
+                    "local_file_count": best["file_count"],
+                    "local_has_4409": best["has_4409"],
+                    "local_is_active": best["is_active"],
+                }
+            )
+
+        return {
+            "connection_name": resolved_conn_name,
+            "base_url": client.base_url,
+            "default_area_code": default_area,
+            "total_upstream_jobs": len(jobs),
+            "months": months_out,
+        }
+
     # ------------------------------------------------------------------
     # 跨机拉取 WebOperon 24 表批次并生成不可变快照
     # ------------------------------------------------------------------
@@ -1058,43 +1232,57 @@ class SnapshotService:
                         force=False,
                     )
 
-                # 阶段 C：物化完成后于写锁内原子切换 is_active=True、统一清理同批次残缺草稿并落审计
+                # 阶段 C：物化完成后于写锁内原子切换 is_active=True、同批次升表/残缺草稿统一清理并落审计
                 cleaned_draft_ids: list[str] = []
+                upgraded_replaced_ids: list[str] = []
+                inherited_active_from_upgrade = False
+                core_ok_cnt = len(set(parsed_ok.keys()) & CORE_REPORT_KEYS)
+                new_ok_cnt = len(parsed_ok)
+
                 with Session(self.engine) as session:
                     ver_orm = session.execute(
                         select(DatasetVersionORM).where(DatasetVersionORM.version_id == version_id)
                     ).scalar_one()
-                    if effective_activate:
-                        session.execute(update(DatasetVersionORM).values(is_active=False))
-                        ver_orm.is_active = True
 
-                    # 同批次补齐自动清理残缺草稿：当同一 upstream_job_id 成功入库并激活完整 24/24 核心表时彻底清理旧残缺草稿
-                    core_ok_cnt = len(set(parsed_ok.keys()) & CORE_REPORT_KEYS)
-                    if effective_activate and upstream_job_id and core_ok_cnt >= EXPECTED_REPORT_COUNT:
-                        stale_drafts = session.execute(
+                    # 同批次补齐/升表自动清理：当同一 upstream_job_id 的新完整版本（>=24 核心表）解析表数严格大于同批次旧版
+                    # （如 23->24 补齐残缺草稿，或 24->25 补采 4409 原地升表），彻底清理旧副本；
+                    # 若被替换的旧版恰好是当前激活版，无缝继承激活态避免看板失去激活版本。
+                    if upstream_job_id and ver_status == "ready" and core_ok_cnt >= EXPECTED_REPORT_COUNT:
+                        same_job_others = session.execute(
                             select(DatasetVersionORM).where(
                                 DatasetVersionORM.upstream_job_id == upstream_job_id,
                                 DatasetVersionORM.version_id != version_id,
-                                DatasetVersionORM.is_active.is_(False),
                             )
                         ).scalars().all()
-                        for draft in stale_drafts:
-                            draft_ok_cnt = int(
+                        for old_v in same_job_others:
+                            old_ok_cnt = int(
                                 session.execute(
                                     select(func.count())
                                     .select_from(DatasetFileORM)
                                     .where(
-                                        DatasetFileORM.version_id == draft.version_id,
+                                        DatasetFileORM.version_id == old_v.version_id,
                                         DatasetFileORM.parse_status == "ok",
                                     )
                                 ).scalar_one()
                                 or 0
                             )
-                            if draft_ok_cnt < EXPECTED_REPORT_COUNT:
-                                d_vid = draft.version_id
-                                _purge_version_db_rows(session, d_vid)
-                                cleaned_draft_ids.append(d_vid)
-                                dirs_to_cleanup.append((self.snapshots_root / d_vid).resolve())
+                            is_incomplete_draft = (not old_v.is_active) and (old_ok_cnt < EXPECTED_REPORT_COUNT) and effective_activate
+                            is_strict_upgrade = new_ok_cnt > old_ok_cnt
+                            if is_strict_upgrade or is_incomplete_draft:
+                                if old_v.is_active:
+                                    inherited_active_from_upgrade = True
+                                old_vid = old_v.version_id
+                                _purge_version_db_rows(session, old_vid)
+                                if old_ok_cnt < EXPECTED_REPORT_COUNT:
+                                    cleaned_draft_ids.append(old_vid)
+                                else:
+                                    upgraded_replaced_ids.append(old_vid)
+                                dirs_to_cleanup.append((self.snapshots_root / old_vid).resolve())
+
+                    final_activate = bool(effective_activate or inherited_active_from_upgrade)
+                    if final_activate:
+                        session.execute(update(DatasetVersionORM).values(is_active=False))
+                        ver_orm.is_active = True
 
                     self._audit(
                         session,
@@ -1106,12 +1294,14 @@ class SnapshotService:
                         detail={
                             "source_type": source_type,
                             "upstream_job_id": upstream_job_id,
-                            "parsed_ok_count": len(parsed_ok),
+                            "parsed_ok_count": new_ok_cnt,
                             "parsed_failed_count": failed_count,
                             "reconciliation_passed": bool(recon.get("all_passed")),
-                            "effective_activate": effective_activate,
+                            "effective_activate": final_activate,
+                            "inherited_active_from_upgrade": inherited_active_from_upgrade,
                             "auto_activate_blocked_reason": block_reason or "",
                             "cleaned_incomplete_drafts": cleaned_draft_ids,
+                            "upgraded_replaced_versions": upgraded_replaced_ids,
                             **(dict(extra_audit) if extra_audit else {}),
                         },
                     )
@@ -1131,8 +1321,8 @@ class SnapshotService:
                 # 全自动保留策略静默清理（仅完整 24/24 核心表自动采集激活后触发，异常捕获绝不影响主入库）
                 if (
                     source_type == "weboperon"
-                    and effective_activate
-                    and len(set(parsed_ok.keys()) & CORE_REPORT_KEYS) >= EXPECTED_REPORT_COUNT
+                    and final_activate
+                    and core_ok_cnt >= EXPECTED_REPORT_COUNT
                     and self.settings.snapshot_auto_cleanup_enabled
                 ):
                     try:

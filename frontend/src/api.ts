@@ -36,6 +36,7 @@ import type {
   SnapshotVersion,
   StoreDetailResponse,
   TokenResponse,
+  UpstreamAvailableMonthsResponse,
   UpstreamConnection,
   UpstreamConnectionUpsertPayload,
   UserProfile
@@ -254,6 +255,15 @@ export const api = {
       body: JSON.stringify(connection_name ? { connection_name } : {})
     }),
 
+  listUpstreamAvailableMonths: (opts: { connection_name?: string; area_code?: string; limit?: number } = {}) => {
+    const qs = new URLSearchParams();
+    if (opts.connection_name) qs.set("connection_name", opts.connection_name);
+    if (opts.area_code) qs.set("area_code", opts.area_code);
+    if (opts.limit !== undefined) qs.set("limit", String(opts.limit));
+    const q = qs.toString();
+    return requestJson<UpstreamAvailableMonthsResponse>(`/api/v1/upstream/available-months${q ? `?${q}` : ""}`);
+  },
+
   listSnapshots: (limit = 50) => requestJson<{ versions: SnapshotVersion[] }>(`/api/v1/snapshots?limit=${limit}`),
 
   getSnapshot: (versionId: string) =>
@@ -261,6 +271,7 @@ export const api = {
 
   syncWebOperon: (payload: {
     connection_name?: string | null;
+    job_id?: string | null;
     target_month?: string | null;
     area_code?: string | null;
     force_resync?: boolean;

@@ -168,7 +168,7 @@
   - `GET /health`（数据库 `SELECT 1` 探针 + `version = APP_VERSION`）
   - `POST /api/v1/auth/login`、`GET /api/v1/auth/me`、`POST /api/v1/auth/change-password`（R10.4 全角色自助修改密码，`ChangePasswordRequest(extra="forbid")`）
   - `GET /api/v1/catalog/reports`（返回 24 份标准报表目录）
-  - `GET /api/v1/upstream/connections`（`ADMIN`/`ANALYST`）、`PUT /api/v1/upstream/connections`（仅 `ADMIN`）、`POST /api/v1/upstream/connections/probe`（`ADMIN`/`ANALYST`）
+  - `GET /api/v1/upstream/connections`（`ADMIN`/`ANALYST`）、`PUT /api/v1/upstream/connections`（仅 `ADMIN`）、`POST /api/v1/upstream/connections/probe`（`ADMIN`/`ANALYST`）、`GET /api/v1/upstream/available-months`（R10.6，仅 `ADMIN`/`ANALYST`，查询上游完整终态批次按 `(target_month, area_code)` 去重并比对本机同步状态 `new | upgradable | synced`）
   - `POST /api/v1/snapshots/sync`、`POST /api/v1/snapshots/upload-zip`、`POST /api/v1/snapshots/upload-files`、`POST /api/v1/snapshots/cleanup`（`ADMIN`/`ANALYST`，`SnapshotCleanupRequest(extra="forbid")`，支持 `dry_run: true|false` 预览与一键清理冗余快照）
   - `GET /api/v1/snapshots`、`GET /api/v1/snapshots/{version_id}`（全角色可读，R10.4 对受限运营负责人账号 `scope_supervisors` 非空自动裁剪 `reconciliation` 全区具体销售额与 `area_baselines` 并标注 `scope_masked=True`）、`GET /api/v1/snapshots/{version_id}/files/{report_key}` & `POST /api/v1/snapshots/{version_id}/download-zip`（受限运营负责人账号 `scope_supervisors` 非空一律返回 `403` 防全区原件越权）
   - `POST /api/v1/snapshots/{version_id}/activate`、`DELETE /api/v1/snapshots/{version_id}`（`ADMIN`/`ANALYST`）

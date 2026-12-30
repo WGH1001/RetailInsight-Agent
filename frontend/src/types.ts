@@ -68,6 +68,31 @@ export interface UpstreamConnectionUpsertPayload {
   is_enabled?: boolean;
 }
 
+export type UpstreamMonthSyncState = "new" | "upgradable" | "synced";
+
+export interface UpstreamAvailableMonthItem {
+  target_month: string;
+  area_code: string;
+  job_id: string;
+  upstream_report_count: number;
+  created_at: string;
+  sync_state: UpstreamMonthSyncState;
+  local_version_id: string | null;
+  local_job_id: string | null;
+  local_parsed_ok_count: number;
+  local_file_count: number;
+  local_has_4409: boolean;
+  local_is_active: boolean;
+}
+
+export interface UpstreamAvailableMonthsResponse {
+  connection_name: string;
+  base_url: string;
+  default_area_code: string;
+  total_upstream_jobs: number;
+  months: UpstreamAvailableMonthItem[];
+}
+
 export interface SnapshotFileItem {
   report_key: string;
   filename: string;
