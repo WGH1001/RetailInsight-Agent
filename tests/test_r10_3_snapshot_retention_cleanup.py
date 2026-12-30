@@ -565,7 +565,7 @@ def test_auto_cleanup_triggers_silently_on_complete_24_weboperon_sync(
 
 def test_frontend_cleanup_preview_modal_and_frozen_version() -> None:
     """静态核验数据管理页清理预览弹窗（禁点遮罩误关）与当前冻结版本号不变。"""
-    assert APP_VERSION == "1.0.3"
+    assert APP_VERSION == "1.0.4"
     dc_txt = (_REPO_ROOT / "frontend/src/views/DataCenterView.vue").read_text(encoding="utf-8")
     assert "清理冗余快照" in dc_txt
     assert "handleOpenCleanupPreview" in dc_txt

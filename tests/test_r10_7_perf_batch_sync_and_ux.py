@@ -11,7 +11,7 @@
    - 并发重入返回 `409` 且透出当前 `task_id`
    - 独立 `SnapshotService` 实例（模拟多 Worker）通过 `RuleProfileORM(rule_type="batch_sync_runtime")` 实时读到进度
    - `keep_active=True` 保留当前激活版、逐月耗时 `elapsed_ms` 与状态完整落库
-6. 前端静态契约与冻结版本号 `1.0.3` 守卫
+6. 前端静态契约与版本号 `1.0.4` 守卫
 """
 from __future__ import annotations
 
@@ -745,10 +745,10 @@ def test_cross_worker_async_batch_sync_202_409_rbac_and_persistence(
 
 
 def test_r10_7_frontend_static_contracts_and_frozen_version() -> None:
-    """校验 R10.7 前端多月分组下拉、顶栏进度胶囊、收起后台运行、口径说明与冻结版本号 1.0.3。"""
-    assert APP_VERSION == "1.0.3"
+    """校验 R10.7 前端多月分组下拉、顶栏进度胶囊、收起后台运行、口径说明与版本号 1.0.4。"""
+    assert APP_VERSION == "1.0.4"
     pkg = json.loads((_REPO_ROOT / "frontend/package.json").read_text(encoding="utf-8"))
-    assert pkg["version"] == "1.0.3"
+    assert pkg["version"] == "1.0.4"
 
     mm_src = (_REPO_ROOT / "frontend/src/views/MultiMonthTrendPage.vue").read_text(encoding="utf-8")
     for tok in (

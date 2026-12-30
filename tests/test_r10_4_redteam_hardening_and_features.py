@@ -1168,9 +1168,9 @@ def test_plan_b3_time_pace_benchmark_and_anomaly_switch(tmp_path: Path) -> None:
 # 前端改动静态契约核验与版本冻结守卫
 # ======================================================================
 def test_r10_4_frontend_static_contracts_and_version_frozen() -> None:
-    assert APP_VERSION == "1.0.3"
+    assert APP_VERSION == "1.0.4"
     pkg_json = json.loads((_REPO_ROOT / "frontend/package.json").read_text(encoding="utf-8"))
-    assert pkg_json["version"] == "1.0.3"
+    assert pkg_json["version"] == "1.0.4"
 
     # 表单弹窗 ChangePasswordModal 严禁点击外部遮罩关闭
     cp_modal = (_REPO_ROOT / "frontend/src/components/ChangePasswordModal.vue").read_text(encoding="utf-8")

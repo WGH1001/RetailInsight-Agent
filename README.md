@@ -1,6 +1,6 @@
 # RetailInsight-Agent · 零售经营数据分析智能体
 
-> 当前发版版本：**v1.0.3**（`backend/version.py` 单一事实源；离线部署包 `retailinsight-deploy-1.0.3.tar.gz`，镜像 `retailinsight-app:1.0.3` / `retailinsight-nginx:1.0.3`）
+> 当前发版版本：**v1.0.4**（`backend/version.py` 单一事实源；离线部署包 `retailinsight-deploy-1.0.4.tar.gz`，镜像 `retailinsight-app:1.0.4` / `retailinsight-nginx:1.0.4`）
 >
 > 定位：面向区域零售经营场景的下游确定性数据分析与智能洞察系统，采用“**双智能体解耦 + 一机一智能体**”企业内网架构：
 > - **上游采集智能体**：`WebOperon-Agent`（V1.1.1+，W35.8 封板 24 表批量直采与只读 `X-API-Key` 接口）；
@@ -106,8 +106,8 @@ powershell -ExecutionPolicy Bypass -File scripts/dev_env.ps1 -Action down
 请详见完整运维手册：[新服务器部署手册_内网Debian12.md](docs/新服务器部署手册_内网Debian12.md)。核心步骤：
 
 ```bash
-tar -xzf retailinsight-deploy-1.0.3.tar.gz
-cd retailinsight-deploy-1.0.3
+tar -xzf retailinsight-deploy-1.0.4.tar.gz
+cd retailinsight-deploy-1.0.4
 chmod +x install.sh ctl.sh
 ./install.sh                  # 自动设入口 80、生成高熵密钥、校验 SHA256SUMS、载入离线镜像并初始化管理员
 ./ctl.sh health               # 查看三容器状态与 /health 版本号/PG方言

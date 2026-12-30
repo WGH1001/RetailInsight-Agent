@@ -440,9 +440,9 @@ def test_same_job_upgrade_24_to_25_cleans_old_version_and_preserves_or_inherits_
 
 def test_r10_6_frontend_static_contracts_and_version_frozen() -> None:
     """静态核验数据管理页年份筛选/多维排序/激活置顶、批量同步历史月弹窗（禁点遮罩）及动态 24/25 表文案对齐。"""
-    assert APP_VERSION == "1.0.3"
+    assert APP_VERSION == "1.0.4"
     pkg = json.loads((_REPO_ROOT / "frontend/package.json").read_text(encoding="utf-8"))
-    assert pkg["version"] == "1.0.3"
+    assert pkg["version"] == "1.0.4"
 
     dc_vue = (_REPO_ROOT / "frontend/src/views/DataCenterView.vue").read_text(encoding="utf-8")
     # 1. 快照年份筛选、多维排序与激活置顶

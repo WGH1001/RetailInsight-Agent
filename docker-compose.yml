@@ -29,7 +29,7 @@ services:
       start_period: 10s
 
   app:
-    image: retailinsight-app:1.0.3
+    image: retailinsight-app:1.0.4
     container_name: retailinsight-app
     build:
       context: .
@@ -80,7 +80,7 @@ services:
       start_period: 20s
 
   nginx:
-    image: retailinsight-nginx:1.0.3
+    image: retailinsight-nginx:1.0.4
     container_name: retailinsight-nginx
     build:
       context: .

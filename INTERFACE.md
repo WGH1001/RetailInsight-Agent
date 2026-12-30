@@ -6,7 +6,7 @@
 
 ## 1. `backend/version.py`（R01）
 
-- `APP_VERSION: str = "1.0.3"`（应用唯一版本号事实源，日常开发冻结，仅正式发版递增；v1.0.3 正式发版）
+- `APP_VERSION: str = "1.0.4"`（应用唯一版本号事实源，日常开发冻结，仅正式发版递增；v1.0.4 正式发版）
 
 ## 2. `core/settings.py`（R01）
 

@@ -688,9 +688,9 @@ def test_optional_4409_does_not_break_24_table_guard_and_blocks_23_core_plus_440
 
 def test_r10_5_frontend_static_contracts_and_version_frozen() -> None:
     """静态核验会员资产页 YTD、4409 常驻模块与优雅空态提示及版本号冻结。"""
-    assert APP_VERSION == "1.0.3"
+    assert APP_VERSION == "1.0.4"
     pkg = json.loads((_REPO_ROOT / "frontend/package.json").read_text(encoding="utf-8"))
-    assert pkg["version"] == "1.0.3"
+    assert pkg["version"] == "1.0.4"
 
     ma_vue = (_REPO_ROOT / "frontend/src/views/MemberAssetsPage.vue").read_text(encoding="utf-8")
     assert "年度累计" in ma_vue
