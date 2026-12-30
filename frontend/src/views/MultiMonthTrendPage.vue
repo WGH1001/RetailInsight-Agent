@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { EChartsCoreOption } from "echarts";
 import { api, ApiError } from "../api";
 import type { ThemePreset } from "../themes";
-import type { FilterState, MultiMonthTrendResponse } from "../types";
+import type { FilterState, MultiMonthOption, MultiMonthPoint, MultiMonthTrendResponse } from "../types";
 import { fmtNum, fmtPct, fmtSignedPct, fmtWan, yoyClass } from "../utils/format";
 import EChartBox from "../components/EChartBox.vue";
 
@@ -23,10 +23,149 @@ const emit = defineEmits<{
 const loading = ref(false);
 const exporting = ref(false);
 const errorMsg = ref("");
-const data = ref<MultiMonthTrendResponse | null>(null);
+const rawData = ref<MultiMonthTrendResponse | null>(null);
 const selectedMonths = ref<string[]>([]);
 const knownAvailableMonths = ref<string[]>([]);
 const pendingReload = ref(false);
+
+// R10.7: 年份分组多选下拉开关与外部点击 / ESC 收起
+const dropdownOpen = ref(false);
+const pickerWrapRef = ref<HTMLDivElement | null>(null);
+
+function isNextCalendarMonth(prevYm: string, currYm: string): boolean {
+  if (!prevYm || !currYm || prevYm.length < 7 || currYm.length < 7) return false;
+  const py = Number(prevYm.slice(0, 4));
+  const pm = Number(prevYm.slice(5, 7));
+  const cy = Number(currYm.slice(0, 4));
+  const cm = Number(currYm.slice(5, 7));
+  if (!Number.isFinite(py) || !Number.isFinite(pm) || !Number.isFinite(cy) || !Number.isFinite(cm)) return false;
+  return (cy === py && cm === pm + 1) || (cy === py + 1 && pm === 12 && cm === 1);
+}
+
+function sameMonthSet(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  const setB = new Set(b);
+  return a.every((m) => setB.has(m));
+}
+
+const availableMonths = computed<MultiMonthOption[]>(() => rawData.value?.available_months || []);
+const availableMonthKeys = computed<string[]>(() => availableMonths.value.map((m) => m.month));
+
+interface YearMonthGroup {
+  year: string;
+  months: MultiMonthOption[];
+  selectedCount: number;
+  allSelected: boolean;
+}
+
+const yearGroups = computed<YearMonthGroup[]>(() => {
+  const byYear = new Map<string, MultiMonthOption[]>();
+  const selSet = new Set(selectedMonths.value);
+  for (const opt of availableMonths.value) {
+    const yr = /^\d{4}/.test(opt.month) ? opt.month.slice(0, 4) : "其他";
+    const list = byYear.get(yr);
+    if (list) list.push(opt);
+    else byYear.set(yr, [opt]);
+  }
+  return Array.from(byYear.entries())
+    .sort((a, b) => b[0].localeCompare(a[0]))
+    .map(([year, months]) => {
+      const sorted = [...months].sort((x, y) => x.month.localeCompare(y.month));
+      const selectedCount = sorted.filter((m) => selSet.has(m.month)).length;
+      return {
+        year,
+        months: sorted,
+        selectedCount,
+        allSelected: sorted.length > 0 && selectedCount === sorted.length
+      };
+    });
+});
+
+const latestYearKey = computed<string>(() => (yearGroups.value.length > 0 ? yearGroups.value[0].year : ""));
+
+const presetMonths = computed(() => {
+  const all = availableMonthKeys.value;
+  const last3 = all.slice(-3);
+  const last6 = all.slice(-6);
+  const yr = latestYearKey.value;
+  const fullYear = yr ? all.filter((m) => m.startsWith(`${yr}-`)) : [...all];
+  return { last3, last6, fullYear, all };
+});
+
+const activePresetKey = computed<"" | "3m" | "6m" | "year" | "all">(() => {
+  const cur = selectedMonths.value;
+  if (!cur.length) return "";
+  if (yearGroups.value.length > 1 && sameMonthSet(cur, presetMonths.value.all)) return "all";
+  if (sameMonthSet(cur, presetMonths.value.fullYear)) return "year";
+  if (presetMonths.value.last6.length >= 4 && sameMonthSet(cur, presetMonths.value.last6)) return "6m";
+  if (presetMonths.value.last3.length >= 1 && sameMonthSet(cur, presetMonths.value.last3)) return "3m";
+  return "";
+});
+
+// R10.7: 前端纯本地即时裁剪与相邻月 MoM / 汇总重算（切换月份零网络等待）
+const displaySeries = computed<MultiMonthPoint[]>(() => {
+  const base = rawData.value?.series || [];
+  if (!base.length) return [];
+  const selSet = new Set(selectedMonths.value);
+  const filtered = selSet.size > 0 ? base.filter((p) => selSet.has(p.month)) : [...base];
+  return filtered.map((pt, idx) => {
+    const prev = idx > 0 ? filtered[idx - 1] : null;
+    const isAdj = prev !== null && isNextCalendarMonth(prev.month, pt.month);
+    if (isAdj) {
+      // rawData 拉取了全量可用月，相邻自然月直接复用后端 Decimal 精确 MoM，保证与后端零浮点偏差
+      return { ...pt };
+    }
+    return {
+      ...pt,
+      sales_mom_pct: null,
+      completion_mom_pp: null,
+      mall_mom_pct: null,
+      wecom_mom_pp: null,
+      recharge_mom_pct: null,
+      points_digestion_mom_pp: null
+    };
+  });
+});
+
+const displaySummary = computed(() => {
+  const pts = displaySeries.value;
+  const raw = rawData.value;
+  if (!raw) return null;
+  if (!pts.length) return raw.summary;
+  const latest = pts[pts.length - 1];
+  const prev = pts.length >= 2 ? pts[pts.length - 2] : null;
+  const cumCents = pts.reduce((acc, p) => acc + Math.round((Number(p.sales_wan) || 0) * 100), 0);
+  const cumWan = cumCents / 100;
+  const avgWan = Number((cumWan / pts.length).toFixed(2));
+  const isSingle = pts.length === 1;
+  let singleHint = "";
+  if (isSingle) {
+    if ((raw.available_months?.length || 0) <= 1) {
+      singleHint =
+        raw.summary.single_month_hint ||
+        `当前库内仅有 1 个月份快照（${latest.month}），已展示当月基线指标；后续同步更多月份快照后即可自动生成跨月环比趋势。`;
+    } else {
+      singleHint = `当前仅勾选了 1 个月份（${latest.month}），如需查看月环比趋势请在上方「对比月份」选择器中勾选多个月份。`;
+    }
+  }
+  return {
+    month_count: pts.length,
+    is_single_month: isSingle,
+    single_month_hint: singleHint,
+    latest_month: latest.month,
+    prev_month: prev ? prev.month : null,
+    latest_sales_wan: latest.sales_wan,
+    latest_sales_mom_pct: latest.sales_mom_pct,
+    latest_sales_yoy_pct: latest.sales_yoy_pct,
+    latest_completion_rate_pct: latest.completion_rate_pct,
+    latest_completion_mom_pp: latest.completion_mom_pp,
+    latest_mall_wan: latest.mall_sales_wan,
+    latest_mall_mom_pct: latest.mall_mom_pct,
+    latest_mall_share_pct: latest.mall_share_pct,
+    cumulative_sales_wan: cumWan,
+    avg_monthly_sales_wan: avgWan
+  };
+});
 
 async function loadTrend(syncSelection = false): Promise<void> {
   loading.value = true;
@@ -36,26 +175,24 @@ async function loadTrend(syncSelection = false): Promise<void> {
       selectedMonths.value.length === 0 ||
       (knownAvailableMonths.value.length > 0 &&
         knownAvailableMonths.value.every((m) => selectedMonths.value.includes(m)));
-    const reqMonths = syncSelection && hadAllSelected ? [] : selectedMonths.value;
-    const res = await api.getMultiMonthTrend({ ...props.filterState }, reqMonths);
+    // 一次性向后端获取当前全局筛选下的全部可用月聚合序列，后续增减月份全部纯前端即时计算
+    const res = await api.getMultiMonthTrend({ ...props.filterState }, []);
     const availList = (res.available_months || []).map((m) => m.month);
     const availSet = new Set(availList);
     knownAvailableMonths.value = availList;
 
     if (syncSelection && hadAllSelected) {
-      selectedMonths.value = [...(res.meta.selected_months || availList)];
-    } else if (selectedMonths.value.length === 0 && res.meta.selected_months.length > 0) {
-      selectedMonths.value = [...res.meta.selected_months];
+      selectedMonths.value = [...availList];
+    } else if (selectedMonths.value.length === 0 && availList.length > 0) {
+      selectedMonths.value = [...availList];
     } else if (selectedMonths.value.length > 0) {
       const pruned = selectedMonths.value.filter((m) => availSet.has(m));
-      if (pruned.length !== selectedMonths.value.length) {
-        selectedMonths.value = pruned.length > 0 ? pruned : [...(res.meta.selected_months || availList)];
-      }
+      selectedMonths.value = pruned.length > 0 ? pruned : [...availList];
     }
 
-    data.value = res;
+    rawData.value = res;
     emit("matched-count", res.meta.matched_store_count);
-    emit("months-changed", res.meta.selected_months || []);
+    emit("months-changed", [...selectedMonths.value]);
   } catch (err) {
     errorMsg.value = err instanceof ApiError ? err.message : "加载多月历史趋势失败";
   } finally {
@@ -64,7 +201,7 @@ async function loadTrend(syncSelection = false): Promise<void> {
 }
 
 async function handleExportXlsx(): Promise<void> {
-  if (!data.value) return;
+  if (!rawData.value || displaySeries.value.length === 0) return;
   exporting.value = true;
   errorMsg.value = "";
   try {
@@ -75,6 +212,14 @@ async function handleExportXlsx(): Promise<void> {
     exporting.value = false;
   }
 }
+
+watch(
+  selectedMonths,
+  (ms) => {
+    emit("months-changed", [...ms]);
+  },
+  { deep: true }
+);
 
 watch(
   () => [
@@ -111,12 +256,25 @@ watch(
 watch(
   () => props.active,
   (isNowActive) => {
-    if (isNowActive && (pendingReload.value || !data.value)) {
+    if (!isNowActive) {
+      dropdownOpen.value = false;
+      return;
+    }
+    if (pendingReload.value || !rawData.value) {
       pendingReload.value = false;
       void loadTrend(true);
     }
   }
 );
+
+function applyPreset(kind: "3m" | "6m" | "year" | "all"): void {
+  const p = presetMonths.value;
+  if (kind === "3m" && p.last3.length) selectedMonths.value = [...p.last3];
+  else if (kind === "6m" && p.last6.length) selectedMonths.value = [...p.last6];
+  else if (kind === "year" && p.fullYear.length) selectedMonths.value = [...p.fullYear];
+  else if (kind === "all" && p.all.length) selectedMonths.value = [...p.all];
+  dropdownOpen.value = false;
+}
 
 function toggleMonth(month: string): void {
   const cur = [...selectedMonths.value];
@@ -126,14 +284,63 @@ function toggleMonth(month: string): void {
   } else {
     selectedMonths.value = [...cur, month].sort();
   }
-  void loadTrend();
+}
+
+function toggleYearGroup(group: YearMonthGroup): void {
+  const groupKeys = group.months.map((m) => m.month);
+  const groupSet = new Set(groupKeys);
+  if (group.allSelected) {
+    const remaining = selectedMonths.value.filter((m) => !groupSet.has(m));
+    if (remaining.length > 0) {
+      selectedMonths.value = remaining;
+    } else if (groupKeys.length > 0) {
+      // 若取消本年将导致全空，则保留该年最新 1 个月
+      selectedMonths.value = [groupKeys[groupKeys.length - 1]];
+    }
+  } else {
+    const merged = new Set([...selectedMonths.value, ...groupKeys]);
+    selectedMonths.value = Array.from(merged).sort();
+  }
 }
 
 function selectAllMonths(): void {
-  if (!data.value) return;
-  selectedMonths.value = data.value.available_months.map((m) => m.month);
-  void loadTrend();
+  if (!availableMonthKeys.value.length) return;
+  selectedMonths.value = [...availableMonthKeys.value];
 }
+
+function keepLatestOnly(): void {
+  const all = availableMonthKeys.value;
+  if (!all.length) return;
+  selectedMonths.value = [all[all.length - 1]];
+}
+
+function formatMonthShort(ym: string): string {
+  const m = ym.match(/^\d{4}-(\d{2})$/);
+  return m ? `${Number(m[1])}月` : ym;
+}
+
+function onDocClick(ev: MouseEvent): void {
+  if (!dropdownOpen.value) return;
+  const target = ev.target as Node;
+  if (pickerWrapRef.value?.contains(target)) return;
+  dropdownOpen.value = false;
+}
+
+function onDocKeydown(ev: KeyboardEvent): void {
+  if (ev.key === "Escape" && dropdownOpen.value) {
+    dropdownOpen.value = false;
+  }
+}
+
+onMounted(() => {
+  document.addEventListener("click", onDocClick);
+  document.addEventListener("keydown", onDocKeydown);
+});
+
+onBeforeUnmount(() => {
+  document.removeEventListener("click", onDocClick);
+  document.removeEventListener("keydown", onDocKeydown);
+});
 
 function fmtSignedPp(val: number | null): string {
   if (val === null || val === undefined) return "—";
@@ -142,7 +349,7 @@ function fmtSignedPp(val: number | null): string {
 }
 
 const salesComboOption = computed<EChartsCoreOption>(() => {
-  const pts = data.value?.series || [];
+  const pts = displaySeries.value;
   const t = props.theme;
   return {
     tooltip: {
@@ -225,7 +432,7 @@ const salesComboOption = computed<EChartsCoreOption>(() => {
 });
 
 const onlineAssetsOption = computed<EChartsCoreOption>(() => {
-  const pts = data.value?.series || [];
+  const pts = displaySeries.value;
   const t = props.theme;
   return {
     tooltip: {
@@ -316,43 +523,128 @@ const onlineAssetsOption = computed<EChartsCoreOption>(() => {
   <div>
     <div v-if="errorMsg" class="banner err">{{ errorMsg }}</div>
 
-    <div v-if="loading && !data" class="box empty-state">正在聚合跨月经营快照数据...</div>
+    <div v-if="loading && !rawData" class="box empty-state">正在聚合跨月经营快照数据...</div>
 
-    <template v-else-if="data">
+    <template v-else-if="rawData && displaySummary">
       <!-- 单月基线友好提示 -->
-      <div v-if="data.summary.is_single_month && data.summary.single_month_hint" class="banner">
-        {{ data.summary.single_month_hint }}
+      <div v-if="displaySummary.is_single_month && displaySummary.single_month_hint" class="banner">
+        {{ displaySummary.single_month_hint }}
       </div>
 
-      <!-- 对比月份勾选条 -->
+      <!-- R10.7 紧凑月份选择器：快捷胶囊 + 年份分组多选下拉 -->
       <div class="box mm-picker">
-        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
-          <b style="font-size: 13px">对比月份：</b>
-          <label
-            v-for="m in data.available_months"
-            :key="m.month"
-            class="mm-chip"
-            :class="{ on: selectedMonths.includes(m.month) }"
-            :title="`代表版本：${m.title || m.version_id}（${m.period_start}～${m.period_end}）`"
-          >
-            <input
-              type="checkbox"
-              :checked="selectedMonths.includes(m.month)"
-              @change="toggleMonth(m.month)"
-            />
-            <span>{{ m.month }}</span>
-            <small v-if="m.is_active">当前</small>
-          </label>
-          <button
-            v-if="data.available_months.length > selectedMonths.length"
-            type="button"
-            class="btn"
-            style="height: 26px; padding: 0 10px; font-size: 12px"
-            @click="selectAllMonths"
-          >
-            全选月份
-          </button>
+        <div class="mm-left">
+          <div class="mm-presets" role="group" aria-label="快捷时间范围">
+            <button
+              type="button"
+              class="mm-preset"
+              :class="{ on: activePresetKey === '3m' }"
+              :disabled="availableMonths.length === 0"
+              @click="applyPreset('3m')"
+            >
+              近 3 月
+            </button>
+            <button
+              type="button"
+              class="mm-preset"
+              :class="{ on: activePresetKey === '6m' }"
+              :disabled="availableMonths.length === 0"
+              @click="applyPreset('6m')"
+            >
+              近 6 月
+            </button>
+            <button
+              type="button"
+              class="mm-preset"
+              :class="{ on: activePresetKey === 'year' }"
+              :disabled="availableMonths.length === 0"
+              :title="latestYearKey ? `选择 ${latestYearKey} 年全部可用月份` : '选择全年可用月份'"
+              @click="applyPreset('year')"
+            >
+              全年
+            </button>
+            <button
+              v-if="yearGroups.length > 1"
+              type="button"
+              class="mm-preset"
+              :class="{ on: activePresetKey === 'all' }"
+              @click="applyPreset('all')"
+            >
+              全部
+            </button>
+          </div>
+
+          <div ref="pickerWrapRef" class="mm-drop-wrap">
+            <button
+              type="button"
+              class="mm-drop-trigger"
+              :class="{ open: dropdownOpen }"
+              :aria-expanded="dropdownOpen"
+              aria-haspopup="dialog"
+              @click.stop="dropdownOpen = !dropdownOpen"
+            >
+              <span>对比月份：已选 <b>{{ selectedMonths.length }}/{{ availableMonths.length }}</b> 个月</span>
+              <span class="mm-caret" :class="{ flipped: dropdownOpen }">▼</span>
+            </button>
+
+            <div v-if="dropdownOpen" class="mm-popover" role="dialog" aria-label="选择对比月份" @click.stop>
+              <div class="mm-pop-hd">
+                <span class="mm-pop-title">按年份勾选对比月份（即时重算）</span>
+                <div class="mm-pop-actions">
+                  <button
+                    type="button"
+                    class="mm-link-btn"
+                    :disabled="selectedMonths.length === availableMonths.length"
+                    @click="selectAllMonths"
+                  >
+                    全部全选
+                  </button>
+                  <span class="mm-sep">·</span>
+                  <button
+                    type="button"
+                    class="mm-link-btn"
+                    :disabled="selectedMonths.length <= 1"
+                    @click="keepLatestOnly"
+                  >
+                    仅留最新月
+                  </button>
+                </div>
+              </div>
+
+              <div class="mm-pop-body">
+                <div v-for="grp in yearGroups" :key="grp.year" class="mm-yr-group">
+                  <div class="mm-yr-hd">
+                    <span class="mm-yr-lbl">
+                      <b>{{ grp.year }} 年</b>
+                      <small>已选 {{ grp.selectedCount }}/{{ grp.months.length }}</small>
+                    </span>
+                    <button type="button" class="mm-link-btn" @click="toggleYearGroup(grp)">
+                      {{ grp.allSelected ? "取消本年" : "全选本年" }}
+                    </button>
+                  </div>
+                  <div class="mm-yr-grid">
+                    <label
+                      v-for="m in grp.months"
+                      :key="m.month"
+                      class="mm-opt"
+                      :class="{ on: selectedMonths.includes(m.month) }"
+                      :title="`代表版本：${m.title || m.version_id}（${m.period_start}～${m.period_end}）`"
+                    >
+                      <input
+                        type="checkbox"
+                        :checked="selectedMonths.includes(m.month)"
+                        @change="toggleMonth(m.month)"
+                      />
+                      <span>{{ formatMonthShort(m.month) }}</span>
+                      <small v-if="m.is_active" class="mm-cur-tag">当前</small>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
+
         <div style="display: flex; align-items: center; gap: 8px">
           <button
             type="button"
@@ -367,7 +659,7 @@ const onlineAssetsOption = computed<EChartsCoreOption>(() => {
             type="button"
             class="btn primary"
             style="height: 28px; padding: 0 10px; font-size: 12px"
-            :disabled="exporting || loading || data.series.length === 0"
+            :disabled="exporting || loading || displaySeries.length === 0"
             @click="handleExportXlsx"
           >
             {{ exporting ? "导出中..." : "导出 Excel" }}
@@ -380,20 +672,20 @@ const onlineAssetsOption = computed<EChartsCoreOption>(() => {
         <div class="box kpi hero">
           <div class="k-lbl">
             <span>最新月销售达成</span>
-            <span>{{ data.summary.latest_month }}</span>
+            <span>{{ displaySummary.latest_month }}</span>
           </div>
-          <div class="k-val">{{ fmtWan(data.summary.latest_sales_wan) }}<span class="k-unit">万元</span></div>
+          <div class="k-val">{{ fmtWan(displaySummary.latest_sales_wan) }}<span class="k-unit">万元</span></div>
           <div class="k-sub">
             <span>
               月环比
-              <b :class="yoyClass(data.summary.latest_sales_mom_pct)">
-                {{ fmtSignedPct(data.summary.latest_sales_mom_pct) }}
+              <b :class="yoyClass(displaySummary.latest_sales_mom_pct)">
+                {{ fmtSignedPct(displaySummary.latest_sales_mom_pct) }}
               </b>
             </span>
             <span>
               同比
-              <b :class="yoyClass(data.summary.latest_sales_yoy_pct)">
-                {{ fmtSignedPct(data.summary.latest_sales_yoy_pct) }}
+              <b :class="yoyClass(displaySummary.latest_sales_yoy_pct)">
+                {{ fmtSignedPct(displaySummary.latest_sales_yoy_pct) }}
               </b>
             </span>
           </div>
@@ -402,14 +694,14 @@ const onlineAssetsOption = computed<EChartsCoreOption>(() => {
         <div class="box kpi">
           <div class="k-lbl">
             <span>最新月目标完成率</span>
-            <span>{{ data.summary.latest_month }}</span>
+            <span>{{ displaySummary.latest_month }}</span>
           </div>
-          <div class="k-val">{{ fmtPct(data.summary.latest_completion_rate_pct) }}</div>
+          <div class="k-val">{{ fmtPct(displaySummary.latest_completion_rate_pct) }}</div>
           <div class="k-sub">
             <span>
               较上月
-              <b :class="yoyClass(data.summary.latest_completion_mom_pp)">
-                {{ fmtSignedPp(data.summary.latest_completion_mom_pp) }}
+              <b :class="yoyClass(displaySummary.latest_completion_mom_pp)">
+                {{ fmtSignedPp(displaySummary.latest_completion_mom_pp) }}
               </b>
             </span>
           </div>
@@ -418,14 +710,14 @@ const onlineAssetsOption = computed<EChartsCoreOption>(() => {
         <div class="box kpi">
           <div class="k-lbl">
             <span>最新月双商城业绩</span>
-            <span>占总业绩 {{ fmtPct(data.summary.latest_mall_share_pct) }}</span>
+            <span>占总业绩 {{ fmtPct(displaySummary.latest_mall_share_pct) }}</span>
           </div>
-          <div class="k-val">{{ fmtWan(data.summary.latest_mall_wan) }}<span class="k-unit">万元</span></div>
+          <div class="k-val">{{ fmtWan(displaySummary.latest_mall_wan) }}<span class="k-unit">万元</span></div>
           <div class="k-sub">
             <span>
               月环比
-              <b :class="yoyClass(data.summary.latest_mall_mom_pct)">
-                {{ fmtSignedPct(data.summary.latest_mall_mom_pct) }}
+              <b :class="yoyClass(displaySummary.latest_mall_mom_pct)">
+                {{ fmtSignedPct(displaySummary.latest_mall_mom_pct) }}
               </b>
             </span>
           </div>
@@ -434,11 +726,11 @@ const onlineAssetsOption = computed<EChartsCoreOption>(() => {
         <div class="box kpi">
           <div class="k-lbl">
             <span>已选月份累计销售</span>
-            <span class="pill">共 {{ data.summary.month_count }} 个月</span>
+            <span class="pill">共 {{ displaySummary.month_count }} 个月</span>
           </div>
-          <div class="k-val">{{ fmtWan(data.summary.cumulative_sales_wan) }}<span class="k-unit">万元</span></div>
+          <div class="k-val">{{ fmtWan(displaySummary.cumulative_sales_wan) }}<span class="k-unit">万元</span></div>
           <div class="k-sub">
-            <span>月均达成 <b>{{ fmtWan(data.summary.avg_monthly_sales_wan) }} 万元</b></span>
+            <span>月均达成 <b>{{ fmtWan(displaySummary.avg_monthly_sales_wan) }} 万元</b></span>
           </div>
         </div>
       </div>
@@ -469,7 +761,7 @@ const onlineAssetsOption = computed<EChartsCoreOption>(() => {
       <!-- 月度对比明细表 -->
       <div class="box tbl-box">
         <div class="card-h">
-          <h2>月度经营对比明细表 <span class="pill">{{ data.series.length }} 个月</span></h2>
+          <h2>月度经营对比明细表 <span class="pill">{{ displaySeries.length }} 个月</span></h2>
           <small>所有比率均为当月门店聚合后现算，支持顶栏筛选与运营负责人权限隔离</small>
         </div>
         <div class="scroll">
@@ -494,7 +786,7 @@ const onlineAssetsOption = computed<EChartsCoreOption>(() => {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="row in data.series" :key="row.month">
+              <tr v-for="row in displaySeries" :key="row.month">
                 <td><b>{{ row.month }}</b></td>
                 <td style="font-size: 12px; color: var(--muted)">
                   {{ row.period_start && row.period_end ? `${row.period_start.slice(5)}~${row.period_end.slice(5)}` : "—" }}
@@ -517,7 +809,7 @@ const onlineAssetsOption = computed<EChartsCoreOption>(() => {
           </table>
         </div>
         <div class="foot-note">
-          <span>{{ data.caliber_notes[0] }}</span>
+          <span>{{ rawData.caliber_notes[0] }}</span>
           <button type="button" class="btn" @click="emit('open-caliber')">查看完整口径说明 ↗</button>
         </div>
       </div>
@@ -536,27 +828,201 @@ const onlineAssetsOption = computed<EChartsCoreOption>(() => {
   flex-wrap: wrap;
 }
 
-.mm-chip {
+.mm-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.mm-presets {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 10px;
+}
+
+.mm-preset {
+  height: 28px;
+  padding: 0 11px;
   border-radius: 999px;
   border: 1px solid var(--line);
   background: var(--panel);
+  color: var(--ink);
   font-size: 12.5px;
   cursor: pointer;
+  transition: all 0.14s ease;
 }
 
-.mm-chip.on {
+.mm-preset:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.mm-preset.on {
   background: var(--tint);
   border-color: var(--accent);
   color: var(--accent);
   font-weight: 600;
 }
 
-.mm-chip small {
-  font-size: 10.5px;
-  opacity: 0.8;
+.mm-drop-wrap {
+  position: relative;
+}
+
+.mm-drop-trigger {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 12.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.mm-drop-trigger:hover,
+.mm-drop-trigger.open {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--tint);
+}
+
+.mm-caret {
+  font-size: 10px;
+  opacity: 0.78;
+  transition: transform 0.15s ease;
+}
+
+.mm-caret.flipped {
+  transform: rotate(180deg);
+}
+
+.mm-popover {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 6px);
+  width: 344px;
+  max-width: calc(100vw - 32px);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 14px 36px rgba(16, 39, 61, 0.18);
+  z-index: 40;
+  overflow: hidden;
+}
+
+.mm-pop-hd {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  background: var(--soft);
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.mm-pop-title {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.mm-pop-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.mm-sep {
+  color: var(--muted);
+}
+
+.mm-link-btn {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.mm-link-btn:disabled {
+  color: var(--muted);
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.mm-pop-body {
+  max-height: 300px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mm-yr-group {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.mm-yr-hd {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12.5px;
+}
+
+.mm-yr-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mm-yr-lbl small {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.mm-yr-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.mm-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 6px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.mm-opt input[type="checkbox"] {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.mm-opt.on {
+  background: var(--tint);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.mm-cur-tag {
+  font-size: 10px;
+  opacity: 0.85;
 }
 </style>

@@ -223,3 +223,19 @@ class SnapshotCleanupRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     dry_run: bool = True
+
+
+class BatchSyncItemRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    job_id: str = Field(min_length=1, max_length=96)
+    target_month: str = Field(default="", max_length=7)
+    area_code: str | None = Field(default=None, max_length=32)
+
+
+class BatchSyncStartRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[BatchSyncItemRequest] = Field(min_length=1, max_length=60)
+    keep_active: bool = True
+    connection_name: str | None = Field(default=None, max_length=64)

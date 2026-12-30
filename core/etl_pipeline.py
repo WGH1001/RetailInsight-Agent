@@ -30,6 +30,7 @@ from core.parsers import ParsedReportResult, parse_report_file, verify_batch_rec
 from core.parsers.models import WAN_TO_YUAN
 from core.parsers.pos_ec import CORE_INVITE_TASK_NAMES
 from core.settings import AppSettings
+from core.time_utils import format_cn_iso, now_cn
 
 ZERO = Decimal("0.00")
 Q2 = Decimal("0.01")
@@ -351,6 +352,8 @@ class RetailEtlPipeline:
                 if ver_upd is not None:
                     recon_upd = json.loads(ver_upd.reconciliation_json or "{}")
                     recon_upd["coupon_4411_checked"] = True
+                    if orms:
+                        recon_upd["materialized_at"] = format_cn_iso(now_cn())
                     ver_upd.reconciliation_json = json.dumps(recon_upd, ensure_ascii=False)
                 session.commit()
             return len(orms)
@@ -526,6 +529,8 @@ class RetailEtlPipeline:
                 if ver_upd is not None:
                     recon_upd = json.loads(ver_upd.reconciliation_json or "{}")
                     recon_upd["coupon_4409_checked"] = True
+                    if orms:
+                        recon_upd["materialized_at"] = format_cn_iso(now_cn())
                     ver_upd.reconciliation_json = json.dumps(recon_upd, ensure_ascii=False)
                 session.commit()
             return len(orms)
@@ -1187,6 +1192,7 @@ class RetailEtlPipeline:
             if "bi_4411_current" in parsed:
                 recon["coupon_4411_checked"] = True
             recon["coupon_4409_checked"] = True
+            recon["materialized_at"] = format_cn_iso(now_cn())
             if (
                 force
                 or not recon.get("four_way_sales_wan")

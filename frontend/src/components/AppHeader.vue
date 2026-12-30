@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { THEME_PRESETS, getThemePreset, type ThemeId } from "../themes";
-import type { PageKey, UserProfile } from "../types";
+import type { BatchSyncStatusResponse, PageKey, UserProfile } from "../types";
 
 const props = defineProps<{
   activePage: PageKey;
   themeId: ThemeId;
   user: UserProfile;
   appVersion: string;
+  batchSyncStatus?: BatchSyncStatusResponse | null;
 }>();
 
 const emit = defineEmits<{
@@ -17,6 +18,7 @@ const emit = defineEmits<{
   (e: "open-model-config"): void;
   (e: "open-user-access"): void;
   (e: "open-change-password"): void;
+  (e: "open-batch-sync"): void;
   (e: "logout"): void;
 }>();
 
@@ -101,6 +103,11 @@ function handleLogout(): void {
   emit("logout");
 }
 
+function handleOpenBatchSync(): void {
+  closeMenus();
+  emit("open-batch-sync");
+}
+
 onMounted(() => {
   document.addEventListener("click", onDocClick);
   document.addEventListener("keydown", onDocKeydown);
@@ -133,6 +140,20 @@ onBeforeUnmount(() => {
     </nav>
 
     <div class="tools">
+      <button
+        v-if="props.batchSyncStatus?.status === 'running'"
+        type="button"
+        class="tbtn batch-sync-pill"
+        :title="props.batchSyncStatus.summary_text || '后台正在同步历史月份，点击查看进度明细'"
+        @click="handleOpenBatchSync"
+      >
+        <span class="sync-dot" aria-hidden="true" />
+        <span>
+          同步中 {{ props.batchSyncStatus.completed_count }}/{{ props.batchSyncStatus.total
+          }}{{ props.batchSyncStatus.current_month ? ` · ${props.batchSyncStatus.current_month}` : "" }}
+        </span>
+      </button>
+
       <button
         type="button"
         class="tbtn"
@@ -254,6 +275,38 @@ onBeforeUnmount(() => {
 <style scoped>
 .menu-wrap {
   position: relative;
+}
+
+.batch-sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-color: var(--accent);
+  background: var(--tint);
+  color: var(--accent);
+  font-weight: 600;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.sync-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: ri-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes ri-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(0.75);
+  }
 }
 
 .tbtn.open {

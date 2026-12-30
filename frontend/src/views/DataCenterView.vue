@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue"
 import { api, ApiError } from "../api";
 import type {
   AutoSyncStatusResponse,
+  BatchSyncStatusResponse,
   ReportCatalogItem,
   SnapshotCleanupResponse,
   SnapshotVersion,
@@ -18,10 +19,13 @@ const props = defineProps<{
   snapshots: SnapshotVersion[];
   active?: boolean;
   dataSyncVersion?: number;
+  batchSyncStatus?: BatchSyncStatusResponse | null;
+  openBatchNonce?: number;
 }>();
 
 const emit = defineEmits<{
   (e: "refresh-all"): void;
+  (e: "batch-sync-started", status: BatchSyncStatusResponse): void;
   (e: "back-dashboard"): void;
   (e: "open-caliber"): void;
 }>();
@@ -47,17 +51,57 @@ type SnapshotSortMode = "month_desc" | "created_desc" | "month_asc";
 const snapshotYearFilter = ref<string>("ALL");
 const snapshotSortMode = ref<SnapshotSortMode>("month_desc");
 
-// R10.6: 批量同步上游历史月弹窗状态
+// R10.6 / R10.7: 批量同步上游历史月弹窗状态（支持收起后台运行与跨 Worker 进度追踪）
 const batchModalOpen = ref(false);
 const batchLoading = ref(false);
-const batchRunning = ref(false);
+const batchStarting = ref(false);
 const batchModalErr = ref("");
 const batchKeepActive = ref(true);
 const batchMonths = ref<UpstreamAvailableMonthItem[]>([]);
 const batchSelectedJobIds = ref<string[]>([]);
-const batchProgressText = ref("");
-const batchSummaryText = ref("");
-const batchRowStatus = ref<Record<string, { kind: "strip" | "ok" | "warn" | "err"; text: string }>>({});
+const batchRunning = computed(() => batchStarting.value || props.batchSyncStatus?.status === "running");
+
+function formatElapsedMs(ms: number): string {
+  if (!ms || ms <= 0) return "";
+  if (ms < 1000) return `${ms}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+const batchProgressText = computed(() => {
+  const st = props.batchSyncStatus;
+  if (!st || st.status !== "running") return "";
+  const base = st.summary_text || `正在后台同步 ${st.completed_count}/${st.total}...`;
+  return `后台运行中（已完成 ${st.completed_count}/${st.total}）：${base}（可点击「后台运行 / 收起」自由切页看数）`;
+});
+
+const batchSummaryText = computed(() => {
+  const st = props.batchSyncStatus;
+  if (!st || st.status === "idle" || st.status === "running") return "";
+  return st.summary_text || "";
+});
+
+const batchRowStatus = computed<Record<string, { kind: "strip" | "ok" | "warn" | "err"; text: string }>>(() => {
+  const st = props.batchSyncStatus;
+  const map: Record<string, { kind: "strip" | "ok" | "warn" | "err"; text: string }> = {};
+  if (!st || !Array.isArray(st.items)) return map;
+  for (const item of st.items) {
+    const dur = formatElapsedMs(item.elapsed_ms);
+    const suffix = dur ? ` · ${dur}` : "";
+    if (item.status === "synced" || item.status === "reused") {
+      map[item.job_id] = { kind: "ok", text: `${item.message || "已完成"}${suffix}` };
+    } else if (item.status === "blocked") {
+      map[item.job_id] = { kind: "warn", text: `${item.message || "缺表草稿"}${suffix}` };
+    } else if (item.status === "failed") {
+      const msg = item.message || "同步失败";
+      map[item.job_id] = { kind: "err", text: `${msg.length > 48 ? `${msg.slice(0, 48)}...` : msg}${suffix}` };
+    } else if (item.status === "running") {
+      map[item.job_id] = { kind: "strip", text: "同步入库中..." };
+    } else {
+      map[item.job_id] = { kind: "strip", text: "排队等待" };
+    }
+  }
+  return map;
+});
 
 // R09: 自动同步调度状态与配置草稿
 const autoSyncStatus = ref<AutoSyncStatusResponse | null>(null);
@@ -585,7 +629,7 @@ function onDocKeydown(ev: KeyboardEvent): void {
     reconcileModalVersionId.value = null;
   } else if (cleanupModalOpen.value && busyAction.value !== "cleanup_exec") {
     cleanupModalOpen.value = false;
-  } else if (batchModalOpen.value && !batchRunning.value) {
+  } else if (batchModalOpen.value) {
     batchModalOpen.value = false;
   }
 }
@@ -723,80 +767,67 @@ async function loadUpstreamAvailableMonths(autoSelectPending = false): Promise<v
   }
 }
 
+watch(
+  () => props.openBatchNonce,
+  (nextN, prevN) => {
+    if (nextN && nextN !== prevN) {
+      batchModalOpen.value = true;
+      void loadUpstreamAvailableMonths(false);
+    }
+  }
+);
+
+watch(
+  () => props.batchSyncStatus?.status,
+  (nextS, prevS) => {
+    if (prevS === "running" && nextS && nextS !== "running" && batchModalOpen.value) {
+      void loadUpstreamAvailableMonths(false);
+    }
+  }
+);
+
 async function handleOpenBatchSyncModal(): Promise<void> {
   batchModalOpen.value = true;
+  batchModalErr.value = "";
+  if (props.batchSyncStatus?.status === "running") {
+    batchKeepActive.value = props.batchSyncStatus.keep_active;
+    await loadUpstreamAvailableMonths(false);
+    return;
+  }
   batchKeepActive.value = true;
-  batchProgressText.value = "";
-  batchSummaryText.value = "";
-  batchRowStatus.value = {};
   await loadUpstreamAvailableMonths(true);
 }
 
 async function handleStartBatchSync(): Promise<void> {
   const chosen = batchMonths.value.filter((m) => batchSelectedJobIds.value.includes(m.job_id));
   if (!chosen.length || batchRunning.value) return;
-  batchRunning.value = true;
-  busyAction.value = "batch_sync";
+  batchStarting.value = true;
   batchModalErr.value = "";
-  batchSummaryText.value = "";
-  batchRowStatus.value = {};
-
-  let okNew = 0;
-  let okReused = 0;
-  let failCnt = 0;
-
   try {
-    for (let i = 0; i < chosen.length; i++) {
-      const item = chosen[i];
-      batchProgressText.value = `正在同步 ${i + 1}/${chosen.length}：${item.target_month}（${item.upstream_report_count} 表）...`;
-      batchRowStatus.value = {
-        ...batchRowStatus.value,
-        [item.job_id]: { kind: "strip", text: "同步中..." }
-      };
+    const res = await api.startBatchSync({
+      items: chosen.map((item) => ({
+        job_id: item.job_id,
+        target_month: item.target_month,
+        area_code: item.area_code || null
+      })),
+      keep_active: batchKeepActive.value
+    });
+    emit("batch-sync-started", res);
+    showOk(`已启动后台批量同步（共 ${res.total} 个月），可随时点击「后台运行 / 收起」切换至看板看数。`);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 409) {
+      batchModalErr.value = err.message;
       try {
-        const res = await api.syncWebOperon({
-          job_id: item.job_id,
-          target_month: item.target_month,
-          area_code: item.area_code || null,
-          activate: !batchKeepActive.value
-        });
-        const totalShow = expectedTotalForVersion(res.version);
-        if (res.idempotent_reused) {
-          okReused += 1;
-          batchRowStatus.value = {
-            ...batchRowStatus.value,
-            [item.job_id]: { kind: "ok", text: `已是最新（${res.version.parsed_ok_count}/${totalShow} 表）` }
-          };
-        } else {
-          okNew += 1;
-          const actTag = res.version.is_active ? " · 已激活" : "";
-          batchRowStatus.value = {
-            ...batchRowStatus.value,
-            [item.job_id]: { kind: "ok", text: `已入库（${res.version.parsed_ok_count}/${totalShow} 表${actTag}）` }
-          };
-        }
-      } catch (err) {
-        failCnt += 1;
-        const msg = err instanceof ApiError ? err.message : "同步失败";
-        batchRowStatus.value = {
-          ...batchRowStatus.value,
-          [item.job_id]: { kind: "err", text: msg.length > 48 ? `${msg.slice(0, 48)}...` : msg }
-        };
+        const cur = await api.getBatchSyncStatus();
+        emit("batch-sync-started", cur);
+      } catch {
+        // ignore
       }
-    }
-    const keepTip = batchKeepActive.value ? "（当前激活版本保持不变；若所选月份恰为激活版原地升表则自动无缝升级）" : "";
-    batchProgressText.value = "";
-    batchSummaryText.value = `批量同步完成：新入库/升级 ${okNew} 个月，复用 ${okReused} 个月，失败 ${failCnt} 个月${keepTip}。`;
-    if (failCnt === 0) {
-      showOk(batchSummaryText.value);
     } else {
-      showWarn(batchSummaryText.value);
+      batchModalErr.value = err instanceof ApiError ? err.message : "启动后台批量同步失败";
     }
-    emit("refresh-all");
-    await loadUpstreamAvailableMonths(false);
   } finally {
-    batchRunning.value = false;
-    busyAction.value = "";
+    batchStarting.value = false;
   }
 }
 
@@ -1142,7 +1173,11 @@ function onConnSaved(msg: string): void {
               :disabled="!canWrite || !defaultConn || !!busyAction"
               @click="handleOpenBatchSyncModal"
             >
-              批量同步历史月
+              {{
+                props.batchSyncStatus?.status === "running"
+                  ? `查看后台同步 (${props.batchSyncStatus.completed_count}/${props.batchSyncStatus.total})`
+                  : "批量同步历史月"
+              }}
             </button>
             <button
               type="button"
@@ -1798,10 +1833,9 @@ function onConnSaved(msg: string): void {
           <button
             type="button"
             class="btn"
-            :disabled="batchRunning"
             @click="batchModalOpen = false"
           >
-            关闭
+            {{ batchRunning ? "后台运行 / 收起" : "关闭" }}
           </button>
         </div>
 
@@ -1908,10 +1942,9 @@ function onConnSaved(msg: string): void {
             <button
               type="button"
               class="btn"
-              :disabled="batchRunning"
               @click="batchModalOpen = false"
             >
-              关闭
+              {{ batchRunning ? "后台运行 / 收起" : "关闭" }}
             </button>
             <button
               type="button"
@@ -1921,7 +1954,7 @@ function onConnSaved(msg: string): void {
             >
               {{
                 batchRunning
-                  ? "正在逐月同步入库..."
+                  ? `后台同步中（${props.batchSyncStatus?.completed_count || 0}/${props.batchSyncStatus?.total || batchSelectedJobIds.length}）...`
                   : `开始批量同步（已选 ${batchSelectedJobIds.length} 个月）`
               }}
             </button>

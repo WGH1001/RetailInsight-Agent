@@ -16,6 +16,7 @@ import shutil
 import stat
 import sys
 import threading
+import time
 from typing import Any, Callable, Iterator, Mapping, Sequence
 import zipfile
 
@@ -39,6 +40,7 @@ from core.db_models import (
     FactMemberSegmentORM,
     FactStoreDailySalesORM,
     FactStoreMonthlyORM,
+    RuleProfileORM,
     UpstreamConnectionORM,
 )
 from core.etl_pipeline import _get_version_lock, _pg_advisory_key
@@ -60,6 +62,23 @@ SNAPSHOT_WRITE_PG_LOCK_KEY = 2026122901
 _SNAPSHOT_WRITE_LOCKS_GUARD = threading.Lock()
 _SNAPSHOT_WRITE_RLOCKS: dict[str, threading.RLock] = {}
 _SNAPSHOT_LOCK_TLS = threading.local()
+
+# R10.7 · 跨 Worker 后台批量同步历史月运行状态（复用 RuleProfileORM，零改表）与串行咨询锁
+BATCH_SYNC_RULE_TYPE = "batch_sync_runtime"
+BATCH_SYNC_RULE_NAME = "后台批量同步历史月运行状态"
+BATCH_SYNC_PG_LOCK_KEY = 2026123001
+BATCH_SYNC_STALE_TIMEOUT_SECONDS = 3600
+_BATCH_SYNC_LOCKS_GUARD = threading.Lock()
+_BATCH_SYNC_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _get_batch_sync_lock(lock_scope: str) -> threading.Lock:
+    with _BATCH_SYNC_LOCKS_GUARD:
+        lk = _BATCH_SYNC_LOCKS.get(lock_scope)
+        if lk is None:
+            lk = threading.Lock()
+            _BATCH_SYNC_LOCKS[lock_scope] = lk
+        return lk
 
 
 def _get_snapshot_write_rlock(lock_scope: str) -> threading.RLock:
@@ -92,6 +111,14 @@ class SnapshotNotFoundError(SnapshotError):
 
 class SnapshotConflictError(SnapshotError):
     """版本状态冲突（如尝试删除当前激活版本）。"""
+
+
+class BatchSyncConflictError(SnapshotConflictError):
+    """已有后台批量同步任务正在运行中（附带当前 task_id）。"""
+
+    def __init__(self, message: str, *, task_id: str = "") -> None:
+        super().__init__(message)
+        self.task_id = task_id
 
 
 @dataclass(frozen=True)
@@ -327,6 +354,7 @@ class SnapshotService:
         self.snapshots_root.mkdir(parents=True, exist_ok=True)
         self._transport_factory = transport_factory
         self._etl_pipeline = etl_pipeline
+        self._batch_sync_thread: threading.Thread | None = None
 
     @contextmanager
     def _acquire_snapshot_write_lock(self) -> Iterator[None]:
@@ -1345,17 +1373,23 @@ class SnapshotService:
     # 版本查询、激活切换、安全删除与原件只读路径解析
     # ------------------------------------------------------------------
     def list_versions(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        """R10.7 · 批量 IN 查询全部版本文件清单，彻底消除 N+1 数据库查询。"""
         with Session(self.engine) as session:
             vers = session.execute(
                 select(DatasetVersionORM).order_by(DatasetVersionORM.created_at.desc()).limit(max(1, min(limit, 200)))
             ).scalars().all()
-            out: list[dict[str, Any]] = []
-            for v in vers:
-                files = session.execute(
-                    select(DatasetFileORM).where(DatasetFileORM.version_id == v.version_id)
-                ).scalars().all()
-                out.append(self._version_to_dict(v, files))
-            return out
+            if not vers:
+                return []
+            vids = [v.version_id for v in vers]
+            all_files = session.execute(
+                select(DatasetFileORM)
+                .where(DatasetFileORM.version_id.in_(vids))
+                .order_by(DatasetFileORM.report_key.asc())
+            ).scalars().all()
+            files_by_ver: dict[str, list[DatasetFileORM]] = {}
+            for f in all_files:
+                files_by_ver.setdefault(f.version_id, []).append(f)
+            return [self._version_to_dict(v, files_by_ver.get(v.version_id, [])) for v in vers]
 
     def get_version(self, version_id: str) -> dict[str, Any]:
         with Session(self.engine) as session:
@@ -1897,3 +1931,388 @@ class SnapshotService:
                 for f in files
             ],
         }
+
+    # ------------------------------------------------------------------
+    # R10.7 · 跨 Worker 后台异步批量同步历史月（复用 RuleProfileORM，零 Redis / 零改表）
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _default_batch_sync_state() -> dict[str, Any]:
+        return {
+            "task_id": "",
+            "status": "idle",
+            "total": 0,
+            "completed_count": 0,
+            "success_count": 0,
+            "reused_count": 0,
+            "failed_count": 0,
+            "current_month": "",
+            "current_job_id": "",
+            "keep_active": True,
+            "connection_name": "",
+            "started_by": "",
+            "started_at": "",
+            "updated_at": "",
+            "finished_at": "",
+            "summary_text": "",
+            "items": [],
+        }
+
+    def _is_pg_batch_sync_lock_held(self) -> bool:
+        """在 PostgreSQL 下查询 pg_locks 确认集群中是否有任意 Worker 持有后台批量同步锁。"""
+        if self.engine.dialect.name != "postgresql":
+            return False
+        cls_id = (BATCH_SYNC_PG_LOCK_KEY >> 32) & 0xFFFFFFFF
+        obj_id = BATCH_SYNC_PG_LOCK_KEY & 0xFFFFFFFF
+        try:
+            with self.engine.connect() as conn:
+                held = conn.execute(
+                    text(
+                        "SELECT EXISTS("
+                        "SELECT 1 FROM pg_locks "
+                        "WHERE locktype = 'advisory' AND granted AND objsubid = 1 "
+                        "AND classid = :cls_id AND objid = :obj_id"
+                        ")"
+                    ),
+                    {"cls_id": cls_id, "obj_id": obj_id},
+                ).scalar()
+                return bool(held)
+        except Exception:
+            return False
+
+    def _load_batch_sync_state(self) -> dict[str, Any]:
+        base = self._default_batch_sync_state()
+        with Session(self.engine) as session:
+            row = session.execute(
+                select(RuleProfileORM)
+                .where(RuleProfileORM.rule_type == BATCH_SYNC_RULE_TYPE, RuleProfileORM.is_active.is_(True))
+                .order_by(RuleProfileORM.id.desc())
+            ).scalars().first()
+            if row is None:
+                return base
+            try:
+                raw = json.loads(row.config_json or "{}")
+            except ValueError:
+                return base
+            if not isinstance(raw, dict):
+                return base
+            for k in base.keys():
+                if k in raw:
+                    base[k] = raw[k]
+            if not base["updated_at"]:
+                base["updated_at"] = format_cn_iso(row.updated_at)
+            return base
+
+    def _save_batch_sync_state(
+        self,
+        state: Mapping[str, Any],
+        *,
+        actor_username: str,
+        actor_role: str = "ANALYST",
+        audit_action: str | None = None,
+        audit_detail: Mapping[str, Any] | None = None,
+    ) -> None:
+        payload_str = json.dumps(dict(state), ensure_ascii=False, sort_keys=True)
+        with Session(self.engine) as session:
+            existing = session.execute(
+                select(RuleProfileORM)
+                .where(RuleProfileORM.rule_type == BATCH_SYNC_RULE_TYPE, RuleProfileORM.is_active.is_(True))
+                .order_by(RuleProfileORM.id.desc())
+            ).scalars().first()
+            if existing is None:
+                session.add(
+                    RuleProfileORM(
+                        rule_type=BATCH_SYNC_RULE_TYPE,
+                        name=BATCH_SYNC_RULE_NAME,
+                        config_json=payload_str,
+                        is_active=True,
+                        updated_by=actor_username,
+                    )
+                )
+            else:
+                existing.config_json = payload_str
+                existing.updated_by = actor_username
+                existing.updated_at = datetime.now(timezone.utc)
+            if audit_action:
+                self._audit(
+                    session,
+                    actor_username=actor_username,
+                    actor_role=actor_role,
+                    action=audit_action,
+                    target_type="batch_sync",
+                    target_id=str(state.get("task_id") or ""),
+                    detail=audit_detail or {},
+                )
+            session.commit()
+
+    def _is_batch_state_fresh_running(self, state: Mapping[str, Any]) -> bool:
+        if state.get("status") != "running":
+            return False
+        updated_str = str(state.get("updated_at") or state.get("started_at") or "").strip()
+        if not updated_str:
+            return False
+        try:
+            dt = datetime.fromisoformat(updated_str)
+            dt_cn = to_cn_datetime(dt)
+            age = (now_cn() - dt_cn).total_seconds()
+            return age < BATCH_SYNC_STALE_TIMEOUT_SECONDS
+        except ValueError:
+            return False
+
+    def get_batch_sync_status(self) -> dict[str, Any]:
+        """查询当前最新或运行中的批量同步任务进度（全 Worker 共享数据库持久化视图）。"""
+        state = self._load_batch_sync_state()
+        if state.get("status") == "running" and self.engine.dialect.name == "postgresql":
+            local_lock = _get_batch_sync_lock(str(self.engine.url))
+            if not local_lock.locked() and not self._is_pg_batch_sync_lock_held():
+                # Worker 异常崩溃或重启后 PG 已自动释放咨询锁，标记为中断避免界面永久卡在 running
+                state["status"] = "failed"
+                state["current_month"] = ""
+                state["current_job_id"] = ""
+                state["summary_text"] = "上次后台批量同步任务因服务重启中断，请重新发起。"
+                state["finished_at"] = state["finished_at"] or format_cn_iso(now_cn())
+        return state
+
+    def start_batch_sync(
+        self,
+        items: Sequence[Mapping[str, Any]],
+        *,
+        keep_active: bool = True,
+        connection_name: str | None = None,
+        actor_username: str = "system",
+        actor_role: str = "ANALYST",
+    ) -> dict[str, Any]:
+        """启动后台批量同步线程（PG 咨询锁 + 进程锁防重入，每完成 1 个月即写回 RuleProfileORM）。"""
+        clean_items: list[dict[str, str]] = []
+        seen_jobs: set[str] = set()
+        for raw in items:
+            job_id = str(raw.get("job_id") or "").strip()
+            target_month = str(raw.get("target_month") or "").strip()[:7]
+            area_code = str(raw.get("area_code") or "").strip()
+            if not job_id or job_id in seen_jobs:
+                continue
+            seen_jobs.add(job_id)
+            clean_items.append(
+                {
+                    "job_id": job_id,
+                    "target_month": target_month,
+                    "area_code": area_code,
+                }
+            )
+        if not clean_items:
+            raise SnapshotError("请至少选择 1 个上游历史月份批次后再启动批量同步。")
+
+        scope = str(self.engine.url)
+        local_lock = _get_batch_sync_lock(scope)
+        if not local_lock.acquire(blocking=False):
+            cur = self._load_batch_sync_state()
+            raise BatchSyncConflictError(
+                "已有批量同步任务正在后台运行中，请等待当前任务完成。",
+                task_id=str(cur.get("task_id") or ""),
+            )
+
+        pg_conn = None
+        lock_handed_to_thread = False
+        try:
+            if self.engine.dialect.name == "postgresql":
+                pg_conn = self.engine.connect()
+                acquired = bool(
+                    pg_conn.execute(
+                        text("SELECT pg_try_advisory_lock(:k)"),
+                        {"k": BATCH_SYNC_PG_LOCK_KEY},
+                    ).scalar()
+                )
+                pg_conn.commit()
+                if not acquired:
+                    cur = self._load_batch_sync_state()
+                    raise BatchSyncConflictError(
+                        "已有批量同步任务在其他工作进程中运行，请等待当前任务完成。",
+                        task_id=str(cur.get("task_id") or ""),
+                    )
+            else:
+                cur = self._load_batch_sync_state()
+                if self._is_batch_state_fresh_running(cur):
+                    raise BatchSyncConflictError(
+                        "已有批量同步任务正在后台运行中，请等待当前任务完成。",
+                        task_id=str(cur.get("task_id") or ""),
+                    )
+
+            now_iso = format_cn_iso(now_cn())
+            task_id = _new_version_id("bsync")
+            total = len(clean_items)
+            state: dict[str, Any] = {
+                "task_id": task_id,
+                "status": "running",
+                "total": total,
+                "completed_count": 0,
+                "success_count": 0,
+                "reused_count": 0,
+                "failed_count": 0,
+                "current_month": clean_items[0]["target_month"],
+                "current_job_id": clean_items[0]["job_id"],
+                "keep_active": bool(keep_active),
+                "connection_name": (connection_name or "").strip(),
+                "started_by": actor_username,
+                "started_at": now_iso,
+                "updated_at": now_iso,
+                "finished_at": "",
+                "summary_text": f"正在同步 1/{total}：{clean_items[0]['target_month'] or clean_items[0]['job_id']}...",
+                "items": [
+                    {
+                        "job_id": it["job_id"],
+                        "target_month": it["target_month"],
+                        "area_code": it["area_code"],
+                        "status": "pending",
+                        "version_id": "",
+                        "parsed_ok_count": 0,
+                        "file_count": 0,
+                        "is_active": False,
+                        "elapsed_ms": 0,
+                        "message": "等待同步",
+                    }
+                    for it in clean_items
+                ],
+            }
+            self._save_batch_sync_state(
+                state,
+                actor_username=actor_username,
+                actor_role=actor_role,
+                audit_action="BATCH_SYNC_STARTED",
+                audit_detail={
+                    "task_id": task_id,
+                    "total": total,
+                    "keep_active": bool(keep_active),
+                    "months": [it["target_month"] for it in clean_items],
+                },
+            )
+
+            def _worker() -> None:
+                ok_new = 0
+                ok_reused = 0
+                fail_cnt = 0
+                try:
+                    for idx, it in enumerate(clean_items):
+                        item_entry = state["items"][idx]
+                        month_lbl = it["target_month"] or it["job_id"]
+                        state["current_month"] = it["target_month"]
+                        state["current_job_id"] = it["job_id"]
+                        state["summary_text"] = f"正在同步 {idx + 1}/{total}：{month_lbl}..."
+                        state["updated_at"] = format_cn_iso(now_cn())
+                        item_entry["status"] = "running"
+                        item_entry["message"] = "同步入库中..."
+                        try:
+                            self._save_batch_sync_state(state, actor_username=actor_username, actor_role=actor_role)
+                        except Exception:
+                            pass
+
+                        t0 = time.monotonic()
+                        try:
+                            outcome = self.sync_from_weboperon(
+                                connection_name=connection_name or None,
+                                job_id=it["job_id"],
+                                target_month=it["target_month"] or None,
+                                area_code=it["area_code"] or None,
+                                activate=not keep_active,
+                                actor_username=actor_username,
+                                actor_role=actor_role,
+                            )
+                            elapsed_ms = max(1, int((time.monotonic() - t0) * 1000))
+                            ver = outcome.version
+                            ok_cnt = int(ver.get("parsed_ok_count") or 0)
+                            file_cnt = int(ver.get("file_count") or 0)
+                            total_show = max(EXPECTED_REPORT_COUNT, file_cnt, ok_cnt)
+                            item_entry["version_id"] = str(ver.get("version_id") or "")
+                            item_entry["parsed_ok_count"] = ok_cnt
+                            item_entry["file_count"] = file_cnt
+                            item_entry["is_active"] = bool(ver.get("is_active"))
+                            item_entry["elapsed_ms"] = elapsed_ms
+                            if outcome.idempotent_reused:
+                                ok_reused += 1
+                                item_entry["status"] = "reused"
+                                item_entry["message"] = f"已是最新（{ok_cnt}/{total_show} 表）"
+                            else:
+                                ok_new += 1
+                                item_entry["status"] = "synced"
+                                act_tag = " · 已激活" if ver.get("is_active") else ""
+                                item_entry["message"] = f"已入库（{ok_cnt}/{total_show} 表{act_tag}）"
+                        except Exception as exc:
+                            elapsed_ms = max(1, int((time.monotonic() - t0) * 1000))
+                            fail_cnt += 1
+                            msg = str(exc).strip() or "同步失败"
+                            item_entry["status"] = "failed"
+                            item_entry["elapsed_ms"] = elapsed_ms
+                            item_entry["message"] = msg[:180]
+
+                        state["completed_count"] = idx + 1
+                        state["success_count"] = ok_new
+                        state["reused_count"] = ok_reused
+                        state["failed_count"] = fail_cnt
+                        state["updated_at"] = format_cn_iso(now_cn())
+                        try:
+                            self._save_batch_sync_state(state, actor_username=actor_username, actor_role=actor_role)
+                        except Exception:
+                            pass
+
+                    keep_tip = (
+                        "（当前激活版本保持不变；若所选月份恰为激活版原地升表则自动无缝升级）"
+                        if keep_active
+                        else ""
+                    )
+                    state["current_month"] = ""
+                    state["current_job_id"] = ""
+                    state["status"] = "failed" if (fail_cnt == total and total > 0) else "completed"
+                    state["summary_text"] = (
+                        f"批量同步完成：新入库/升级 {ok_new} 个月，复用 {ok_reused} 个月，失败 {fail_cnt} 个月{keep_tip}。"
+                    )
+                    done_iso = format_cn_iso(now_cn())
+                    state["finished_at"] = done_iso
+                    state["updated_at"] = done_iso
+                    try:
+                        self._save_batch_sync_state(
+                            state,
+                            actor_username=actor_username,
+                            actor_role=actor_role,
+                            audit_action="BATCH_SYNC_COMPLETED",
+                            audit_detail={
+                                "task_id": task_id,
+                                "status": state["status"],
+                                "total": total,
+                                "success_count": ok_new,
+                                "reused_count": ok_reused,
+                                "failed_count": fail_cnt,
+                            },
+                        )
+                    except Exception:
+                        pass
+                finally:
+                    if pg_conn is not None:
+                        try:
+                            pg_conn.execute(
+                                text("SELECT pg_advisory_unlock(:k)"),
+                                {"k": BATCH_SYNC_PG_LOCK_KEY},
+                            )
+                            pg_conn.commit()
+                        except Exception:
+                            pass
+                        finally:
+                            pg_conn.close()
+                    local_lock.release()
+
+            t = threading.Thread(target=_worker, name=f"ri-batch-sync-{task_id}", daemon=True)
+            self._batch_sync_thread = t
+            t.start()
+            lock_handed_to_thread = True
+            return dict(state)
+        finally:
+            if not lock_handed_to_thread:
+                if pg_conn is not None:
+                    try:
+                        pg_conn.execute(
+                            text("SELECT pg_advisory_unlock(:k)"),
+                            {"k": BATCH_SYNC_PG_LOCK_KEY},
+                        )
+                        pg_conn.commit()
+                    except Exception:
+                        pass
+                    finally:
+                        pg_conn.close()
+                local_lock.release()

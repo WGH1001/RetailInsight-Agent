@@ -7,6 +7,8 @@ import type {
   AutoSyncConfig,
   AutoSyncRunNowResponse,
   AutoSyncStatusResponse,
+  BatchSyncStartPayload,
+  BatchSyncStatusResponse,
   DashboardPageKey,
   DerivedColumnSpec,
   FilterOptionsResponse,
@@ -47,9 +49,11 @@ const TOKEN_STORAGE_KEY = "retailinsight_jwt_v1";
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  data?: unknown;
+  constructor(status: number, message: string, data?: unknown) {
     super(message);
     this.status = status;
+    this.data = data;
   }
 }
 
@@ -139,7 +143,13 @@ async function requestJson<T>(path: string, init: RequestInit = {}, auth = true)
   }
   const text = await resp.text();
   if (!resp.ok) {
-    throw new ApiError(resp.status, formatHttpErrorDetail(resp.status, text, "请求失败"));
+    let parsedErr: unknown = undefined;
+    try {
+      parsedErr = text ? JSON.parse(text) : undefined;
+    } catch {
+      parsedErr = undefined;
+    }
+    throw new ApiError(resp.status, formatHttpErrorDetail(resp.status, text, "请求失败"), parsedErr);
   }
   if (!text) return null as T;
   try {
@@ -281,6 +291,14 @@ export const api = {
       "/api/v1/snapshots/sync",
       { method: "POST", body: JSON.stringify(payload) }
     ),
+
+  startBatchSync: (payload: BatchSyncStartPayload) =>
+    requestJson<BatchSyncStatusResponse>("/api/v1/snapshots/batch-sync", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    }),
+
+  getBatchSyncStatus: () => requestJson<BatchSyncStatusResponse>("/api/v1/snapshots/batch-sync/status"),
 
   uploadSnapshotZip: (file: File, opts: { target_month?: string; title?: string; activate?: boolean } = {}) => {
     const fd = new FormData();

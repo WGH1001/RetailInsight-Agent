@@ -135,7 +135,7 @@
 
 ## 11. `core/snapshot_service.py`（R02 / R02.1 / R05.1）
 
-- 异常：`SnapshotError(RuntimeError)`、`SnapshotNotFoundError(SnapshotError)`、`SnapshotConflictError(SnapshotError)`
+- 异常：`SnapshotError(RuntimeError)`、`SnapshotNotFoundError(SnapshotError)`、`SnapshotConflictError(SnapshotError)`、`BatchSyncConflictError(SnapshotConflictError)`（附 `.task_id`）
 - `@dataclass(frozen=True) class SyncOutcome`: `version: dict[str, Any]`, `idempotent_reused: bool`, `fallback_keys: tuple[str, ...]`
 - 工具函数：`infer_report_key_from_filename(filename: str) -> str | None`
 - `class SnapshotService`:
@@ -146,7 +146,8 @@
   - `sync_from_weboperon(*, connection_name=None, job_id=None, target_month=None, area_code=None, title=None, activate=True, force_resync=False, allow_incomplete=False, actor_username="system", actor_role="ANALYST") -> SyncOutcome`（默认传 `complete_only=True`；同 `upstream_job_id` + SHA-256 清单一致幂等复用；先以 `is_active=False` 落元数据并复用内存解析结果完成物化，物化成功后再原子激活并清理同批次残缺草稿；内置双重激活护栏避免缺表覆盖健康 `24/24` 激活版）
   - `ingest_uploaded_zip(*, zip_bytes, filename, target_month="", area_code="", title=None, activate=True, actor_username="system", actor_role="ANALYST") -> dict[str, Any]`
   - `ingest_uploaded_files(*, files, target_month="", area_code="", title=None, activate=True, actor_username="system", actor_role="ANALYST") -> dict[str, Any]`
-  - `list_versions(*, limit: int = 50) -> list[dict[str, Any]]`
+  - `list_versions(*, limit: int = 50) -> list[dict[str, Any]]`（R10.7：单次 `WHERE version_id IN (...)` 批量查询全部版本文件清单，彻底消除 N+1 数据库查询）
+  - `start_batch_sync(items, *, keep_active=True, connection_name=None, actor_username="system", actor_role="ANALYST") -> dict[str, Any]` & `get_batch_sync_status() -> dict[str, Any]`（R10.7：跨 Worker 后台异步批量同步历史月，基于 PG 咨询锁 `BATCH_SYNC_PG_LOCK_KEY=2026123001` 与进程锁防重入，复用 `RuleProfileORM(rule_type="batch_sync_runtime")` 每完成 1 个月即原子写回进度与耗时，零 Redis / 零改表）
   - `get_version(version_id: str) -> dict[str, Any]`
   - `activate_version(version_id: str, *, actor_username="system", actor_role="ANALYST") -> dict[str, Any]`
   - `delete_version(version_id: str, *, actor_username="system", actor_role="ANALYST") -> dict[str, Any]`（禁止删除当前激活版本，抛 `SnapshotConflictError`；删除前加写锁与 ETL 锁并彻底清理 7 张关联表与磁盘目录）
@@ -169,7 +170,7 @@
   - `POST /api/v1/auth/login`、`GET /api/v1/auth/me`、`POST /api/v1/auth/change-password`（R10.4 全角色自助修改密码，`ChangePasswordRequest(extra="forbid")`）
   - `GET /api/v1/catalog/reports`（返回 24 份标准报表目录）
   - `GET /api/v1/upstream/connections`（`ADMIN`/`ANALYST`）、`PUT /api/v1/upstream/connections`（仅 `ADMIN`）、`POST /api/v1/upstream/connections/probe`（`ADMIN`/`ANALYST`）、`GET /api/v1/upstream/available-months`（R10.6，仅 `ADMIN`/`ANALYST`，查询上游完整终态批次按 `(target_month, area_code)` 去重并比对本机同步状态 `new | upgradable | synced`）
-  - `POST /api/v1/snapshots/sync`、`POST /api/v1/snapshots/upload-zip`、`POST /api/v1/snapshots/upload-files`、`POST /api/v1/snapshots/cleanup`（`ADMIN`/`ANALYST`，`SnapshotCleanupRequest(extra="forbid")`，支持 `dry_run: true|false` 预览与一键清理冗余快照）
+  - `POST /api/v1/snapshots/sync`、`POST /api/v1/snapshots/batch-sync`（R10.7，仅全区 `ADMIN`/`ANALYST`，`BatchSyncStartRequest(extra="forbid")`，返回 `202 Accepted` 及 `task_id`，已有批量同步在跑时返回 `409` 并带出 `task_id`）、`GET /api/v1/snapshots/batch-sync/status`（全角色可读，查询 `RuleProfileORM(rule_type="batch_sync_runtime")` 跨 Worker 共享进度）、`POST /api/v1/snapshots/upload-zip`、`POST /api/v1/snapshots/upload-files`、`POST /api/v1/snapshots/cleanup`（`ADMIN`/`ANALYST`，`SnapshotCleanupRequest(extra="forbid")`，支持 `dry_run: true|false` 预览与一键清理冗余快照）
   - `GET /api/v1/snapshots`、`GET /api/v1/snapshots/{version_id}`（全角色可读，R10.4 对受限运营负责人账号 `scope_supervisors` 非空自动裁剪 `reconciliation` 全区具体销售额与 `area_baselines` 并标注 `scope_masked=True`）、`GET /api/v1/snapshots/{version_id}/files/{report_key}` & `POST /api/v1/snapshots/{version_id}/download-zip`（受限运营负责人账号 `scope_supervisors` 非空一律返回 `403` 防全区原件越权）
   - `POST /api/v1/snapshots/{version_id}/activate`、`DELETE /api/v1/snapshots/{version_id}`（`ADMIN`/`ANALYST`）
   - `GET /api/v1/audit/logs`（仅全区权限 `ADMIN`/`ANALYST`，受限范围账号返回 403）
@@ -236,7 +237,7 @@
   - `is_materialized(version_id: str) -> bool`
   - `ensure_coupon_4411_materialized(version_id: str) -> int`（R08：为旧已物化快照按需单表快速补刷 `bi_4411_current` 券核销切片至 `FactMemberSegmentORM(segment_type="coupon_4411")`，幂等零重读全量 24 表）
   - `ensure_coupon_4409_materialized(version_id: str) -> int`（R10.5：按需补刷可选扩展表 `bi_4409_current` 至 `FactMemberSegmentORM(segment_type="coupon_4409" / "coupon_4409_amt")`，旧 24 表快照无此文件时静默跳过并写 `coupon_4409_checked=True` 防重复扫盘）
-  - `materialize_version(version_id: str, *, parsed_reports=None, force=False) -> MaterializeResult`（将不可变原件经 R01 24 表及可选扩展表解析内核物化为纯 `Decimal` 元与整型基础分子/分母事实，原子写入 4 张维/事实表；R08.1 修复 `force=True` 或缺少 `core_sales_exact_match`/`bi_4406_sales_reference_match` 时无条件重跑 `verify_batch_reconciliation(parsed)` 刷新升级旧快照核对状态）
+  - `materialize_version(version_id: str, *, parsed_reports=None, force=False) -> MaterializeResult`（将不可变原件经 R01 24 表及可选扩展表解析内核物化为纯 `Decimal` 元与整型基础分子/分母事实，原子写入 4 张维/事实表并写回 `reconciliation_json["materialized_at"]` 东八区时间戳用于跨 Worker 缓存失效；R08.1 修复 `force=True` 或缺少 `core_sales_exact_match`/`bi_4406_sales_reference_match` 时无条件重跑 `verify_batch_reconciliation(parsed)` 刷新升级旧快照核对状态）
 
 ## 15. `core/metrics_engine.py`（R03）
 
@@ -244,16 +245,17 @@
 - `@dataclass(frozen=True) class DashboardFilter`:
   `version_id`, `line`, `supervisor`, `brand`, `biz_type`, `hide_closed_zero`, `keyword`, `sort_by`, `sort_asc`, `scope_supervisors`, `rule_override`
 - `class MetricsEngine`:
+  - `clear_cache() -> None`（R10.7：线程安全有界 LRU 查询缓存 `maxsize=64`，键严格纳入 `(endpoint, version_sigs_with_recon_sha16, rule_id, rule_hash, filter_sig, scope_supervisors)` 并深拷贝隔离读写；`rule_override` 试算不入缓存，重算写入 `materialized_at` 或改规则后立即失效）
   - `get_filter_options(*, version_id=None, scope_supervisors=(), rule_override=None) -> dict[str, Any]`
   - `get_overview(flt: DashboardFilter) -> dict[str, Any]`（第 1 页：7 KPI 卡 + 四维按完成率降序排名 + 每日全渠道/同期趋势 + R08 `weekly_wow` 近 7 天/自然周环比进度 + 13 列单店明细）
   - `get_online_sales(flt: DashboardFilter) -> dict[str, Any]`（第 2 页：4 KPI 卡 + 双商城拆分构成 + EC 朋友圈/群发/邀约进度 + 13 列单店明细）
   - `get_member_structure(flt: DashboardFilter) -> dict[str, Any]`（第 3 页：5 KPI 卡含 `gold_birthday_count: None` + 4 档等级含 `4113_prior` 同比 + 4 档消费时长 + 19 列二级分组单店明细）
-  - `get_member_assets(flt: DashboardFilter) -> dict[str, Any]`（第 4 页：6 KPI 卡含 `积分消化率 = 消化 ÷ 新增` + 礼品核销 `4406/4407` + 金卡+礼品参考标注 + R08 `coupon_redemption` 4411 券核销统计与券类别分布 + 12 列单店明细）
+  - `get_member_assets(flt: DashboardFilter) -> dict[str, Any]`（第 4 页：6 KPI 卡含 `积分消化率 = 消化 ÷ 新增` + R10.5/R10.7 批量 SQL 聚合年度累计充值/提货 YTD + 礼品核销 `4406/4407` + 金卡+礼品参考标注 + R10.5 `coupon_issuance` 4409 发券核销效率 + R08 `coupon_redemption` 4411 券核销统计与券类别分布 + 12 列单店明细）
   - `get_store_detail(store_name: str, flt: DashboardFilter) -> dict[str, Any]`（单店四页综合详情，严格执行 `scope_supervisors` 行级权限）
   - `list_store_dimensions(*, version_id=None, scope_supervisors=()) -> dict[str, Any]`（R05）
   - `preview_rule_diff(draft_config: RuleProfileConfig, *, version_id=None, scope_supervisors=()) -> dict[str, Any]`（R05，零落库、零重读实时试算对比）
   - `list_known_supervisors() -> list[str]`（R09，提取当前激活快照与规则覆写中的运营负责人清单供账号权限分配）
-  - `get_multi_month_trend(flt: DashboardFilter, *, months=()) -> dict[str, Any]`（R09，按月选取激活/最新最完整就绪快照，全 `Decimal` 汇总跨月销售、完成率、双商城、企微、会员、储值/积分消化率与券带动并现算月度环比 MoM/同比 YoY，严格执行 `scope_supervisors` 行级隔离，单月友好返回基线提示）
+  - `get_multi_month_trend(flt: DashboardFilter, *, months=()) -> dict[str, Any]`（R09/R10.7：批量 `WHERE version_id IN (...)` 查询 `DimStoreORM`、`FactStoreMonthlyORM` 及必要 `FactMemberSegmentORM`，严禁加载 `FactStoreDailySalesORM`，默认返回全部可用月份并兼容 `months` 过滤，全 `Decimal` 聚合跨月 15 项核心趋势指标与相邻月 MoM/YoY，严格执行 `scope_supervisors` 行级隔离，与单月四页核算 100% 一致）
 
 ## 16. `core/export_excel.py`（R04 / R08）
 

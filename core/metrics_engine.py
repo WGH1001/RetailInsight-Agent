@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import calendar
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
+import copy
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
+import hashlib
 import json
+import threading
 from typing import Any, Sequence
 
 from sqlalchemy import func, select
@@ -250,47 +253,64 @@ class MetricsEngine:
         self.settings = settings
         self.rule_store = rule_store or RuleStore(engine=engine)
         self.etl = etl_pipeline or RetailEtlPipeline(engine=engine, settings=settings)
+        self._cache_maxsize = 64
+        self._cache_lock = threading.Lock()
+        self._cache: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
 
     # ------------------------------------------------------------------
-    # 内部上下文加载（版本解析 + 规则应用 + 行级运营负责人隔离 + 切片筛选）
+    # R10.7 · 线程安全有界 LRU 查询缓存（防陈旧签名 + deepcopy 防调用方原地篡改）
     # ------------------------------------------------------------------
-    def _resolve_version(self, version_id: str | None) -> DatasetVersionORM:
-        with Session(self.engine) as session:
-            if version_id:
-                ver = session.execute(
-                    select(DatasetVersionORM).where(DatasetVersionORM.version_id == version_id)
-                ).scalar_one_or_none()
-            else:
-                ver = session.execute(
-                    select(DatasetVersionORM)
-                    .where(DatasetVersionORM.is_active.is_(True), DatasetVersionORM.status == "ready")
-                    .order_by(DatasetVersionORM.created_at.desc())
-                ).scalars().first()
-                if ver is None:
-                    ver = session.execute(
-                        select(DatasetVersionORM)
-                        .where(DatasetVersionORM.status == "ready")
-                        .order_by(DatasetVersionORM.created_at.desc())
-                    ).scalars().first()
-            if ver is None:
-                raise MetricsNotFoundError(
-                    f"Dataset version not found: {version_id}" if version_id else "No ready dataset version available"
-                )
-            session.expunge(ver)
-            return ver
+    @staticmethod
+    def _version_sig(ver: DatasetVersionORM) -> tuple[str, str, str, str, str]:
+        recon_digest = hashlib.sha256((ver.reconciliation_json or "").encode("utf-8")).hexdigest()[:16]
+        return (
+            ver.version_id,
+            recon_digest,
+            str(ver.target_month or ""),
+            str(ver.period_start or ""),
+            str(ver.period_end or ""),
+        )
 
-    def _load_context(
-        self,
-        flt: DashboardFilter,
-        *,
-        load_daily: bool = False,
-        load_segments: bool = False,
-    ) -> dict[str, Any]:
-        ver = self._resolve_version(flt.version_id)
-        if not self.etl.is_materialized(ver.version_id):
-            self.etl.materialize_version(ver.version_id)
-            ver = self._resolve_version(ver.version_id)
+    @staticmethod
+    def _filter_sig(flt: DashboardFilter) -> tuple[Any, ...]:
+        return (
+            (flt.line or "").strip(),
+            (flt.supervisor or "").strip(),
+            (flt.brand or "").strip().upper(),
+            (flt.biz_type or "").strip(),
+            bool(flt.hide_closed_zero),
+            (flt.keyword or "").strip(),
+            (flt.sort_by or "").strip(),
+            bool(flt.sort_asc),
+        )
 
+    @staticmethod
+    def _scope_sig(flt: DashboardFilter) -> tuple[str, ...]:
+        return tuple(sorted({s.strip() for s in flt.scope_supervisors if s and s.strip()}))
+
+    def _cache_get(self, key: tuple[Any, ...]) -> dict[str, Any] | None:
+        with self._cache_lock:
+            val = self._cache.get(key)
+            if val is None:
+                return None
+            self._cache.move_to_end(key)
+            return copy.deepcopy(val)
+
+    def _cache_set(self, key: tuple[Any, ...], val: dict[str, Any]) -> None:
+        snap = copy.deepcopy(val)
+        with self._cache_lock:
+            self._cache[key] = snap
+            self._cache.move_to_end(key)
+            while len(self._cache) > self._cache_maxsize:
+                self._cache.popitem(last=False)
+
+    def clear_cache(self) -> None:
+        with self._cache_lock:
+            self._cache.clear()
+
+    def _resolve_rule_for_filter(
+        self, flt: DashboardFilter
+    ) -> tuple[int, str, RuleProfileConfig, RuleProfileConfig | None]:
         persisted_rule: RuleProfileConfig | None = None
         if flt.rule_override is not None:
             rule_id, rule_name, rule = 0, "试算预览规则", flt.rule_override
@@ -298,40 +318,27 @@ class MetricsEngine:
                 _, _, persisted_rule = self.rule_store.get_active_profile()
         else:
             rule_id, rule_name, rule = self.rule_store.get_active_profile()
+        return rule_id, rule_name, rule, persisted_rule
 
-        with Session(self.engine) as session:
-            dims = session.execute(
-                select(DimStoreORM).where(DimStoreORM.version_id == ver.version_id)
-            ).scalars().all()
-            monthlies = session.execute(
-                select(FactStoreMonthlyORM).where(FactStoreMonthlyORM.version_id == ver.version_id)
-            ).scalars().all()
-            daily_rows = (
-                session.execute(
-                    select(FactStoreDailySalesORM).where(FactStoreDailySalesORM.version_id == ver.version_id)
-                ).scalars().all()
-                if load_daily
-                else []
-            )
-            seg_rows = (
-                session.execute(
-                    select(FactMemberSegmentORM).where(FactMemberSegmentORM.version_id == ver.version_id)
-                ).scalars().all()
-                if load_segments
-                else []
-            )
-
+    @staticmethod
+    def _resolve_and_filter_stores(
+        dims: Sequence[DimStoreORM],
+        monthlies: Sequence[FactStoreMonthlyORM],
+        *,
+        rule: RuleProfileConfig,
+        persisted_rule: RuleProfileConfig | None,
+        flt: DashboardFilter,
+    ) -> tuple[list[_ResolvedStore], list[_ResolvedStore], list[_ResolvedStore], bool]:
+        """共享确定性门店解析、规则覆写、行级隔离与维度过滤（单页、YTD 与多月趋势统一口径）。"""
         monthly_map = {m.store_name: m for m in monthlies}
         scope_set = {s.strip() for s in flt.scope_supervisors if s and s.strip()}
 
-        # 构建全部（已按规则覆写 + 行级权限过滤）门店列表
         scoped_stores: list[_ResolvedStore] = []
         for d in dims:
             m = monthly_map.get(d.store_name)
             ov = rule.store_overrides.get(d.store_name)
             sup = (ov.supervisor if ov and ov.supervisor is not None else d.supervisor) or "未分配"
             if scope_set:
-                # 纵深防御：传入草稿 rule_override 时，行级准入严格依据当前已落库生效规则的负责人判定，禁止草稿 store_overrides 越权套数
                 if persisted_rule is not None:
                     base_ov = persisted_rule.store_overrides.get(d.store_name)
                     auth_sup = (
@@ -411,7 +418,6 @@ class MetricsEngine:
                 )
             )
 
-        # 维度筛选
         f_line = (flt.line or "").strip()
         f_sup = (flt.supervisor or "").strip()
         f_brand = (flt.brand or "").strip().upper()
@@ -433,12 +439,88 @@ class MetricsEngine:
             if not (flt.hide_closed_zero and s.is_closed and s.sales_yuan == ZERO and s.target_yuan == ZERO)
             and (not kw or kw in s.store_name.lower() or kw in s.supervisor.lower())
         ]
+        is_full_region = not f_line and not f_sup and not f_brand and not f_biz and not scope_set
+        return scoped_stores, filtered, table_stores, is_full_region
+
+    # ------------------------------------------------------------------
+    # 内部上下文加载（版本解析 + 规则应用 + 行级运营负责人隔离 + 切片筛选）
+    # ------------------------------------------------------------------
+    def _resolve_version(self, version_id: str | None) -> DatasetVersionORM:
+        with Session(self.engine) as session:
+            if version_id:
+                ver = session.execute(
+                    select(DatasetVersionORM).where(DatasetVersionORM.version_id == version_id)
+                ).scalar_one_or_none()
+            else:
+                ver = session.execute(
+                    select(DatasetVersionORM)
+                    .where(DatasetVersionORM.is_active.is_(True), DatasetVersionORM.status == "ready")
+                    .order_by(DatasetVersionORM.created_at.desc())
+                ).scalars().first()
+                if ver is None:
+                    ver = session.execute(
+                        select(DatasetVersionORM)
+                        .where(DatasetVersionORM.status == "ready")
+                        .order_by(DatasetVersionORM.created_at.desc())
+                    ).scalars().first()
+            if ver is None:
+                raise MetricsNotFoundError(
+                    f"Dataset version not found: {version_id}" if version_id else "No ready dataset version available"
+                )
+            session.expunge(ver)
+            return ver
+
+    def _load_context(
+        self,
+        flt: DashboardFilter,
+        *,
+        load_daily: bool = False,
+        load_segments: bool = False,
+    ) -> dict[str, Any]:
+        ver = self._resolve_version(flt.version_id)
+        if not self.etl.is_materialized(ver.version_id):
+            self.etl.materialize_version(ver.version_id)
+            ver = self._resolve_version(ver.version_id)
+
+        rule_id, rule_name, rule, persisted_rule = self._resolve_rule_for_filter(flt)
+
+        with Session(self.engine) as session:
+            dims = session.execute(
+                select(DimStoreORM).where(DimStoreORM.version_id == ver.version_id)
+            ).scalars().all()
+            monthlies = session.execute(
+                select(FactStoreMonthlyORM).where(FactStoreMonthlyORM.version_id == ver.version_id)
+            ).scalars().all()
+            daily_rows = (
+                session.execute(
+                    select(FactStoreDailySalesORM).where(FactStoreDailySalesORM.version_id == ver.version_id)
+                ).scalars().all()
+                if load_daily
+                else []
+            )
+            seg_rows = (
+                session.execute(
+                    select(FactMemberSegmentORM).where(FactMemberSegmentORM.version_id == ver.version_id)
+                ).scalars().all()
+                if load_segments
+                else []
+            )
+
+        scoped_stores, filtered, table_stores, is_full_region = self._resolve_and_filter_stores(
+            dims,
+            monthlies,
+            rule=rule,
+            persisted_rule=persisted_rule,
+            flt=flt,
+        )
+
+        f_line = (flt.line or "").strip()
+        f_sup = (flt.supervisor or "").strip()
+        f_brand = (flt.brand or "").strip().upper()
+        f_biz = (flt.biz_type or "").strip()
 
         recon = json.loads(ver.reconciliation_json or "{}")
         area_baselines = recon.get("area_baselines") or {}
-        is_full_region = (
-            not f_line and not f_sup and not f_brand and not f_biz and not scope_set
-        )
 
         # 索引切片记录：store_name -> (segment_type, segment_key) -> FactMemberSegmentORM
         seg_by_store: dict[str, dict[tuple[str, str], FactMemberSegmentORM]] = defaultdict(dict)
@@ -584,6 +666,21 @@ class MetricsEngine:
     # 第 1 页 · 数据概览
     # ------------------------------------------------------------------
     def get_overview(self, flt: DashboardFilter) -> dict[str, Any]:
+        if flt.rule_override is None:
+            ver_pre = self._resolve_version(flt.version_id)
+            rid_pre, _rname_pre, rule_pre = self.rule_store.get_active_profile()
+            cache_key = (
+                "overview",
+                (self._version_sig(ver_pre),),
+                rid_pre,
+                rule_pre.compute_rule_hash(),
+                self._filter_sig(flt),
+                self._scope_sig(flt),
+            )
+            cached = self._cache_get(cache_key)
+            if cached is not None:
+                return cached
+
         ctx = self._load_context(flt, load_daily=True, load_segments=False)
         rule: RuleProfileConfig = ctx["rule"]
         stores: list[_ResolvedStore] = ctx["filtered"]
@@ -744,7 +841,7 @@ class MetricsEngine:
 
         store_rows = _sort_rows(store_rows, flt.sort_by, flt.sort_asc, default_key="sales_wan")
 
-        return {
+        result = {
             "meta": ctx["meta"],
             "kpis": kpis,
             "rankings": rankings,
@@ -758,6 +855,17 @@ class MetricsEngine:
                 "每日销售趋势统计全渠道整体业绩（2106 当期），对照去年同期（2106同期）。",
             ],
         }
+        if flt.rule_override is None:
+            post_key = (
+                "overview",
+                (self._version_sig(ctx["ver"]),),
+                int(ctx["meta"]["rule_id"]),
+                str(ctx["meta"]["rule_hash"]),
+                self._filter_sig(flt),
+                self._scope_sig(flt),
+            )
+            self._cache_set(post_key, result)
+        return result
 
     def _build_ranking(
         self,
@@ -972,6 +1080,21 @@ class MetricsEngine:
     # 第 2 页 · 线上销售
     # ------------------------------------------------------------------
     def get_online_sales(self, flt: DashboardFilter) -> dict[str, Any]:
+        if flt.rule_override is None:
+            ver_pre = self._resolve_version(flt.version_id)
+            rid_pre, _rname_pre, rule_pre = self.rule_store.get_active_profile()
+            cache_key = (
+                "online_sales",
+                (self._version_sig(ver_pre),),
+                rid_pre,
+                rule_pre.compute_rule_hash(),
+                self._filter_sig(flt),
+                self._scope_sig(flt),
+            )
+            cached = self._cache_get(cache_key)
+            if cached is not None:
+                return cached
+
         ctx = self._load_context(flt, load_daily=False, load_segments=True)
         rule: RuleProfileConfig = ctx["rule"]
         stores: list[_ResolvedStore] = ctx["filtered"]
@@ -1126,7 +1249,7 @@ class MetricsEngine:
 
         store_rows = _sort_rows(store_rows, flt.sort_by, flt.sort_asc, default_key="total_sales_wan")
 
-        return {
+        result = {
             "meta": ctx["meta"],
             "kpis": kpis,
             "mall_breakdown": mall_breakdown,
@@ -1138,11 +1261,37 @@ class MetricsEngine:
                 "EC 朋友圈与群发已剔除「无需发送」与「创建失败」；邀约维护默认统计核心 6 类并支持自由勾选全部 13 类。",
             ],
         }
+        if flt.rule_override is None:
+            post_key = (
+                "online_sales",
+                (self._version_sig(ctx["ver"]),),
+                int(ctx["meta"]["rule_id"]),
+                str(ctx["meta"]["rule_hash"]),
+                self._filter_sig(flt),
+                self._scope_sig(flt),
+            )
+            self._cache_set(post_key, result)
+        return result
 
     # ------------------------------------------------------------------
     # 第 3 页 · 会员结构
     # ------------------------------------------------------------------
     def get_member_structure(self, flt: DashboardFilter) -> dict[str, Any]:
+        if flt.rule_override is None:
+            ver_pre = self._resolve_version(flt.version_id)
+            rid_pre, _rname_pre, rule_pre = self.rule_store.get_active_profile()
+            cache_key = (
+                "member_structure",
+                (self._version_sig(ver_pre),),
+                rid_pre,
+                rule_pre.compute_rule_hash(),
+                self._filter_sig(flt),
+                self._scope_sig(flt),
+            )
+            cached = self._cache_get(cache_key)
+            if cached is not None:
+                return cached
+
         ctx = self._load_context(flt, load_daily=False, load_segments=True)
         rule: RuleProfileConfig = ctx["rule"]
         stores: list[_ResolvedStore] = ctx["filtered"]
@@ -1320,7 +1469,7 @@ class MetricsEngine:
 
         store_rows = _sort_rows(store_rows, flt.sort_by, flt.sort_asc, default_key="member_total")
 
-        return {
+        result = {
             "meta": ctx["meta"],
             "kpis": kpis,
             "tier_distribution": tier_distribution,
@@ -1332,28 +1481,28 @@ class MetricsEngine:
                 "「金卡生日顾客人数」当前 BI 暂无独立交叉数据源，暂无数据（以 — 展示），不做估算推演。",
             ],
         }
+        if flt.rule_override is None:
+            post_key = (
+                "member_structure",
+                (self._version_sig(ctx["ver"]),),
+                int(ctx["meta"]["rule_id"]),
+                str(ctx["meta"]["rule_hash"]),
+                self._filter_sig(flt),
+                self._scope_sig(flt),
+            )
+            self._cache_set(post_key, result)
+        return result
 
     # ------------------------------------------------------------------
     # 第 4 页 · 会员资产
     # ------------------------------------------------------------------
-    def _compute_ytd_recharge_pickup(
-        self,
-        *,
-        cur_ver: DatasetVersionORM,
-        cur_recharge_yuan: Decimal,
-        cur_pickup_yuan: Decimal,
-        flt: DashboardFilter,
-        rule: RuleProfileConfig,
-    ) -> dict[str, Any]:
-        """R10.5 · 计算同年 YYYY-01 至当前月的年度累计储值充值与提货消费（Decimal 精算，严格受全局筛选与行级隔离约束）。"""
+    def _select_ytd_prev_versions(
+        self, cur_ver: DatasetVersionORM
+    ) -> tuple[str, list[tuple[str, DatasetVersionORM]]]:
+        """选出同年 YYYY-01 至 cur_month 之前各自然月的代表完整快照（供批量 SQL YTD 与防陈旧缓存键共用）。"""
         cur_month = (cur_ver.target_month or (cur_ver.period_start[:7] if cur_ver.period_start else "")).strip()
         if not (len(cur_month) == 7 and cur_month[4] == "-" and cur_month[:4].isdigit() and cur_month[5:7].isdigit()):
-            return {
-                "recharge_ytd_yuan": cur_recharge_yuan,
-                "pickup_ytd_yuan": cur_pickup_yuan,
-                "ytd_months": [cur_month] if cur_month else [],
-                "ytd_month_count": 1,
-            }
+            return cur_month, []
 
         year_prefix = cur_month[:4]
         start_month = f"{year_prefix}-01"
@@ -1374,6 +1523,8 @@ class MetricsEngine:
                 .group_by(DatasetFileORM.version_id)
             ).all()
             ok_count_map = {str(vid): int(cnt or 0) for vid, cnt in ok_counts_rows}
+            for v in versions:
+                session.expunge(v)
 
         by_month: dict[str, list[DatasetVersionORM]] = defaultdict(list)
         for v in versions:
@@ -1387,10 +1538,7 @@ class MetricsEngine:
             for v in vlist
         )
 
-        ytd_recharge = cur_recharge_yuan
-        ytd_pickup = cur_pickup_yuan
-        included_months: list[str] = [cur_month]
-
+        selected: list[tuple[str, DatasetVersionORM]] = []
         for mkey in sorted(by_month.keys()):
             if not (start_month <= mkey < cur_month):
                 continue
@@ -1415,25 +1563,89 @@ class MetricsEngine:
                 ),
                 reverse=True,
             )
-            rep = cands_sorted[0]
-            m_flt = DashboardFilter(
-                version_id=rep.version_id,
-                line=flt.line,
-                supervisor=flt.supervisor,
-                brand=flt.brand,
-                biz_type=flt.biz_type,
-                hide_closed_zero=flt.hide_closed_zero,
-                scope_supervisors=flt.scope_supervisors,
-                rule_override=flt.rule_override,
-            )
-            try:
-                m_ctx = self._load_context(m_flt, load_daily=False, load_segments=False)
-            except MetricsNotFoundError:
-                continue
-            m_stores: list[_ResolvedStore] = m_ctx["filtered"]
-            ytd_recharge += sum((s.recharge_principal_yuan for s in m_stores), ZERO)
-            ytd_pickup += sum((self._pickup_of(s, rule) for s in m_stores), ZERO)
-            included_months.append(mkey)
+            selected.append((mkey, cands_sorted[0]))
+        return cur_month, selected
+
+    def _compute_ytd_recharge_pickup(
+        self,
+        *,
+        cur_ver: DatasetVersionORM,
+        cur_recharge_yuan: Decimal,
+        cur_pickup_yuan: Decimal,
+        flt: DashboardFilter,
+        rule: RuleProfileConfig,
+        persisted_rule: RuleProfileConfig | None = None,
+        preselected: tuple[str, list[tuple[str, DatasetVersionORM]]] | None = None,
+    ) -> dict[str, Any]:
+        """R10.7 · 批量 SQL 聚合同年 YYYY-01 至当前月的年度累计储值充值与提货消费（2 次 IN 查询，Decimal 精算，严格行级隔离）。"""
+        cur_month, prev_pairs = preselected if preselected is not None else self._select_ytd_prev_versions(cur_ver)
+        if not (len(cur_month) == 7 and cur_month[4] == "-" and cur_month[:4].isdigit() and cur_month[5:7].isdigit()):
+            return {
+                "recharge_ytd_yuan": cur_recharge_yuan,
+                "pickup_ytd_yuan": cur_pickup_yuan,
+                "ytd_months": [cur_month] if cur_month else [],
+                "ytd_month_count": 1,
+            }
+
+        ytd_recharge = cur_recharge_yuan
+        ytd_pickup = cur_pickup_yuan
+        included_months: list[str] = [cur_month]
+
+        if not prev_pairs:
+            return {
+                "recharge_ytd_yuan": ytd_recharge,
+                "pickup_ytd_yuan": ytd_pickup,
+                "ytd_months": included_months,
+                "ytd_month_count": 1,
+            }
+
+        prev_vids = [rep.version_id for _m, rep in prev_pairs]
+        with Session(self.engine) as session:
+            mat_rows = session.execute(
+                select(DimStoreORM.version_id, func.count(DimStoreORM.id))
+                .where(DimStoreORM.version_id.in_(prev_vids))
+                .group_by(DimStoreORM.version_id)
+            ).all()
+        mat_set = {str(vid) for vid, cnt in mat_rows if int(cnt or 0) > 0}
+        valid_pairs: list[tuple[str, DatasetVersionORM]] = []
+        for mkey, rep in prev_pairs:
+            if rep.version_id not in mat_set:
+                try:
+                    self.etl.materialize_version(rep.version_id)
+                except Exception:
+                    continue
+            valid_pairs.append((mkey, rep))
+
+        if valid_pairs:
+            valid_vids = [rep.version_id for _m, rep in valid_pairs]
+            with Session(self.engine) as session:
+                all_dims = session.execute(
+                    select(DimStoreORM).where(DimStoreORM.version_id.in_(valid_vids))
+                ).scalars().all()
+                all_monthlies = session.execute(
+                    select(FactStoreMonthlyORM).where(FactStoreMonthlyORM.version_id.in_(valid_vids))
+                ).scalars().all()
+            dims_by_ver: dict[str, list[DimStoreORM]] = defaultdict(list)
+            for d in all_dims:
+                dims_by_ver[d.version_id].append(d)
+            monthlies_by_ver: dict[str, list[FactStoreMonthlyORM]] = defaultdict(list)
+            for m in all_monthlies:
+                monthlies_by_ver[m.version_id].append(m)
+
+            for mkey, rep in valid_pairs:
+                vid = rep.version_id
+                if vid not in dims_by_ver:
+                    continue
+                _scoped, m_stores, _tbl, _is_full = self._resolve_and_filter_stores(
+                    dims_by_ver[vid],
+                    monthlies_by_ver.get(vid, ()),
+                    rule=rule,
+                    persisted_rule=persisted_rule,
+                    flt=flt,
+                )
+                ytd_recharge += sum((s.recharge_principal_yuan for s in m_stores), ZERO)
+                ytd_pickup += sum((self._pickup_of(s, rule) for s in m_stores), ZERO)
+                included_months.append(mkey)
 
         included_months.sort()
         return {
@@ -1444,8 +1656,32 @@ class MetricsEngine:
         }
 
     def get_member_assets(self, flt: DashboardFilter, *, _include_ytd: bool = True) -> dict[str, Any]:
+        ytd_preselected: tuple[str, list[tuple[str, DatasetVersionORM]]] | None = None
+        if flt.rule_override is None:
+            ver_pre = self._resolve_version(flt.version_id)
+            rid_pre, _rname_pre, rule_pre = self.rule_store.get_active_profile()
+            ver_sigs: list[tuple[str, str, str, str, str]] = [self._version_sig(ver_pre)]
+            if _include_ytd:
+                ytd_preselected = self._select_ytd_prev_versions(ver_pre)
+                for _m, rep in ytd_preselected[1]:
+                    ver_sigs.append(self._version_sig(rep))
+            cache_key = (
+                "member_assets" if _include_ytd else "member_assets_noytd",
+                tuple(ver_sigs),
+                rid_pre,
+                rule_pre.compute_rule_hash(),
+                self._filter_sig(flt),
+                self._scope_sig(flt),
+            )
+            cached = self._cache_get(cache_key)
+            if cached is not None:
+                return cached
+
         ctx = self._load_context(flt, load_daily=False, load_segments=True)
         rule: RuleProfileConfig = ctx["rule"]
+        persisted_rule: RuleProfileConfig | None = None
+        if flt.rule_override is not None and any(s and s.strip() for s in flt.scope_supervisors):
+            _, _, persisted_rule = self.rule_store.get_active_profile()
         stores: list[_ResolvedStore] = ctx["filtered"]
         table_stores: list[_ResolvedStore] = ctx["table_stores"]
         seg_by_store = ctx["seg_by_store"]
@@ -1468,6 +1704,7 @@ class MetricsEngine:
                     ).scalars().all()
                 for sg in c_rows:
                     seg_by_store[sg.store_name][("coupon_4411", sg.segment_key)] = sg
+                ctx["ver"] = self._resolve_version(ctx["ver"].version_id)
 
         # R10.5: 按需补刷可选扩展表 bi_4409_current 券发放核销切片（旧 24 表快照无此文件时静默跳过零报错）
         has_4409_seg = any(
@@ -1485,6 +1722,7 @@ class MetricsEngine:
                     ).scalars().all()
                 for sg in c4409_rows:
                     seg_by_store[sg.store_name][(sg.segment_type, sg.segment_key)] = sg
+                ctx["ver"] = self._resolve_version(ctx["ver"].version_id)
 
         recharge_yuan = sum((s.recharge_principal_yuan for s in stores), ZERO)
         if is_full and ab.get("area_recharge_prior_yuan") is not None:
@@ -1501,6 +1739,8 @@ class MetricsEngine:
                 cur_pickup_yuan=pickup_yuan,
                 flt=flt,
                 rule=rule,
+                persisted_rule=persisted_rule,
+                preselected=ytd_preselected,
             )
         else:
             cur_m = (ctx["ver"].target_month or (ctx["ver"].period_start[:7] if ctx["ver"].period_start else "")).strip()
@@ -1804,7 +2044,7 @@ class MetricsEngine:
 
         store_rows = _sort_rows(store_rows, flt.sort_by, flt.sort_asc, default_key="recharge_wan")
 
-        return {
+        result = {
             "meta": ctx["meta"],
             "kpis": kpis,
             "coupon_issuance": coupon_issuance,
@@ -1820,6 +2060,21 @@ class MetricsEngine:
                 "券核销统计取 4411 门店及券类别报表，撬动倍数按「带动销售额 ÷ 用券金额」汇总后现算。",
             ],
         }
+        if flt.rule_override is None:
+            ver_sigs_post: list[tuple[str, str, str, str, str]] = [self._version_sig(ctx["ver"])]
+            if _include_ytd and ytd_preselected is not None:
+                for _m, rep in ytd_preselected[1]:
+                    ver_sigs_post.append(self._version_sig(rep))
+            post_key = (
+                "member_assets" if _include_ytd else "member_assets_noytd",
+                tuple(ver_sigs_post),
+                int(ctx["meta"]["rule_id"]),
+                str(ctx["meta"]["rule_hash"]),
+                self._filter_sig(flt),
+                self._scope_sig(flt),
+            )
+            self._cache_set(post_key, result)
+        return result
 
     # ------------------------------------------------------------------
     # 单店四页综合详情（支持单店抽屉与下钻）
@@ -2175,7 +2430,7 @@ class MetricsEngine:
         *,
         months: Sequence[str] = (),
     ) -> dict[str, Any]:
-        """R09 · 跨月历史快照确定性趋势对比（按月自动取激活/最新完整快照，Decimal 现算环比 MoM 与同比 YoY）。"""
+        """R09 / R10.7 · 批量 SQL 跨月历史快照确定性趋势对比（3 次 IN 查询，零每日流水扫描，Decimal 现算环比 MoM 与同比 YoY）。"""
         with Session(self.engine) as session:
             versions = (
                 session.execute(
@@ -2192,11 +2447,12 @@ class MetricsEngine:
                 .group_by(DatasetFileORM.version_id)
             ).all()
             ok_count_map = {str(vid): int(cnt or 0) for vid, cnt in ok_counts_rows}
+            for v in versions:
+                session.expunge(v)
 
         if not versions:
             raise MetricsNotFoundError("No ready dataset version available")
 
-        # 按 target_month（回退 period_start[:7]）归组，每月选代表版本：优先激活版 -> 解析通过表数多 -> 最新入库
         by_month: dict[str, list[DatasetVersionORM]] = defaultdict(list)
         for v in versions:
             mkey = (v.target_month or (v.period_start[:7] if v.period_start else "")).strip()
@@ -2204,12 +2460,10 @@ class MetricsEngine:
                 by_month[mkey].append(v)
 
         if not by_month:
-            # 兜底：若历史测试版本未填 YYYY-MM，使用最新单个版本
             v0 = versions[0]
             fallback_m = (v0.target_month or "current").strip() or "current"
             by_month[fallback_m] = [v0]
 
-        # 当全库存在至少 1 个完整 24/24 月份时，非激活月份默认过滤残缺草稿（parsed_ok_count < 24）；全库无完整月时降级展示
         has_any_complete_month = any(
             ok_count_map.get(v.version_id, 0) >= EXPECTED_REPORT_COUNT
             for vlist in by_month.values()
@@ -2258,8 +2512,94 @@ class MetricsEngine:
         if requested:
             selected_months = sorted(dict.fromkeys(requested))
         else:
-            selected_months = sorted(rep_by_month.keys())[-12:]
+            # R10.7: 默认返回全量可用月份，供前端多选下拉本地秒级裁剪重算；仍完全兼容显式 ?months= 参数
+            selected_months = sorted(rep_by_month.keys())
 
+        rule_id, _rule_name, rule, persisted_rule = self._resolve_rule_for_filter(flt)
+        selected_vids = [rep_by_month[m].version_id for m in selected_months]
+
+        # 防陈旧 LRU 缓存命中检测（基于各选定月份版本签名 + 规则哈希 + 筛选 + 行级范围）
+        if flt.rule_override is None:
+            ver_sigs = tuple(self._version_sig(rep_by_month[m]) for m in selected_months)
+            cache_key = (
+                "multi_month_trend",
+                ver_sigs,
+                rule_id,
+                rule.compute_rule_hash(),
+                self._filter_sig(flt),
+                self._scope_sig(flt),
+            )
+            cached = self._cache_get(cache_key)
+            if cached is not None:
+                return cached
+
+        # 1. 一次性校验已物化状态，仅对极少数未物化版本按需补物化
+        with Session(self.engine) as session:
+            mat_rows = session.execute(
+                select(DimStoreORM.version_id, func.count(DimStoreORM.id))
+                .where(DimStoreORM.version_id.in_(selected_vids))
+                .group_by(DimStoreORM.version_id)
+            ).all()
+        mat_set = {str(vid) for vid, cnt in mat_rows if int(cnt or 0) > 0}
+        for mkey in selected_months:
+            rep = rep_by_month[mkey]
+            if rep.version_id not in mat_set:
+                self.etl.materialize_version(rep.version_id)
+                rep_by_month[mkey] = self._resolve_version(rep.version_id)
+
+        # 2. 一次性 3 次 IN 批量查询（严禁加载 FactStoreDailySalesORM 每日流水及无关切片）
+        trend_seg_types = ("card_tier", "ec_invite_task", "gift_4407", "coupon_4411")
+        with Session(self.engine) as session:
+            all_dims = session.execute(
+                select(DimStoreORM).where(DimStoreORM.version_id.in_(selected_vids))
+            ).scalars().all()
+            all_monthlies = session.execute(
+                select(FactStoreMonthlyORM).where(FactStoreMonthlyORM.version_id.in_(selected_vids))
+            ).scalars().all()
+            all_segs = session.execute(
+                select(FactMemberSegmentORM).where(
+                    FactMemberSegmentORM.version_id.in_(selected_vids),
+                    FactMemberSegmentORM.segment_type.in_(trend_seg_types),
+                )
+            ).scalars().all()
+
+        dims_by_ver: dict[str, list[DimStoreORM]] = defaultdict(list)
+        for d in all_dims:
+            dims_by_ver[d.version_id].append(d)
+        monthlies_by_ver: dict[str, list[FactStoreMonthlyORM]] = defaultdict(list)
+        for m in all_monthlies:
+            monthlies_by_ver[m.version_id].append(m)
+        segs_by_ver: dict[str, dict[str, dict[tuple[str, str], FactMemberSegmentORM]]] = defaultdict(
+            lambda: defaultdict(dict)
+        )
+        has_4411_by_ver: set[str] = set()
+        for sg in all_segs:
+            segs_by_ver[sg.version_id][sg.store_name][(sg.segment_type, sg.segment_key)] = sg
+            if sg.segment_type == "coupon_4411":
+                has_4411_by_ver.add(sg.version_id)
+
+        # 兼容 R08 之前未补刷 4411 的历史快照：仅对缺少 coupon_4411 且未标记 checked 的版本按需补刷
+        backfilled_vids: list[str] = []
+        for mkey in selected_months:
+            rep = rep_by_month[mkey]
+            if rep.version_id not in has_4411_by_ver:
+                recon_m = json.loads(rep.reconciliation_json or "{}")
+                if recon_m.get("coupon_4411_checked") is not True:
+                    if self.etl.ensure_coupon_4411_materialized(rep.version_id) > 0:
+                        backfilled_vids.append(rep.version_id)
+                    rep_by_month[mkey] = self._resolve_version(rep.version_id)
+        if backfilled_vids:
+            with Session(self.engine) as session:
+                bf_segs = session.execute(
+                    select(FactMemberSegmentORM).where(
+                        FactMemberSegmentORM.version_id.in_(backfilled_vids),
+                        FactMemberSegmentORM.segment_type == "coupon_4411",
+                    )
+                ).scalars().all()
+            for sg in bf_segs:
+                segs_by_ver[sg.version_id][sg.store_name][(sg.segment_type, sg.segment_key)] = sg
+
+        # 3. 内存按月确定性 Decimal 聚合（与四页核算 100% 同口径同精度）
         series: list[dict[str, Any]] = []
         raw_sales_yuan_list: list[Decimal] = []
         prev_mkey: str | None = None
@@ -2277,78 +2617,124 @@ class MetricsEngine:
 
         for mkey in selected_months:
             rep = rep_by_month[mkey]
-            m_flt = DashboardFilter(
-                version_id=rep.version_id,
-                line=flt.line,
-                supervisor=flt.supervisor,
-                brand=flt.brand,
-                biz_type=flt.biz_type,
-                hide_closed_zero=flt.hide_closed_zero,
-                scope_supervisors=flt.scope_supervisors,
-                rule_override=flt.rule_override,
+            vid = rep.version_id
+            _scoped, stores, _tbl, is_full = self._resolve_and_filter_stores(
+                dims_by_ver.get(vid, ()),
+                monthlies_by_ver.get(vid, ()),
+                rule=rule,
+                persisted_rule=persisted_rule,
+                flt=flt,
             )
-            p1 = self.get_overview(m_flt)
-            p2 = self.get_online_sales(m_flt)
-            p3 = self.get_member_structure(m_flt)
-            p4 = self.get_member_assets(m_flt, _include_ytd=False)
+            seg_by_store = segs_by_ver.get(vid, {})
+            recon_m = json.loads(rep.reconciliation_json or "{}")
+            ab = recon_m.get("area_baselines") or {}
 
-            cur_sales_yuan = _d(p1["kpis"]["sales"]["achieved_yuan"])
-            cur_mall_yuan = _d(p2["kpis"]["mall_sales"]["total_yuan"])
-            cur_recharge_yuan = _d(p4["kpis"]["recharge"]["amount_yuan"])
-            cur_comp_pct = p1["kpis"]["completion"]["rate_pct"]
-            cur_wecom_pct = p2["kpis"]["wecom"]["active_rate_pct"]
-            cur_pts_pct = p4["kpis"]["points_digestion"]["rate_pct"]
+            sales_yuan = sum((s.sales_yuan for s in stores), ZERO)
+            target_yuan = sum((s.target_yuan for s in stores), ZERO)
+            prior_yuan = sum((self._prior_sales_of(s, rule) for s in stores), ZERO)
+            cur_comp_pct = _pct(sales_yuan, target_yuan)
 
-            ch_map = {c["key"]: c for c in (p2.get("mall_breakdown") or {}).get("channels", [])}
-            eeka_wan = ch_map.get("eeka_mall", {}).get("sales_wan", 0.0)
-            brand_mall_wan = ch_map.get("brand_mall", {}).get("sales_wan", 0.0)
+            eeka_yuan = sum((s.eeka_mall_sales_yuan for s in stores), ZERO)
+            brand_mall_yuan = sum((s.brand_mall_sales_yuan for s in stores), ZERO)
+            mall_total_yuan = eeka_yuan + brand_mall_yuan
+            prior_mall_yuan = sum((s.prior_mall_sales_yuan for s in stores), ZERO)
 
-            # 仅当上一对比月确为相邻上一自然月（含跨年 12 月 -> 次年 1 月）时计算月环比 MoM，跳月统一返回 None
+            new_paid = sum(s.new_member_paid_cnt for s in stores)
+            wx_cum = sum(s.wecom_added_cum_cnt for s in stores)
+            wx_per = sum(s.wecom_added_period_cnt for s in stores)
+            cur_wecom_pct = (
+                _pct(wx_per, new_paid) if rule.caliber.wecom_mode == "period_new" else _pct(wx_cum, new_paid)
+            )
+
+            exec_t = sum(s.ec_moment_target_cnt + s.ec_chat_target_cnt for s in stores)
+            exec_d = sum(s.ec_moment_done_cnt + s.ec_chat_done_cnt for s in stores)
+            inv_t = 0
+            inv_d = 0
+
+            tot_mem = 0
+            tot_buy = 0
+            tot_mem_amt = ZERO
+            g4407_all_drv = ZERO
+            tot_c_drv = ZERO
+
+            for s in stores:
+                st_t, st_d = self._ec_invite_of(s.store_name, s, seg_by_store, rule)
+                inv_t += st_t
+                inv_d += st_d
+                smap = seg_by_store.get(s.store_name, {})
+                for tier in CARD_TIERS:
+                    sg_t = smap.get(("card_tier", tier))
+                    if sg_t is not None:
+                        tot_mem += int(sg_t.member_cnt)
+                        tot_buy += int(sg_t.buyer_cnt)
+                        tot_mem_amt += _d(sg_t.contrib_yuan)
+                ga = smap.get(("gift_4407", "all"))
+                if ga is not None:
+                    g4407_all_drv += _d(ga.contrib_yuan)
+                for (seg_t, _seg_k), sg in smap.items():
+                    if seg_t == "coupon_4411":
+                        tot_c_drv += _d(sg.contrib_yuan)
+
+            recharge_yuan = sum((s.recharge_principal_yuan for s in stores), ZERO)
+            pickup_yuan = sum((self._pickup_of(s, rule) for s in stores), ZERO)
+            if is_full and ab.get("area_balance_principal_yuan") is not None:
+                balance_yuan = _d(ab["area_balance_principal_yuan"])
+            else:
+                balance_yuan = sum((s.stored_balance_yuan for s in stores), ZERO)
+
+            pts_gain = sum(s.points_gain for s in stores)
+            pts_used = sum(s.points_used for s in stores)
+            pts_total_deduct = sum(s.points_total_deduct for s in stores)
+            pts_num = pts_total_deduct if rule.caliber.points_digestion_mode == "total_deduct_over_gain" else pts_used
+            cur_pts_pct = _pct(pts_num, pts_gain)
+
+            gift_driven_4406 = sum((s.gift_driven_sales_yuan for s in stores), ZERO)
+            gift_driven_eff = gift_driven_4406 if gift_driven_4406 != ZERO else g4407_all_drv
+
             is_adj = _is_adjacent_prev_month(prev_mkey, mkey)
-
-            raw_sales_yuan_list.append(cur_sales_yuan)
+            raw_sales_yuan_list.append(sales_yuan)
             series.append(
                 {
                     "month": mkey,
-                    "version_id": rep.version_id,
+                    "version_id": vid,
                     "version_title": rep.title,
                     "period_start": rep.period_start,
                     "period_end": rep.period_end,
-                    "matched_store_count": p1["meta"]["matched_store_count"],
-                    "sales_wan": p1["kpis"]["sales"]["achieved_wan"],
-                    "target_wan": p1["kpis"]["completion"]["target_wan"],
+                    "matched_store_count": len(stores),
+                    "sales_wan": _wan(sales_yuan),
+                    "target_wan": _wan(target_yuan),
                     "completion_rate_pct": cur_comp_pct,
-                    "prior_sales_wan": p1["kpis"]["prior_sales"]["prior_wan"],
-                    "sales_yoy_pct": p1["kpis"]["sales"]["yoy_pct"],
-                    "sales_mom_pct": _yoy_pct(cur_sales_yuan, prev_sales_yuan) if (is_adj and prev_sales_yuan is not None) else None,
+                    "prior_sales_wan": _wan(prior_yuan),
+                    "sales_yoy_pct": _yoy_pct(sales_yuan, prior_yuan),
+                    "sales_mom_pct": _yoy_pct(sales_yuan, prev_sales_yuan) if (is_adj and prev_sales_yuan is not None) else None,
                     "completion_mom_pp": _pp_delta(cur_comp_pct, prev_completion_pct) if is_adj else None,
-                    "mall_sales_wan": p2["kpis"]["mall_sales"]["total_wan"],
-                    "eeka_mall_wan": eeka_wan,
-                    "brand_mall_wan": brand_mall_wan,
-                    "mall_share_pct": p2["kpis"]["mall_sales"]["share_of_total_sales_pct"],
-                    "mall_yoy_pct": p2["kpis"]["mall_sales"]["yoy_pct"],
-                    "mall_mom_pct": _yoy_pct(cur_mall_yuan, prev_mall_yuan) if (is_adj and prev_mall_yuan is not None) else None,
+                    "mall_sales_wan": _wan(mall_total_yuan),
+                    "eeka_mall_wan": _wan(eeka_yuan),
+                    "brand_mall_wan": _wan(brand_mall_yuan),
+                    "mall_share_pct": _pct(mall_total_yuan, sales_yuan),
+                    "mall_yoy_pct": _yoy_pct(mall_total_yuan, prior_mall_yuan),
+                    "mall_mom_pct": _yoy_pct(mall_total_yuan, prev_mall_yuan) if (is_adj and prev_mall_yuan is not None) else None,
                     "wecom_rate_pct": cur_wecom_pct,
                     "wecom_mom_pp": _pp_delta(cur_wecom_pct, prev_wecom_pct) if is_adj else None,
-                    "task_exec_rate_pct": p2["kpis"]["task_exec"]["rate_pct"],
-                    "invite_rate_pct": p2["kpis"]["invite_maintenance"]["rate_pct"],
-                    "total_members": p3["kpis"]["total_members"]["count"],
-                    "purchasing_members": p3["kpis"]["purchasing_members"]["count"],
-                    "member_sales_wan": p3["kpis"]["member_sales"]["sales_wan"],
-                    "recharge_wan": p4["kpis"]["recharge"]["amount_wan"],
-                    "recharge_mom_pct": _yoy_pct(cur_recharge_yuan, prev_recharge_yuan) if (is_adj and prev_recharge_yuan is not None) else None,
-                    "pickup_wan": p4["kpis"]["pickup"]["amount_wan"],
-                    "stored_balance_wan": p4["kpis"]["stored_balance"]["amount_wan"],
+                    "task_exec_rate_pct": _pct(exec_d, exec_t),
+                    "invite_rate_pct": _pct(inv_d, inv_t),
+                    "total_members": tot_mem,
+                    "purchasing_members": tot_buy,
+                    "member_sales_wan": _wan(tot_mem_amt),
+                    "recharge_wan": _wan(recharge_yuan),
+                    "recharge_mom_pct": _yoy_pct(recharge_yuan, prev_recharge_yuan) if (is_adj and prev_recharge_yuan is not None) else None,
+                    "pickup_wan": _wan(pickup_yuan),
+                    "stored_balance_wan": _wan(balance_yuan),
                     "points_digestion_rate_pct": cur_pts_pct,
                     "points_digestion_mom_pp": _pp_delta(cur_pts_pct, prev_pts_pct) if is_adj else None,
-                    "gift_driven_sales_wan": p4["gift_redemption"]["driven_sales_wan"],
-                    "coupon_driven_sales_wan": p4["coupon_redemption"]["total_driven_sales_wan"],
+                    "gift_driven_sales_wan": _wan(gift_driven_eff),
+                    "coupon_driven_sales_wan": _wan(tot_c_drv),
                 }
             )
             prev_mkey = mkey
-            prev_sales_yuan = cur_sales_yuan
-            prev_mall_yuan = cur_mall_yuan
-            prev_recharge_yuan = cur_recharge_yuan
+            prev_sales_yuan = sales_yuan
+            prev_mall_yuan = mall_total_yuan
+            prev_recharge_yuan = recharge_yuan
             prev_completion_pct = Decimal(str(cur_comp_pct)) if cur_comp_pct is not None else None
             prev_wecom_pct = Decimal(str(cur_wecom_pct)) if cur_wecom_pct is not None else None
             prev_pts_pct = Decimal(str(cur_pts_pct)) if cur_pts_pct is not None else None
@@ -2359,7 +2745,7 @@ class MetricsEngine:
         prev_item = series[-2] if len(series) >= 2 else None
         is_single = len(series) <= 1
 
-        return {
+        result = {
             "meta": {
                 "selected_months": selected_months,
                 "month_count": len(series),
@@ -2402,3 +2788,15 @@ class MetricsEngine:
                 "所有多月聚合指标严格服从顶栏筛选维度及当前账号的运营负责人行级权限范围。",
             ],
         }
+        if flt.rule_override is None:
+            post_sigs = tuple(self._version_sig(rep_by_month[m]) for m in selected_months)
+            post_key = (
+                "multi_month_trend",
+                post_sigs,
+                rule_id,
+                rule.compute_rule_hash(),
+                self._filter_sig(flt),
+                self._scope_sig(flt),
+            )
+            self._cache_set(post_key, result)
+        return result

@@ -390,6 +390,7 @@ def test_coupon_4409_materialization_zero_denom_scope_isolation_and_legacy_compa
             )
         )
         session.commit()
+    app.state.metrics_engine.clear_cache()
     ci_zero = tc.get(f"/api/v1/dashboard/member-assets?version_id={ver_legacy}", headers=h_admin).json()["coupon_issuance"]
     zero_cat = next(c for c in ci_zero["categories"] if c["category"] == "零发券测试券")
     assert zero_cat["issued_cnt"] == 0

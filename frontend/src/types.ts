@@ -1355,3 +1355,48 @@ export interface MultiMonthTrendResponse {
   series: MultiMonthPoint[];
   caliber_notes: string[];
 }
+
+export interface BatchSyncItemRequest {
+  job_id: string;
+  target_month: string;
+  area_code?: string | null;
+}
+
+export interface BatchSyncStartPayload {
+  items: BatchSyncItemRequest[];
+  keep_active?: boolean;
+  connection_name?: string | null;
+}
+
+export interface BatchSyncItemState {
+  job_id: string;
+  target_month: string;
+  area_code: string;
+  status: "pending" | "running" | "synced" | "reused" | "blocked" | "failed" | string;
+  version_id: string;
+  parsed_ok_count: number;
+  file_count: number;
+  is_active: boolean;
+  elapsed_ms: number;
+  message: string;
+}
+
+export interface BatchSyncStatusResponse {
+  task_id: string;
+  status: "idle" | "running" | "completed" | "failed" | string;
+  total: number;
+  completed_count: number;
+  success_count: number;
+  reused_count: number;
+  failed_count: number;
+  current_month: string;
+  current_job_id: string;
+  keep_active: boolean;
+  connection_name: string;
+  started_by: string;
+  started_at: string;
+  updated_at: string;
+  finished_at: string;
+  summary_text: string;
+  items: BatchSyncItemState[];
+}

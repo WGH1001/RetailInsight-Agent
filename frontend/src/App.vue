@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { api, ApiError, getStoredToken, setStoredToken, setUnauthorizedHandler } from "./api";
 import { applyThemeToDom, getThemePreset, isValidThemeId, loadSavedTheme, type ThemeId } from "./themes";
 import type {
+  BatchSyncStatusResponse,
   DashboardPageKey,
   FilterOptionsResponse,
   FilterState,
@@ -64,6 +65,77 @@ const userAccessOpen = ref(false);
 const changePasswordOpen = ref(false);
 const activeStoreDrawer = ref<string | null>(null);
 const dataSyncVersion = ref(0);
+
+// R10.7: 跨 Worker 后台批量同步全局状态与轮询（仅运行中开启轮询，允许切页自由看数）
+const batchSyncStatus = ref<BatchSyncStatusResponse | null>(null);
+const batchDoneBanner = ref<{ kind: "ok" | "warn" | "err"; text: string } | null>(null);
+const openBatchModalNonce = ref(0);
+let batchPollTimer: number | null = null;
+
+function stopBatchSyncPolling(): void {
+  if (batchPollTimer !== null) {
+    window.clearTimeout(batchPollTimer);
+    batchPollTimer = null;
+  }
+}
+
+async function pollBatchSyncOnce(): Promise<void> {
+  if (!user.value) {
+    stopBatchSyncPolling();
+    return;
+  }
+  const prevStatus = batchSyncStatus.value?.status || "idle";
+  try {
+    const next = await api.getBatchSyncStatus();
+    batchSyncStatus.value = next;
+    if (prevStatus === "running" && next.status !== "running") {
+      stopBatchSyncPolling();
+      const kind: "ok" | "warn" | "err" =
+        next.status === "failed" ? "err" : next.failed_count > 0 ? "warn" : "ok";
+      batchDoneBanner.value = {
+        kind,
+        text: next.summary_text || "后台批量同步历史月已完成，已自动刷新最新数据。"
+      };
+      void refreshAll(false);
+      return;
+    }
+    if (next.status === "running") {
+      scheduleNextBatchPoll();
+    } else {
+      stopBatchSyncPolling();
+    }
+  } catch {
+    if (batchSyncStatus.value?.status === "running") {
+      scheduleNextBatchPoll();
+    }
+  }
+}
+
+function scheduleNextBatchPoll(): void {
+  stopBatchSyncPolling();
+  batchPollTimer = window.setTimeout(() => {
+    void pollBatchSyncOnce();
+  }, 2500);
+}
+
+function applyBatchSyncStatus(st: BatchSyncStatusResponse | null): void {
+  batchSyncStatus.value = st;
+  if (st?.status === "running") {
+    scheduleNextBatchPoll();
+  } else {
+    stopBatchSyncPolling();
+  }
+}
+
+function handleBatchSyncStarted(st: BatchSyncStatusResponse): void {
+  batchDoneBanner.value = null;
+  applyBatchSyncStatus(st);
+}
+
+function handleOpenBatchSyncFromHeader(): void {
+  activePage.value = "data_center";
+  openBatchModalNonce.value += 1;
+}
 
 // R08.1: 视图实例保活（懒挂载 + v-show），通过 userSessionKey 在登录/退出时彻底隔离重置
 const userSessionKey = ref(0);
@@ -256,6 +328,9 @@ function resetFilterState(): void {
 }
 
 function handleLogout(): void {
+  stopBatchSyncPolling();
+  batchSyncStatus.value = null;
+  batchDoneBanner.value = null;
   setStoredToken("");
   user.value = null;
   snapshots.value = [];
@@ -389,6 +464,66 @@ async function refreshAll(preferActive = false): Promise<void> {
   }
 }
 
+async function bootstrapAuthenticatedSession(preferActive = false): Promise<void> {
+  if (!user.value) return;
+  pageError.value = "";
+  const [prefRes, snapRes, layoutRes, viewsRes, batchRes] = await Promise.allSettled([
+    api.getPreferences(),
+    api.listSnapshots(50),
+    api.getReportLayout(),
+    api.listSavedViews(),
+    api.getBatchSyncStatus()
+  ]);
+
+  if (prefRes.status === "fulfilled" && isValidThemeId(prefRes.value.preferences?.theme)) {
+    themeId.value = prefRes.value.preferences.theme;
+    applyThemeToDom(themeId.value);
+  }
+  if (layoutRes.status === "fulfilled") {
+    reportLayout.value = layoutRes.value;
+  }
+  if (viewsRes.status === "fulfilled") {
+    savedViews.value = viewsRes.value.views;
+  }
+  if (batchRes.status === "fulfilled") {
+    applyBatchSyncStatus(batchRes.value);
+  }
+
+  if (snapRes.status !== "fulfilled") {
+    pageError.value = snapRes.reason instanceof ApiError ? snapRes.reason.message : "加载数据失败";
+    return;
+  }
+
+  snapshots.value = snapRes.value.versions;
+  if (snapshots.value.length === 0) {
+    filterState.version_id = "";
+    filterOptions.value = null;
+    overviewData.value = null;
+    onlineData.value = null;
+    memberStructData.value = null;
+    memberAssetsData.value = null;
+    if (activePage.value !== "data_center") {
+      activePage.value = "data_center";
+    }
+    return;
+  }
+
+  const activeSnap = snapshots.value.find((v) => v.is_active) || snapshots.value[0];
+  if (preferActive || !filterState.version_id || !snapshots.value.some((v) => v.version_id === filterState.version_id)) {
+    filterState.version_id = activeSnap.version_id;
+  }
+
+  // R10.7: 并行拉取筛选候选与默认看板页，缩短首屏白屏时间
+  const [fltRes] = await Promise.allSettled([
+    api.getDashboardFilters(filterState.version_id || undefined),
+    loadCurrentDashboardPage()
+  ]);
+  if (fltRes.status === "fulfilled") {
+    filterOptions.value = fltRes.value;
+  }
+  dataSyncVersion.value += 1;
+}
+
 async function onLoggedIn(res: TokenResponse): Promise<void> {
   setStoredToken(res.access_token);
   user.value = res.user;
@@ -404,16 +539,8 @@ async function onLoggedIn(res: TokenResponse): Promise<void> {
   nlParseMode.value = "";
   nlWarnings.value = [];
   nlError.value = "";
-  try {
-    const pref = await api.getPreferences();
-    if (isValidThemeId(pref.preferences?.theme)) {
-      themeId.value = pref.preferences.theme;
-      applyThemeToDom(themeId.value);
-    }
-  } catch {
-    // keep local theme
-  }
-  await refreshAll(true);
+  batchDoneBanner.value = null;
+  await bootstrapAuthenticatedSession(true);
 }
 
 function selectPage(page: PageKey): void {
@@ -657,32 +784,32 @@ async function handleExportXlsx(): Promise<void> {
 watch(themeId, (val) => applyThemeToDom(val));
 
 onMounted(async () => {
-  try {
-    const h = await api.health();
-    if (h.version) appVersion.value = h.version;
-  } catch {
-    // ignore
-  }
   const tok = getStoredToken();
   if (tok) {
-    try {
-      user.value = await api.getMe();
-      try {
-        const pref = await api.getPreferences();
-        if (isValidThemeId(pref.preferences?.theme)) {
-          themeId.value = pref.preferences.theme;
-          applyThemeToDom(themeId.value);
-        }
-      } catch {
-        // ignore
-      }
-      await refreshAll();
-    } catch {
+    const [healthRes, meRes] = await Promise.allSettled([api.health(), api.getMe()]);
+    if (healthRes.status === "fulfilled" && healthRes.value.version) {
+      appVersion.value = healthRes.value.version;
+    }
+    if (meRes.status === "fulfilled") {
+      user.value = meRes.value;
+      await bootstrapAuthenticatedSession(false);
+    } else {
       setStoredToken("");
       user.value = null;
     }
+  } else {
+    try {
+      const h = await api.health();
+      if (h.version) appVersion.value = h.version;
+    } catch {
+      // ignore
+    }
   }
   booting.value = false;
+});
+
+onBeforeUnmount(() => {
+  stopBatchSyncPolling();
 });
 </script>
 
@@ -697,16 +824,35 @@ onMounted(async () => {
       :theme-id="themeId"
       :user="user"
       :app-version="appVersion"
+      :batch-sync-status="batchSyncStatus"
       @select-page="selectPage"
       @select-theme="selectTheme"
       @open-caliber="caliberOpen = true"
       @open-model-config="modelConfigOpen = true"
       @open-user-access="userAccessOpen = true"
       @open-change-password="changePasswordOpen = true"
+      @open-batch-sync="handleOpenBatchSyncFromHeader"
       @logout="handleLogout"
     />
 
     <main :key="userSessionKey" class="main-wrap">
+      <div
+        v-if="batchDoneBanner"
+        class="banner"
+        :class="batchDoneBanner.kind"
+        style="display: flex; justify-content: space-between; align-items: center; gap: 10px"
+      >
+        <span>{{ batchDoneBanner.text }}</span>
+        <button
+          type="button"
+          class="btn"
+          style="height: 24px; padding: 0 8px; font-size: 12px"
+          @click="batchDoneBanner = null"
+        >
+          关闭
+        </button>
+      </div>
+
       <DataCenterView
         v-if="visitedPages.data_center"
         v-show="activePage === 'data_center'"
@@ -714,7 +860,10 @@ onMounted(async () => {
         :snapshots="snapshots"
         :active="activePage === 'data_center'"
         :data-sync-version="dataSyncVersion"
+        :batch-sync-status="batchSyncStatus"
+        :open-batch-nonce="openBatchModalNonce"
         @refresh-all="refreshAll(true)"
+        @batch-sync-started="handleBatchSyncStarted"
         @back-dashboard="selectPage('overview')"
         @open-caliber="caliberOpen = true"
       />

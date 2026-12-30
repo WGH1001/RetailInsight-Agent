@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 import httpx
 from sqlalchemy import select, text
 from sqlalchemy.engine import Engine
@@ -39,6 +39,7 @@ from backend.schemas import (
     AdminUserUpdateRequest,
     AiBriefGenerateRequest,
     AutoSyncConfigUpdateRequest,
+    BatchSyncStartRequest,
     ChangePasswordRequest,
     FormulaValidateRequest,
     LoginRequest,
@@ -103,6 +104,7 @@ from core.report_catalog import EXPECTED_REPORT_COUNT, REPORT_CATALOG
 from core.rules_store import RuleNotFoundError, RuleStore
 from core.settings import AppSettings
 from core.snapshot_service import (
+    BatchSyncConflictError,
     SnapshotConflictError,
     SnapshotError,
     SnapshotNotFoundError,
@@ -619,6 +621,41 @@ def create_backend_app(
             raise HTTPException(status_code=422, detail=str(exc)) from None
         except WebOperonClientError as exc:
             raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from None
+
+    @app.post("/api/v1/snapshots/batch-sync", status_code=status.HTTP_202_ACCEPTED)
+    def start_batch_sync(
+        payload: BatchSyncStartRequest,
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> Any:
+        assert_permission(user, PERM_SNAPSHOT_WRITE)
+        if user.scope_supervisors:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="当前账号仅限指定运营负责人数据范围，无权发起全区批量同步。",
+            )
+        try:
+            state = snap_service.start_batch_sync(
+                [item.model_dump(mode="json") for item in payload.items],
+                keep_active=payload.keep_active,
+                connection_name=payload.connection_name,
+                actor_username=user.username,
+                actor_role=user.role,
+            )
+            return state
+        except BatchSyncConflictError as exc:
+            return JSONResponse(
+                status_code=status.HTTP_409_CONFLICT,
+                content={"detail": str(exc), "task_id": exc.task_id},
+            )
+        except SnapshotError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
+
+    @app.get("/api/v1/snapshots/batch-sync/status")
+    def get_batch_sync_status(
+        user: AuthenticatedUser = Depends(authenticate_bearer),
+    ) -> dict[str, Any]:
+        assert_permission(user, PERM_SNAPSHOT_READ)
+        return snap_service.get_batch_sync_status()
 
     @app.post("/api/v1/snapshots/upload-zip", status_code=status.HTTP_201_CREATED)
     async def upload_snapshot_zip(
