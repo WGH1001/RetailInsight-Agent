@@ -756,23 +756,32 @@ def test_r10_7_frontend_static_contracts_and_frozen_version() -> None:
         "近 6 月",
         "全年",
         "对比月份：已选",
-        "全部全选",
-        "仅留最新月",
-        "全选本年",
+        "draftSelectedMonths",
+        "monthSearchQuery",
+        "搜索年份或月份",
+        "全选",
+        "反选",
+        "请至少选择 1 个月份",
+        "确定",
         "displaySeries",
         "displaySummary",
-        "yearGroups",
+        "filteredYearGroups",
     ):
         assert tok in mm_src, f"MultiMonthTrendPage.vue 缺少预期契约标识：{tok}"
-    # 校验 toggleMonth 不再触发后端 loadTrend 请求（纯前端即时重算）
-    toggle_idx = mm_src.index("function toggleMonth(")
-    toggle_body = mm_src[toggle_idx : toggle_idx + 320]
-    assert "loadTrend" not in toggle_body
+    # 校验弹层内勾选与确定均不触发后端 loadTrend 请求（纯前端即时重算）
+    for fn_name in ("function toggleDraftMonth(", "function toggleDraftSelectAll(", "function applyDraftSelection("):
+        fn_idx = mm_src.index(fn_name)
+        fn_body = mm_src[fn_idx : fn_idx + 320]
+        assert "loadTrend" not in fn_body
     # 校验 .mm-picker 解除 .box 的 overflow: hidden 裁切并锁定层级，防止下拉面板不可见
     picker_css_idx = mm_src.index(".mm-picker {")
     picker_css_block = mm_src[picker_css_idx : mm_src.index("}", picker_css_idx) + 1]
     assert "overflow: visible;" in picker_css_block
     assert "z-index: 25;" in picker_css_block
+    # 校验 .mm-caret 为 inline-block 以支持箭头旋转
+    caret_css_idx = mm_src.index(".mm-caret {")
+    caret_css_block = mm_src[caret_css_idx : mm_src.index("}", caret_css_idx) + 1]
+    assert "display: inline-block;" in caret_css_block
 
     hdr_src = (_REPO_ROOT / "frontend/src/components/AppHeader.vue").read_text(encoding="utf-8")
     assert "batch-sync-pill" in hdr_src

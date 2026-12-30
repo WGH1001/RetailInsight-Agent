@@ -28,8 +28,10 @@ const selectedMonths = ref<string[]>([]);
 const knownAvailableMonths = ref<string[]>([]);
 const pendingReload = ref(false);
 
-// R10.7: 年份分组多选下拉开关与外部点击 / ESC 收起
+// R10.7: Excel / WPS 风格竖排筛选弹层（草稿态勾选 + 搜索过滤 + 确定生效）
 const dropdownOpen = ref(false);
+const draftSelectedMonths = ref<string[]>([]);
+const monthSearchQuery = ref("");
 const pickerWrapRef = ref<HTMLDivElement | null>(null);
 
 function isNextCalendarMonth(prevYm: string, currYm: string): boolean {
@@ -56,11 +58,14 @@ interface YearMonthGroup {
   months: MultiMonthOption[];
   selectedCount: number;
   allSelected: boolean;
+  someSelected: boolean;
 }
+
+const draftSet = computed<Set<string>>(() => new Set(draftSelectedMonths.value));
 
 const yearGroups = computed<YearMonthGroup[]>(() => {
   const byYear = new Map<string, MultiMonthOption[]>();
-  const selSet = new Set(selectedMonths.value);
+  const selSet = draftSet.value;
   for (const opt of availableMonths.value) {
     const yr = /^\d{4}/.test(opt.month) ? opt.month.slice(0, 4) : "其他";
     const list = byYear.get(yr);
@@ -70,16 +75,58 @@ const yearGroups = computed<YearMonthGroup[]>(() => {
   return Array.from(byYear.entries())
     .sort((a, b) => b[0].localeCompare(a[0]))
     .map(([year, months]) => {
-      const sorted = [...months].sort((x, y) => x.month.localeCompare(y.month));
+      const sorted = [...months].sort((x, y) => y.month.localeCompare(x.month));
       const selectedCount = sorted.filter((m) => selSet.has(m.month)).length;
       return {
         year,
         months: sorted,
         selectedCount,
-        allSelected: sorted.length > 0 && selectedCount === sorted.length
+        allSelected: sorted.length > 0 && selectedCount === sorted.length,
+        someSelected: selectedCount > 0 && selectedCount < sorted.length
       };
     });
 });
+
+const filteredYearGroups = computed<YearMonthGroup[]>(() => {
+  const kw = monthSearchQuery.value.trim().toLowerCase();
+  if (!kw) return yearGroups.value;
+  const selSet = draftSet.value;
+  const out: YearMonthGroup[] = [];
+  for (const grp of yearGroups.value) {
+    const yrHit = grp.year.toLowerCase().includes(kw) || `${grp.year}年`.toLowerCase().includes(kw);
+    const matched = yrHit
+      ? grp.months
+      : grp.months.filter((m) => {
+          const period = formatPeriodShort(m.period_start, m.period_end).toLowerCase();
+          return m.month.toLowerCase().includes(kw) || period.includes(kw);
+        });
+    if (!matched.length) continue;
+    const selectedCount = matched.filter((m) => selSet.has(m.month)).length;
+    out.push({
+      year: grp.year,
+      months: matched,
+      selectedCount,
+      allSelected: selectedCount === matched.length,
+      someSelected: selectedCount > 0 && selectedCount < matched.length
+    });
+  }
+  return out;
+});
+
+const visibleDraftMonthKeys = computed<string[]>(() =>
+  filteredYearGroups.value.flatMap((g) => g.months.map((m) => m.month))
+);
+
+const allVisibleDraftSelected = computed<boolean>(
+  () =>
+    visibleDraftMonthKeys.value.length > 0 &&
+    visibleDraftMonthKeys.value.every((m) => draftSet.value.has(m))
+);
+
+const someVisibleDraftSelected = computed<boolean>(
+  () =>
+    visibleDraftMonthKeys.value.some((m) => draftSet.value.has(m)) && !allVisibleDraftSelected.value
+);
 
 const latestYearKey = computed<string>(() => (yearGroups.value.length > 0 ? yearGroups.value[0].year : ""));
 
@@ -267,68 +314,102 @@ watch(
   }
 );
 
+function openDropdown(): void {
+  draftSelectedMonths.value = [...selectedMonths.value];
+  monthSearchQuery.value = "";
+  dropdownOpen.value = true;
+}
+
+function cancelDropdown(): void {
+  dropdownOpen.value = false;
+  monthSearchQuery.value = "";
+}
+
+function toggleDropdown(): void {
+  if (dropdownOpen.value) {
+    cancelDropdown();
+  } else {
+    openDropdown();
+  }
+}
+
 function applyPreset(kind: "3m" | "6m" | "year" | "all"): void {
   const p = presetMonths.value;
   if (kind === "3m" && p.last3.length) selectedMonths.value = [...p.last3];
   else if (kind === "6m" && p.last6.length) selectedMonths.value = [...p.last6];
   else if (kind === "year" && p.fullYear.length) selectedMonths.value = [...p.fullYear];
   else if (kind === "all" && p.all.length) selectedMonths.value = [...p.all];
-  dropdownOpen.value = false;
+  cancelDropdown();
 }
 
-function toggleMonth(month: string): void {
-  const cur = [...selectedMonths.value];
-  if (cur.includes(month)) {
-    if (cur.length <= 1) return; // 至少保留 1 个月份
-    selectedMonths.value = cur.filter((m) => m !== month);
+function toggleDraftMonth(month: string): void {
+  if (draftSet.value.has(month)) {
+    draftSelectedMonths.value = draftSelectedMonths.value.filter((m) => m !== month);
   } else {
-    selectedMonths.value = [...cur, month].sort();
+    draftSelectedMonths.value = [...draftSelectedMonths.value, month].sort();
   }
 }
 
-function toggleYearGroup(group: YearMonthGroup): void {
+function toggleDraftYearGroup(group: YearMonthGroup): void {
   const groupKeys = group.months.map((m) => m.month);
   const groupSet = new Set(groupKeys);
   if (group.allSelected) {
-    const remaining = selectedMonths.value.filter((m) => !groupSet.has(m));
-    if (remaining.length > 0) {
-      selectedMonths.value = remaining;
-    } else if (groupKeys.length > 0) {
-      // 若取消本年将导致全空，则保留该年最新 1 个月
-      selectedMonths.value = [groupKeys[groupKeys.length - 1]];
-    }
+    draftSelectedMonths.value = draftSelectedMonths.value.filter((m) => !groupSet.has(m));
   } else {
-    const merged = new Set([...selectedMonths.value, ...groupKeys]);
-    selectedMonths.value = Array.from(merged).sort();
+    const merged = new Set([...draftSelectedMonths.value, ...groupKeys]);
+    draftSelectedMonths.value = Array.from(merged).sort();
   }
 }
 
-function selectAllMonths(): void {
-  if (!availableMonthKeys.value.length) return;
-  selectedMonths.value = [...availableMonthKeys.value];
+function toggleDraftSelectAll(): void {
+  const visible = visibleDraftMonthKeys.value;
+  if (!visible.length) return;
+  if (allVisibleDraftSelected.value) {
+    const visibleSet = new Set(visible);
+    draftSelectedMonths.value = draftSelectedMonths.value.filter((m) => !visibleSet.has(m));
+  } else {
+    const merged = new Set([...draftSelectedMonths.value, ...visible]);
+    draftSelectedMonths.value = Array.from(merged).sort();
+  }
 }
 
-function keepLatestOnly(): void {
-  const all = availableMonthKeys.value;
-  if (!all.length) return;
-  selectedMonths.value = [all[all.length - 1]];
+function invertDraftSelection(): void {
+  const visible = visibleDraftMonthKeys.value;
+  if (!visible.length) return;
+  const next = new Set(draftSelectedMonths.value);
+  for (const m of visible) {
+    if (next.has(m)) next.delete(m);
+    else next.add(m);
+  }
+  draftSelectedMonths.value = Array.from(next).sort();
 }
 
-function formatMonthShort(ym: string): string {
-  const m = ym.match(/^\d{4}-(\d{2})$/);
-  return m ? `${Number(m[1])}月` : ym;
+function resetDraftToAll(): void {
+  monthSearchQuery.value = "";
+  draftSelectedMonths.value = [...availableMonthKeys.value];
+}
+
+function applyDraftSelection(): void {
+  if (draftSelectedMonths.value.length === 0) return;
+  selectedMonths.value = [...draftSelectedMonths.value].sort();
+  cancelDropdown();
+}
+
+function formatPeriodShort(start: string | null | undefined, end: string | null | undefined): string {
+  if (!start || !end || start.length < 10 || end.length < 10) return "";
+  return `${start.slice(5, 10).replace("-", ".")}~${end.slice(5, 10).replace("-", ".")}`;
 }
 
 function onDocClick(ev: MouseEvent): void {
   if (!dropdownOpen.value) return;
   const target = ev.target as Node;
   if (pickerWrapRef.value?.contains(target)) return;
-  dropdownOpen.value = false;
+  cancelDropdown();
 }
 
 function onDocKeydown(ev: KeyboardEvent): void {
   if (ev.key === "Escape" && dropdownOpen.value) {
-    dropdownOpen.value = false;
+    cancelDropdown();
   }
 }
 
@@ -581,63 +662,114 @@ const onlineAssetsOption = computed<EChartsCoreOption>(() => {
               :class="{ open: dropdownOpen }"
               :aria-expanded="dropdownOpen"
               aria-haspopup="dialog"
-              @click.stop="dropdownOpen = !dropdownOpen"
+              @click.stop="toggleDropdown"
             >
               <span>对比月份：已选 <b>{{ selectedMonths.length }}/{{ availableMonths.length }}</b> 个月</span>
               <span class="mm-caret" :class="{ flipped: dropdownOpen }">▼</span>
             </button>
 
-            <div v-if="dropdownOpen" class="mm-popover" role="dialog" aria-label="选择对比月份" @click.stop>
-              <div class="mm-pop-hd">
-                <span class="mm-pop-title">按年份勾选对比月份（即时重算）</span>
-                <div class="mm-pop-actions">
-                  <button
-                    type="button"
-                    class="mm-link-btn"
-                    :disabled="selectedMonths.length === availableMonths.length"
-                    @click="selectAllMonths"
+            <div v-if="dropdownOpen" class="mm-popover" role="dialog" aria-label="筛选对比月份" @click.stop>
+              <!-- 1. 顶部搜索栏 -->
+              <div class="mm-pop-search">
+                <input
+                  v-model="monthSearchQuery"
+                  type="text"
+                  class="mm-search-input"
+                  placeholder="搜索年份或月份（如 2026-05）"
+                  aria-label="搜索年份或月份"
+                />
+                <button
+                  v-if="monthSearchQuery"
+                  type="button"
+                  class="mm-search-clear"
+                  aria-label="清空搜索"
+                  @click="monthSearchQuery = ''"
+                >
+                  ×
+                </button>
+              </div>
+
+              <!-- 2. 中部等高竖排滚动列表 -->
+              <div class="mm-pop-list">
+                <div v-if="filteredYearGroups.length === 0" class="mm-pop-empty">
+                  未找到匹配「{{ monthSearchQuery }}」的月份
+                </div>
+
+                <div v-for="grp in filteredYearGroups" :key="grp.year" class="mm-yr-block">
+                  <label class="mm-yr-row">
+                    <span class="mm-row-left">
+                      <input
+                        type="checkbox"
+                        :checked="grp.allSelected"
+                        :indeterminate.prop="grp.someSelected"
+                        @change="toggleDraftYearGroup(grp)"
+                      />
+                      <b>{{ grp.year }} 年</b>
+                    </span>
+                    <span class="mm-yr-cnt">{{ grp.selectedCount }}/{{ grp.months.length }}</span>
+                  </label>
+
+                  <label
+                    v-for="m in grp.months"
+                    :key="m.month"
+                    class="mm-month-row"
+                    :class="{ on: draftSet.has(m.month) }"
+                    :title="`代表版本：${m.title || m.version_id}（${m.period_start}～${m.period_end}）`"
                   >
-                    全部全选
-                  </button>
-                  <span class="mm-sep">·</span>
-                  <button
-                    type="button"
-                    class="mm-link-btn"
-                    :disabled="selectedMonths.length <= 1"
-                    @click="keepLatestOnly"
-                  >
-                    仅留最新月
-                  </button>
+                    <span class="mm-row-left">
+                      <input
+                        type="checkbox"
+                        :checked="draftSet.has(m.month)"
+                        @change="toggleDraftMonth(m.month)"
+                      />
+                      <span class="mm-month-txt">{{ m.month }}</span>
+                    </span>
+                    <span class="mm-row-right">
+                      <span v-if="formatPeriodShort(m.period_start, m.period_end)" class="mm-period-txt">
+                        {{ formatPeriodShort(m.period_start, m.period_end) }}
+                      </span>
+                      <span v-if="m.is_active" class="mm-cur-badge">当前</span>
+                    </span>
+                  </label>
                 </div>
               </div>
 
-              <div class="mm-pop-body">
-                <div v-for="grp in yearGroups" :key="grp.year" class="mm-yr-group">
-                  <div class="mm-yr-hd">
-                    <span class="mm-yr-lbl">
-                      <b>{{ grp.year }} 年</b>
-                      <small>已选 {{ grp.selectedCount }}/{{ grp.months.length }}</small>
-                    </span>
-                    <button type="button" class="mm-link-btn" @click="toggleYearGroup(grp)">
-                      {{ grp.allSelected ? "取消本年" : "全选本年" }}
-                    </button>
-                  </div>
-                  <div class="mm-yr-grid">
-                    <label
-                      v-for="m in grp.months"
-                      :key="m.month"
-                      class="mm-opt"
-                      :class="{ on: selectedMonths.includes(m.month) }"
-                      :title="`代表版本：${m.title || m.version_id}（${m.period_start}～${m.period_end}）`"
+              <!-- 3. 底部操作栏（Excel 风格：全选/全不选 + 反选 + 重置/取消/确定） -->
+              <div class="mm-pop-foot">
+                <div class="mm-foot-top">
+                  <label class="mm-all-chk">
+                    <input
+                      type="checkbox"
+                      :checked="allVisibleDraftSelected"
+                      :indeterminate.prop="someVisibleDraftSelected"
+                      :disabled="visibleDraftMonthKeys.length === 0"
+                      @change="toggleDraftSelectAll"
+                    />
+                    <span>全选</span>
+                  </label>
+                  <span class="mm-foot-cnt">已选 {{ draftSelectedMonths.length }}/{{ availableMonths.length }}</span>
+                  <button
+                    type="button"
+                    class="mm-link-btn mm-invert-btn"
+                    :disabled="visibleDraftMonthKeys.length === 0"
+                    @click="invertDraftSelection"
+                  >
+                    反选
+                  </button>
+                </div>
+                <div class="mm-foot-bot">
+                  <span v-if="draftSelectedMonths.length === 0" class="mm-zero-tip">请至少选择 1 个月份</span>
+                  <button v-else type="button" class="mm-link-btn" @click="resetDraftToAll">重置</button>
+                  <div class="mm-foot-btns">
+                    <button type="button" class="btn mm-foot-btn" @click="cancelDropdown">取消</button>
+                    <button
+                      type="button"
+                      class="btn primary mm-foot-btn"
+                      :disabled="draftSelectedMonths.length === 0"
+                      @click="applyDraftSelection"
                     >
-                      <input
-                        type="checkbox"
-                        :checked="selectedMonths.includes(m.month)"
-                        @change="toggleMonth(m.month)"
-                      />
-                      <span>{{ formatMonthShort(m.month) }}</span>
-                      <small v-if="m.is_active" class="mm-cur-tag">当前</small>
-                    </label>
+                      确定
+                    </button>
                   </div>
                 </div>
               </div>
@@ -909,40 +1041,226 @@ const onlineAssetsOption = computed<EChartsCoreOption>(() => {
   position: absolute;
   left: 0;
   top: calc(100% + 6px);
-  width: 344px;
+  width: 296px;
   max-width: calc(100vw - 32px);
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 10px;
   box-shadow: 0 14px 36px rgba(16, 39, 61, 0.18);
   z-index: 40;
   overflow: hidden;
 }
 
-.mm-pop-hd {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  padding: 9px 12px;
+.mm-pop-search {
+  position: relative;
+  padding: 8px 10px;
   background: var(--soft);
   border-bottom: 1px solid var(--line);
-  font-size: 12px;
 }
 
-.mm-pop-title {
+.mm-search-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 26px 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 12px;
+  box-sizing: border-box;
+}
+
+.mm-search-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.mm-search-clear {
+  position: absolute;
+  right: 15px;
+  top: 50%;
+  transform: translateY(-50%);
+  border: 0;
+  background: transparent;
   color: var(--muted);
+  font-size: 15px;
+  line-height: 1;
+  padding: 2px 4px;
+  cursor: pointer;
+}
+
+.mm-search-clear:hover {
+  color: var(--ink);
+}
+
+.mm-pop-list {
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 4px 0;
+}
+
+.mm-pop-empty {
+  padding: 20px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.mm-yr-block + .mm-yr-block {
+  border-top: 1px solid var(--line);
+  margin-top: 2px;
+  padding-top: 2px;
+}
+
+.mm-yr-row,
+.mm-month-row {
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.12s ease;
+}
+
+.mm-yr-row {
+  padding: 0 12px;
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.mm-month-row {
+  padding: 0 12px 0 28px;
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.mm-yr-row:hover,
+.mm-month-row:hover {
+  background: var(--soft);
+}
+
+.mm-month-row.on {
+  background: var(--tint);
+  color: var(--accent);
+}
+
+.mm-row-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.mm-row-left input[type="checkbox"],
+.mm-all-chk input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.mm-month-txt {
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.mm-month-row.on .mm-month-txt {
   font-weight: 600;
 }
 
-.mm-pop-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+.mm-yr-cnt {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 
-.mm-sep {
+.mm-row-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.mm-period-txt {
+  font-size: 11.5px;
   color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.mm-cur-badge {
+  font-size: 10.5px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 999px;
+  background: var(--tint);
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.mm-pop-foot {
+  border-top: 1px solid var(--line);
+  background: var(--soft);
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mm-foot-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.mm-all-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
+  user-select: none;
+}
+
+.mm-foot-cnt {
+  color: var(--muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mm-invert-btn {
+  margin-left: auto;
+}
+
+.mm-foot-bot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mm-zero-tip {
+  font-size: 11.5px;
+  color: #b91c1c;
+}
+
+.mm-foot-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mm-foot-btn {
+  height: 26px;
+  padding: 0 11px;
+  font-size: 12px;
 }
 
 .mm-link-btn {
@@ -958,76 +1276,5 @@ const onlineAssetsOption = computed<EChartsCoreOption>(() => {
   color: var(--muted);
   opacity: 0.5;
   cursor: not-allowed;
-}
-
-.mm-pop-body {
-  max-height: 300px;
-  overflow-y: auto;
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.mm-yr-group {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.mm-yr-hd {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  font-size: 12.5px;
-}
-
-.mm-yr-lbl {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.mm-yr-lbl small {
-  color: var(--muted);
-  font-size: 11.5px;
-}
-
-.mm-yr-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
-}
-
-.mm-opt {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 5px 6px;
-  border-radius: 7px;
-  border: 1px solid var(--line);
-  background: var(--panel);
-  font-size: 12px;
-  cursor: pointer;
-  user-select: none;
-}
-
-.mm-opt input[type="checkbox"] {
-  width: 13px;
-  height: 13px;
-  margin: 0;
-  accent-color: var(--accent);
-}
-
-.mm-opt.on {
-  background: var(--tint);
-  border-color: var(--accent);
-  color: var(--accent);
-  font-weight: 600;
-}
-
-.mm-cur-tag {
-  font-size: 10px;
-  opacity: 0.85;
 }
 </style>
