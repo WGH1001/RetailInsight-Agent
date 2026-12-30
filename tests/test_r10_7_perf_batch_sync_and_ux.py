@@ -768,6 +768,11 @@ def test_r10_7_frontend_static_contracts_and_frozen_version() -> None:
     toggle_idx = mm_src.index("function toggleMonth(")
     toggle_body = mm_src[toggle_idx : toggle_idx + 320]
     assert "loadTrend" not in toggle_body
+    # 校验 .mm-picker 解除 .box 的 overflow: hidden 裁切并锁定层级，防止下拉面板不可见
+    picker_css_idx = mm_src.index(".mm-picker {")
+    picker_css_block = mm_src[picker_css_idx : mm_src.index("}", picker_css_idx) + 1]
+    assert "overflow: visible;" in picker_css_block
+    assert "z-index: 25;" in picker_css_block
 
     hdr_src = (_REPO_ROOT / "frontend/src/components/AppHeader.vue").read_text(encoding="utf-8")
     assert "batch-sync-pill" in hdr_src

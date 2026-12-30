@@ -826,6 +826,9 @@ const onlineAssetsOption = computed<EChartsCoreOption>(() => {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+  overflow: visible;
+  position: relative;
+  z-index: 25;
 }
 
 .mm-left {
@@ -891,6 +894,8 @@ const onlineAssetsOption = computed<EChartsCoreOption>(() => {
 }
 
 .mm-caret {
+  display: inline-block;
+  line-height: 1;
   font-size: 10px;
   opacity: 0.78;
   transition: transform 0.15s ease;
